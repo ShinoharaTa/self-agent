@@ -6963,13 +6963,135 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
   }
 
   /**
-   * 新しい入口（/static/next.html）。組は 4 つ（スマホ暗・スマホ明・スマホ明 + 柿・PC 暗）で、絵は 6 枚。時間を測らない検査だけ（settled の後に 1 回読む）:
+   * 新しい入口（/static/next.html）。組はスマホ暗・スマホ明・スマホ明 + 柿・PC 暗と、色の組ごとのスマホ明暗 6 つで、絵は 13 枚。時間を測らない検査だけ（settled の後に 1 回読む）:
    * a この段で console.log に行が足されない／b 実ブラウザで n-calc.js・n-text.js・n-store.js が module として読める／
    * c 根の data-theme と、theme-color の meta 2 つが根の --ground と同じ（n-boot.js が CSS の後に動く。設定を替えた時・OS の明暗が替わった時も）／
-   * d 横にはみ出さない。ほかに、タブ（履歴が増えない・当たり）・押して入る画面（履歴が 1 つ増える・Esc・戻る）・古い経路・設定・帯・PC の幅
+   * d 横にはみ出さない。ほかに、タブ（履歴が増えない・当たり）・押して入る画面（履歴が 1 つ増える・Esc・戻る）・古い経路・設定・帯・PC の幅／
+   * 会話（N1a-4）: 8 通り（明暗 × 色の組）は右腕の会話の行を足し替えた 1 面（1 画面に収まる）・文の種類・直に開く・札・最後に開いていた話題・消えた話題・手順・当たり
    */
   async function nextEntry(): Promise<void> {
     const NEXT = base + "/static/next.html";
+    const T = fixture.topics;
+    // ===== 会話の行の足し替え（fixture は変えない。page.route で本物の応答を取ってから行を替えて 200 で返す。N1b 以降の段も同じ物を使う） =====
+    /** 足し替える行の時刻（撮る時の数分前。今日の時刻の字になる） */
+    const TALK_AT = new Date(Date.now() - 5 * 60_000).toISOString();
+    /** 行の形（サーバーの turnOf と同じ欄）。id は fixture の本物の行より大きくする（after= の読みで重ならない） */
+    const talkRow = (id: number, kind: string, text: string, o: Record<string, unknown> = {}): Record<string, unknown> => ({
+      id, at: TALK_AT, kind, source: null, persona: null, text, outcome: null, steps: null, toolCalls: null, durationMs: null, messageId: null, link: null, ...o,
+    });
+    /** 8 通りの右腕の会話（入れ替える）: 自分の行 → 返事（リンク・行の中のコード・2 行のコード・止まった）→ まとめの知らせ（2 行・札 1 つ）→ 返事（札 1 つ）。札は合わせて 2 つ（3 つでは 1 画面に収まらない） */
+    const HAND_ROWS = [
+      talkRow(900001, "owner", "家計簿と庭の話はどうなった？"),
+      talkRow(900002, "agent", "集計の直しは `sumByMonth` に入れました。庭の記録は https://example.com/garden/notes にあります。\n\n```\nnpm test\nError: data/watering.csv が読めません\n```", { outcome: "failed", toolCalls: 3, durationMs: 52_000 }),
+      talkRow(900003, "notice", `終わりました: <#${T.open}>（4 分）\n残り: 動いている 1・あなたの番 2`, { source: "system" }),
+      talkRow(900004, "agent", `あなたの番は <#${T.perm}> です。`),
+    ];
+    /** 文の種類の返事（話題の会話の最後に足す）: 見出し・入れ子の箇条書き・番号・引用・3 列の表・幅の広いコード・長い URL */
+    const TEXT_ROW = talkRow(
+      900100,
+      "agent",
+      [
+        "### 直した後の数",
+        "",
+        "- 10 月の合計",
+        "  - 明細の足し算と一致",
+        "  - 月末 23 時台の 3 件も入った",
+        "- 11 月の合計",
+        "",
+        "1. テストを足す",
+        "2. 既存の記録は書き換えない",
+        "",
+        "> 読むときに暦日へ直すので、元の記録はそのままです。",
+        "",
+        "| 月 | 前の合計 | 直した後 |",
+        "|---|---:|---:|",
+        "| 10 月 | 48,200 | 51,700 |",
+        "| 11 月 | 39,900 | 39,900 |",
+        "",
+        "```",
+        `${"sumByMonth(records, { timeZone: \"Asia/Tokyo\" }); ".repeat(4)}`,
+        "```",
+        "",
+        `https://example.com/kakeibo/report/2026/11/${"b".repeat(120)}`,
+      ].join("\n"),
+    );
+    /** 会話の行の道（/api/channels/<id>/turns）か */
+    const isTurns = (url: URL): boolean => /^\/api\/channels\/\d+\/turns$/.test(url.pathname);
+    /**
+     * 会話の行の応答を足し替える（最初の読みだけ。after=・before= の読みはそのまま）。edit が null を返した会話は本物のまま。
+     * 返す関数で外す
+     */
+    async function editTurns(page: Page, edit: (data: { channel?: { id?: string; kind?: string } | null; turns?: unknown[] }) => unknown[] | null): Promise<() => Promise<void>> {
+      const match = (url: URL): boolean => isTurns(url);
+      const handler = async (route: Route): Promise<void> => {
+        const url = new URL(route.request().url());
+        if (url.searchParams.has("after") || url.searchParams.has("before")) {
+          await route.continue();
+          return;
+        }
+        const response = await route.fetch();
+        const json = (await response.json()) as { channel?: { id?: string; kind?: string } | null; turns?: unknown[] };
+        const turns = edit(json);
+        await route.fulfill({ response, json: turns === null ? json : { ...json, turns } });
+      };
+      await page.route(match, handler);
+      return () => page.unroute(match, handler);
+    }
+    /** 右腕の会話（#inbox）を 8 通りの行に入れ替える（rest は後ろに足す行） */
+    const handRows = (page: Page, rest: unknown[] = []) => editTurns(page, (data) => (data.channel?.kind === "inbox" ? [...HAND_ROWS, ...rest] : null));
+    /** 会話の面の今（題・行の数・箱の幅と高さ・コードの面の幅・札と手順の当たり） */
+    const convOf = (page: Page) =>
+      page.evaluate(() => {
+        const body = document.querySelector(".n-main .n-view-body");
+        const box = (sel: string) => [...document.querySelectorAll(sel)].map((e) => e.getBoundingClientRect()).map((r) => ({ width: r.width, height: r.height }));
+        return {
+          title: document.querySelector(".n-main .n-view-title")?.textContent ?? null,
+          rows: document.querySelectorAll(".n-conv-rows > li").length,
+          msg: document.querySelector(".n-conv-msg")?.textContent ?? null,
+          handBtn: document.querySelectorAll(".n-conv-btn").length,
+          body: body ? { scrollWidth: body.scrollWidth, clientWidth: body.clientWidth, scrollHeight: body.scrollHeight, clientHeight: body.clientHeight } : null,
+          pres: [...document.querySelectorAll(".n-main .n-md-pre")].map((e) => ({ scrollWidth: e.scrollWidth, clientWidth: e.clientWidth })),
+          refs: box(".n-ref"),
+          sums: box(".n-conv-sum"),
+          marks: document.querySelectorAll(".n-conv-mk").length,
+          // 札の題の字の色（知らせの下でも返事の下でも同じ）
+          refInks: [...new Set([...document.querySelectorAll(".n-ref-t")].map((e) => getComputedStyle(e).color))],
+          // 骨の列（.n-main）の幅と画面の幅（骨は overflow-x: clip なので、中身が列を広げても根の scrollWidth には出ない）
+          shell: document.querySelector(".n-shell > .n-main")?.getBoundingClientRect().width ?? 0,
+          view: document.documentElement.clientWidth,
+          // 面の頭の上端（外の箱が送られていれば負になる）
+          head: document.querySelector(".n-main .n-view-head")?.getBoundingClientRect().top ?? null,
+        };
+      });
+    type Conv = Awaited<ReturnType<typeof convOf>>;
+    /** 会話の箱だけを送り、最後の行の頭を箱の上端に置く（scrollIntoView は外の箱まで送るので使わない） */
+    const toLastRow = (page: Page) =>
+      page.evaluate(() => {
+        const body = document.querySelector(".n-main .n-view-body");
+        const last = document.querySelector(".n-conv-rows > li:last-child");
+        if (body && last) body.scrollTop += last.getBoundingClientRect().top - body.getBoundingClientRect().top;
+      });
+    /** 8 通りの面: 行が全部・1 画面に収まる・横にはみ出さない・止まった印が 1 つ・札が 2 つ以上で当たりは 44 以上 */
+    const handProblems = (c: Conv, where: string): string[] => {
+      const b = c.body;
+      if (b === null) return [`${where}: 会話の箱が無い`];
+      return [
+        ...(c.shell > c.view ? [`d ${where}: 骨の列が画面より広い（${Math.round(c.shell)} > ${c.view}）`] : []),
+        ...(b.scrollWidth > b.clientWidth ? [`d ${where}: 会話の箱が横にはみ出す（${b.scrollWidth} > ${b.clientWidth}）`] : []),
+        ...(b.scrollHeight > b.clientHeight ? [`${where}: 8 通りの行が 1 画面に収まらない（${b.scrollHeight} > ${b.clientHeight}）`] : []),
+        ...(c.rows === HAND_ROWS.length ? [] : [`${where}: 行が ${c.rows} 個（${HAND_ROWS.length} のはず）`]),
+        ...(c.marks === 1 ? [] : [`${where}: 止まった印が ${c.marks} 個`]),
+        ...(c.refs.length >= 2 ? [] : [`${where}: 札が ${c.refs.length} 個`]),
+        ...(c.refInks.length === 1 ? [] : [`${where}: 札の題の色が ${c.refInks.join("・")}（1 つのはず）`]),
+        ...c.refs.filter((r) => r.height < HIT_MIN.phone).map((r) => `${where}: 札の当たりが ${Math.round(r.width)}×${Math.round(r.height)}`),
+      ];
+    };
+    /** 決まった 404 の行（消えた話題を開いた時に、要求の記録と console に出る物）だけを、その段の記録から外す */
+    function dropGone(label: string, from: number, id: string): void {
+      const expected = [`[${label}] HTTP 404 GET /api/channels/${id}/turns?limit=50`, `[${label}] console.error: Failed to load resource: the server responded with a status of 404 (Not Found)`];
+      const rest = logLines.slice(from).filter((line) => !expected.includes(line));
+      logLines.splice(from, logLines.length - from, ...rest);
+    }
     /** 画面の今（settled の後に 1 回読む） */
     const lookOf = (page: Page) =>
       page.evaluate(() => {
@@ -7028,26 +7150,35 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
       if (problems.length > 0) throw new Error(`新しい入口の検査で ${problems.length} 件`);
     }
 
-    const darkNames = ["phone-dark-next-home", "phone-dark-next-look", "phone-dark-next-band"];
+    const darkNames = ["phone-dark-next-talk-ai", "phone-dark-next-talk-text", "phone-dark-next-look", "phone-dark-next-band"];
     if (darkNames.some(wanted)) {
       const label = "next-phone-dark";
       const { ctx, page } = await contextFor("phone", "dark", label);
       try {
-        await step("next-home", ["phone-dark-next-home"], async () => {
+        await step("next-talk", ["phone-dark-next-talk-ai"], async () => {
           const from = logLines.length;
-          // データ層の要求に頭（X-Self-Agent）が付く（入口の http が init を渡している）。開いた間に来た /api/status の要求を拾う
-          const statusReqs: PageRequest[] = [];
+          // データ層の要求に頭（X-Self-Agent）が付く（入口の http が init を渡している）。開いた間に来た /api/status・/api/topics・会話の行の要求を拾う
+          const reqs: Record<string, PageRequest[]> = { status: [], topics: [], turns: [] };
           const onRequest = (req: PageRequest): void => {
-            if (new URL(req.url()).pathname === "/api/status") statusReqs.push(req);
+            const url = new URL(req.url());
+            if (url.pathname === "/api/status") reqs.status?.push(req);
+            if (url.pathname === "/api/topics") reqs.topics?.push(req);
+            if (isTurns(url)) reqs.turns?.push(req);
           };
           page.on("request", onRequest);
-          await open(page);
-          page.off("request", onRequest);
+          const off = await handRows(page);
           const problems: string[] = [];
-          if (statusReqs.length === 0) problems.push("/api/status を読んでいない");
-          for (const req of statusReqs.slice(0, 1)) {
-            const head = (await req.allHeaders())["x-self-agent"];
-            if (head !== "1") problems.push(`/api/status の要求の x-self-agent が ${String(head)}（1 のはず）`);
+          try {
+            await open(page);
+          } finally {
+            page.off("request", onRequest);
+          }
+          for (const [name, list] of Object.entries(reqs)) {
+            if (list.length === 0) problems.push(`${name} を読んでいない`);
+            for (const req of list.slice(0, 1)) {
+              const head = (await req.allHeaders())["x-self-agent"];
+              if (head !== "1") problems.push(`${name} の要求の x-self-agent が ${String(head)}（1 のはず）`);
+            }
           }
           const kinds = await page.evaluate(async () => {
             const out: Record<string, string> = {};
@@ -7064,14 +7195,17 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
           for (const [file, kind] of Object.entries(kinds)) if (kind !== "function") problems.push(`b ${file}: ${kind}`);
           const look = await lookOf(page);
           problems.push(...metaProblems(look, "dark"), ...tabProblems(look, 0, "幅 390"));
-          if (look.title !== "会話") problems.push(`面の題が ${String(look.title)}`);
+          // 空の経路は右腕の会話（題は一覧の右腕の題）
+          if (look.title !== "右腕") problems.push(`面の題が ${String(look.title)}（右腕のはず）`);
+          problems.push(...handProblems(await convOf(page), "幅 390"));
           // 幅 320 でも、はみ出さず、タブの当たりは 44 以上（絵は撮らない）
           await page.setViewportSize({ width: 320, height: VIEWPORTS.phone.viewport.height });
           await settled(page);
           problems.push(...tabProblems(await lookOf(page), 0, "幅 320"));
           await page.setViewportSize(VIEWPORTS.phone.viewport);
           await settled(page);
-          if (problems.length === 0) await shot(page, "phone-dark-next-home");
+          if (problems.length === 0) await shot(page, "phone-dark-next-talk-ai");
+          await off();
           // タブを順に押す: hash が替わり、履歴は増えない（置き換え）
           const before = (await lookOf(page)).history;
           const TABS: Array<[string, string]> = [["#/topics", "話題"], ["#/turn", "あなたの番"], ["#/tasks", "タスク"], ["#/notices", "通知"]];
@@ -7083,6 +7217,9 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
             if (now.history !== before) problems.push(`タブ ${i + 1}: 履歴が ${before} → ${now.history}`);
             if (now.title !== title) problems.push(`タブ ${i + 1}: 面の題が ${String(now.title)}`);
             problems.push(...tabProblems(now, i + 1, `タブ ${i + 1}`));
+            // 準備中の面（［設定］と今までの画面へのリンク）は会話のほかのタブに残る
+            const link = await page.evaluate(() => document.querySelector(".n-main .n-soon-link")?.getAttribute("href") ?? null);
+            if (link !== "/") problems.push(`タブ ${i + 1}: 今までの画面へのリンクが ${String(link)}`);
           }
           // 古い経路は、同じ hash を付けて / へ（/ は空の html に差し替え、今の殻を起こさない）
           const legacy = base + "/";
@@ -7099,9 +7236,102 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
           finish(label, from, problems);
         });
 
+        // 会話の道（絵に撮らない）: 直に開く・札・最後に開いていた話題・消えた話題・横にはみ出さない・手順
+        await step("next-talk-paths", ["phone-dark-next-talk-ai"], async () => {
+          const from = logLines.length;
+          const problems: string[] = [];
+          const off = await handRows(page);
+          try {
+            // 直に開く: 題はその話題、行が 1 つ以上
+            await open(page, `#/ch/${T.open}`);
+            const direct = await convOf(page);
+            if (direct.title !== "月ごとの集計がずれる" || direct.rows < 1) problems.push(`直に開く: 題 ${String(direct.title)}・行 ${direct.rows}`);
+            // 札: 右腕の札を押すと、その話題を履歴に積んで開き、焦点は題。戻ると右腕で hash は空
+            await open(page);
+            const home = await lookOf(page);
+            await page.locator(".n-ref").first().click();
+            await settled(page);
+            const moved = await lookOf(page);
+            if (moved.hash !== `#/ch/${T.open}`) problems.push(`札: hash が ${moved.hash}`);
+            if (moved.history !== home.history + 1) problems.push(`札: 履歴が ${home.history} → ${moved.history}（1 つ増えるはず）`);
+            if (moved.title !== "月ごとの集計がずれる") problems.push(`札: 題が ${String(moved.title)}`);
+            if (moved.focus !== "n-view-title") problems.push(`札: 焦点が ${String(moved.focus)}（題のはず）`);
+            await page.goBack();
+            await settled(page);
+            const back = await lookOf(page);
+            if (back.hash !== "" || back.title !== "右腕") problems.push(`札から戻る: ${back.hash}・${String(back.title)}（空・右腕のはず）`);
+            // 最後に開いていた話題: 札で話題へ → タスクのタブ → 会話のタブで、その話題に帰る
+            await page.locator(".n-ref").first().click();
+            await settled(page);
+            await page.locator(".n-tab").nth(3).click();
+            await settled(page);
+            await page.locator(".n-tab").nth(0).click();
+            await settled(page);
+            const again = await lookOf(page);
+            if (again.hash !== `#/ch/${T.open}` || again.title !== "月ごとの集計がずれる") problems.push(`最後に開いていた話題: ${again.hash}・${String(again.title)}`);
+          } finally {
+            await off();
+          }
+          // 消えた話題: 行の応答を 404 にして、文と［右腕を開く］
+          const gone = (url: URL): boolean => url.pathname === `/api/channels/${T.talk}/turns`;
+          await page.route(gone, (route) => route.fulfill({ status: 404, contentType: "application/json", body: JSON.stringify({ error: "not_found" }) }));
+          const goneFrom = logLines.length;
+          try {
+            await open(page, `#/ch/${T.talk}`);
+            const c = await convOf(page);
+            if (c.msg !== "この話題は開けません。" || c.handBtn !== 1 || c.title !== "会話") problems.push(`消えた話題: 「${String(c.msg)}」・ボタン ${c.handBtn}・題 ${String(c.title)}`);
+          } finally {
+            await page.unroute(gone);
+          }
+          dropGone(label, goneFrom, T.talk);
+          // 横にはみ出さない: 幅の広いコード・長い URL・600 字の自分の行の会話で、根と会話の箱は送れず、コードの面だけが横に送れる
+          await open(page, `#/ch/${T.talk}`);
+          const wide = await convOf(page);
+          const root = await lookOf(page);
+          if (root.scrollWidth > root.clientWidth) problems.push(`d 吹き出しの会話: 根が横にはみ出す（${root.scrollWidth} > ${root.clientWidth}）`);
+          if (wide.body === null || wide.body.scrollWidth > wide.body.clientWidth) problems.push(`d 吹き出しの会話: 会話の箱が横にはみ出す（${JSON.stringify(wide.body)}）`);
+          if (wide.shell > wide.view) problems.push(`d 吹き出しの会話: 骨の列が画面より広い（${Math.round(wide.shell)} > ${wide.view}）`);
+          if (!wide.pres.some((p) => p.scrollWidth > p.clientWidth)) problems.push(`吹き出しの会話: 横に送れるコードの面が無い（${JSON.stringify(wide.pres)}）`);
+          // 手順: summary の当たりは 44 以上で、押すと開く
+          if (wide.sums.length === 0) problems.push("手順: summary が無い");
+          for (const r of wide.sums) if (r.height < HIT_MIN.phone) problems.push(`手順: 当たりが ${Math.round(r.width)}×${Math.round(r.height)}`);
+          await page.locator(".n-conv-sum").first().click();
+          const opened = await page.evaluate(() => document.querySelector(".n-conv-steps")?.hasAttribute("open") ?? false);
+          if (!opened) problems.push("手順: 押しても開かない");
+          finish(label, from, problems);
+        });
+
+        await step("next-talk-text", ["phone-dark-next-talk-text"], async () => {
+          const from = logLines.length;
+          const problems: string[] = [];
+          const off = await editTurns(page, (data) => (data.channel?.id === T.open && Array.isArray(data.turns) ? [...data.turns, TEXT_ROW] : null));
+          try {
+            await open(page, `#/ch/${T.open}`);
+            // 足した返事の頭が見える所まで送る
+            await toLastRow(page);
+            await settled(page);
+            const c = await convOf(page);
+            const root = await lookOf(page);
+            if (root.scrollWidth > root.clientWidth) problems.push(`d 文の種類: 根が横にはみ出す（${root.scrollWidth} > ${root.clientWidth}）`);
+            if (c.body === null || c.body.scrollWidth > c.body.clientWidth) problems.push(`d 文の種類: 会話の箱が横にはみ出す（${JSON.stringify(c.body)}）`);
+            if (c.shell > c.view) problems.push(`d 文の種類: 骨の列が画面より広い（${Math.round(c.shell)} > ${c.view}）`);
+            if (c.head === null || c.head < 0) problems.push(`文の種類: 面の頭が画面の外（${String(c.head)}）`);
+            const kinds = await page.evaluate(() => {
+              const last = document.querySelector(".n-conv-rows > li:last-child");
+              return ["h3", "ul ul", "ol", "blockquote", "table", "pre", "a"].filter((sel) => last?.querySelector(sel) === null);
+            });
+            if (kinds.length > 0) problems.push(`文の種類: 描かれない物 ${kinds.join("・")}`);
+            if (problems.length === 0) await shot(page, "phone-dark-next-talk-text");
+          } finally {
+            await off();
+          }
+          finish(label, from, problems);
+        });
+
         await step("next-look", ["phone-dark-next-look"], async () => {
           const from = logLines.length;
-          await open(page);
+          // ［設定］は準備中の面（会話のほかのタブ）に在る。来た元のタブへ帰るのは話題のタブで見る
+          await open(page, "#/topics");
           const problems: string[] = [];
           const start = await lookOf(page);
           // 家で［設定］を押す: 履歴が 1 つ増え、dialog が 1 つ、戻るに焦点
@@ -7119,7 +7349,7 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
           const closed = await lookOf(page);
           if (closed.hash !== start.hash) problems.push(`Esc: hash が ${closed.hash}（${start.hash} のはず）`);
           if (closed.focus !== "n-soon-btn") problems.push(`Esc: 焦点が ${String(closed.focus)}（［設定］のはず）`);
-          problems.push(...tabProblems(closed, 0, "Esc の後"));
+          problems.push(...tabProblems(closed, 1, "Esc の後"));
           // もう 1 回開いて撮る
           await page.locator(".n-soon-btn").click();
           await settled(page);
@@ -7224,20 +7454,40 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
       }
     }
 
-    if (wanted("phone-light-next-home")) {
-      const label = "next-phone-light";
-      const { ctx, page } = await contextFor("phone", "light", label);
-      try {
-        await step("next-home-light", ["phone-light-next-home"], async () => {
-          const from = logLines.length;
-          await open(page);
-          const look = await lookOf(page);
-          const problems = [...metaProblems(look, "light"), ...tabProblems(look, 0, "明")];
-          if (problems.length === 0) await shot(page, "phone-light-next-home");
-          finish(label, from, problems);
-        });
-      } finally {
-        await ctx.close();
+    // 8 通り（明暗 × 色の組）: 右腕の会話の行を足し替えた 1 面。色の組は最初の描画から（読み込む前に鍵を入れておく）
+    for (const theme of ["dark", "light"] as const) {
+      for (const color of ["ai", "wakatake", "kaki", "nezumi"] as const) {
+        const name = `phone-${theme}-next-talk-${color}`;
+        // 暗の藍はスマホ暗の組の段（next-talk）で撮る
+        if ((theme === "dark" && color === "ai") || !wanted(name)) continue;
+        const label = `next-phone-${theme}-${color}`;
+        const { ctx, page } = await contextFor("phone", theme, label);
+        if (color !== "ai") {
+          await ctx.addInitScript((c: string) => {
+            try {
+              localStorage.setItem("self-agent-web:color", c);
+            } catch {}
+          }, color);
+        }
+        try {
+          await step(`next-talk-${theme}-${color}`, [name], async () => {
+            const from = logLines.length;
+            const off = await handRows(page);
+            try {
+              await open(page);
+              const look = await lookOf(page);
+              const problems = [...metaProblems(look, theme), ...tabProblems(look, 0, name), ...handProblems(await convOf(page), name)];
+              if ((look.color ?? "ai") !== color) problems.push(`${name}: data-color が ${String(look.color)}`);
+              if (look.title !== "右腕") problems.push(`${name}: 面の題が ${String(look.title)}`);
+              if (problems.length === 0) await shot(page, name);
+              finish(label, from, problems);
+            } finally {
+              await off();
+            }
+          });
+        } finally {
+          await ctx.close();
+        }
       }
     }
 
@@ -7276,7 +7526,7 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
           await settled(page);
           const after = await lookOf(page);
           if (after.hash !== "" || after.history !== look.history) problems.push(`戻る: hash ${after.hash}・履歴 ${look.history} → ${after.history}（会話・増えないはず）`);
-          if (after.title !== "会話") problems.push(`戻る: 面の題が ${String(after.title)}`);
+          if (after.title !== "右腕") problems.push(`戻る: 面の題が ${String(after.title)}（右腕のはず）`);
           if (after.focus !== "n-tab") problems.push(`戻る: 焦点が ${String(after.focus)}（今のタブのはず）`);
           finish(label, from, problems);
         });
@@ -7291,8 +7541,19 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
       try {
         await step("next-home-pc", ["pc-dark-next-home"], async () => {
           const from = logLines.length;
+          // 右腕の会話（8 通りの行 + 文の種類の返事）。表は PC の幅でふつうの表
+          const off = await handRows(page, [TEXT_ROW]);
           await open(page);
+          await toLastRow(page);
+          await settled(page);
           const problems: string[] = [];
+          const table = await page.evaluate(() => {
+            const t = document.querySelector(".n-main .n-md-t");
+            return t ? getComputedStyle(t).display : null;
+          });
+          if (table !== "table") problems.push(`PC の表の display が ${String(table)}（table のはず）`);
+          const pcConv = await convOf(page);
+          if (pcConv.head === null || pcConv.head < 0) problems.push(`PC: 面の頭が画面の外（${String(pcConv.head)}）`);
           const box = await page.evaluate(() => {
             const r = document.querySelector(".n-shell")?.getBoundingClientRect();
             return r ? { left: r.left, right: document.documentElement.clientWidth - r.right, width: r.width } : null;
@@ -7303,8 +7564,11 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
             if (Math.abs(box.left - box.right) > 1) problems.push(`.n-shell の左右の空きが ${box.left}・${box.right}`);
           }
           if (problems.length === 0) await shot(page, "pc-dark-next-home");
-          // 幅 1280 で設定を開く: 押して入る画面は柱の中（動きが終わった後に測る。動きの途中も外に描かれない事は overflow-x の計算値で見る）
+          await off();
+          // 幅 1280 で設定を開く（［設定］は話題のタブ）: 押して入る画面は柱の中（動きが終わった後に測る。動きの途中も外に描かれない事は overflow-x の計算値で見る）
           await page.setViewportSize({ width: 1280, height: VIEWPORTS.pc.viewport.height });
+          await settled(page);
+          await page.locator(".n-tab").nth(1).click();
           await settled(page);
           await page.locator(".n-soon-btn").click();
           await settled(page);
