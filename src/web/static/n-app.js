@@ -32,6 +32,8 @@ const S = {
   pref: readPref(),
   /** conn が offline になった時刻（offline でなければ null） */
   offlineAt: null,
+  /** offline のまま BAND_HOLD_MS のタイマーが鳴った（時計の進み方によらず、鳴ったら帯を出す） */
+  offlineHeld: false,
   /** 押して入る画面を開く前に焦点が在った要素 */
   focusBack: null,
 };
@@ -43,7 +45,8 @@ const store = createStore({
   now: () => Date.now(),
   timer: { set: (fn, ms) => setTimeout(fn, ms), clear: (id) => clearTimeout(id) },
   visible: () => document.visibilityState === "visible",
-  onError: () => {},
+  // 購読者（描き直し）が投げた時: 決まった 1 文とエラーの種類だけを出す（文・本文・ID・URL は出さない）
+  onError: (err) => console.error("n-app: 画面を描き直せませんでした", err instanceof Error ? err.name : typeof err),
 });
 
 const sameRoute = (a, b) => hashOf(a) === hashOf(b) && a.kind === b.kind;
@@ -84,7 +87,8 @@ function setPref(key, value) {
 
 function draw() {
   const st = store.get();
-  const offlineMs = S.offlineAt === null ? 0 : Date.now() - S.offlineAt;
+  const since = S.offlineAt === null ? 0 : Date.now() - S.offlineAt;
+  const offlineMs = S.offlineHeld ? Math.max(BAND_HOLD_MS, since) : since;
   render(
     html`<${Shell}
       route=${S.route}
@@ -141,9 +145,17 @@ function moveTo(next) {
     leaveTimer = setTimeout(finishLeave, PUSH_LEAVE_MS);
     return;
   }
-  if (next.kind === "push") S.under = marked() && history.state.under ? history.state.under : null;
+  if (next.kind === "push") {
+    if (marked()) S.under = history.state.under || null;
+    else if (S.route.kind === "tab") {
+      // タブから hash を打って来た: 来た元のタブを下に置き、［設定］から開いた時と同じ印を付ける（閉じると戻るで元のタブへ）
+      S.under = S.route;
+      history.replaceState({ n: 1, under: S.under }, "");
+    } else S.under = null;
+  }
   S.route = next;
   draw();
+  focusPush();
 }
 
 /** location.hash を読み直す（戻る・進む・hash を打ち替えた） */
@@ -168,6 +180,15 @@ function closePush() {
   moveTo(base);
 }
 
+/** 押して入る画面が出ていて、焦点がその中に無ければ戻るへ（どの道で開いても） */
+function focusPush() {
+  if (!pushed() || S.next !== null) return;
+  const push = document.querySelector(".n-push");
+  if (!push || push.contains(document.activeElement)) return;
+  const back = push.querySelector(".n-back");
+  if (back) back.focus();
+}
+
 function openPush(name) {
   if (pushed()) return;
   const under = S.route;
@@ -177,8 +198,7 @@ function openPush(name) {
   S.under = under;
   S.route = next;
   draw();
-  const back = document.querySelector(".n-push .n-back");
-  if (back) back.focus();
+  focusPush();
 }
 
 const on = {
@@ -206,11 +226,13 @@ else {
   if (S.route.kind === "push" && marked()) S.under = history.state.under || null;
   paintMeta();
   draw();
+  focusPush();
 
   addEventListener("popstate", reread);
   addEventListener("hashchange", reread);
   addEventListener("keydown", (event) => {
-    if (event.key !== "Escape" || !pushed()) return;
+    // つなぎ直しの面が出ている間は聞かない（裏の経路が押して入る画面のままでも、黙って戻らない）
+    if (event.key !== "Escape" || !pushed() || store.get().conn === "auth") return;
     event.preventDefault();
     closePush();
   });
@@ -231,10 +253,14 @@ else {
     if (conn === "offline") {
       if (S.offlineAt === null) {
         S.offlineAt = Date.now();
-        bandTimer = setTimeout(draw, BAND_HOLD_MS);
+        bandTimer = setTimeout(() => {
+          S.offlineHeld = true;
+          draw();
+        }, BAND_HOLD_MS);
       }
     } else {
       S.offlineAt = null;
+      S.offlineHeld = false;
       clearTimeout(bandTimer);
       bandTimer = null;
     }
