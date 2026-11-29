@@ -60,6 +60,8 @@ test("n-run: 起動すると 1 回描き、status を読む", async () => {
   await t.clock.advance(POLL.STATUS);
   assert.equal(t.http.gets("/api/status"), 2);
   assert.equal(t.last().band, "Discord につながっていません");
+  // 読むのは status だけ（ほかの種類を need に入れない）
+  assert.deepEqual(t.http.calls.map((c) => `${c.method} ${c.path}`), ["GET /api/status", "GET /api/status"]);
 });
 
 test("n-run: 表に無い経路は今の入口へ送り、描かない", async () => {
@@ -116,7 +118,7 @@ test("n-run: つながらない状態が 5 秒続いたら帯、戻ったら消�
   await flush();
   assert.equal(t.store.get().conn, "offline");
   assert.equal(t.last().band, null);
-  const job = t.clock.lastOf(BAND_HOLD_MS);
+  const job = t.clock.app.lastOf(BAND_HOLD_MS);
   assert.ok(job !== undefined, "帯のタイマーが無い");
   // 時刻は進めずにタイマーだけ鳴らす（鳴ったら時計によらず帯）
   await t.clock.ring(job.id);
@@ -126,17 +128,17 @@ test("n-run: つながらない状態が 5 秒続いたら帯、戻ったら消�
   await t.clock.advance(POLL.RESTART_PROBE);
   assert.equal(t.store.get().conn, "ok");
   assert.equal(t.last().band, null);
-  assert.ok(t.clock.clears.includes(job.id), "帯のタイマーの札で clear していない");
+  assert.ok(t.clock.app.clears.includes(job.id), "帯のタイマーの札で clear していない");
   // もう一度落ちたら、新しいタイマーから数え直す
   t.http.routes.set("/api/status", "throw");
   await t.clock.advance(POLL.STATUS);
   assert.equal(t.last().band, null);
-  assert.notEqual(t.clock.lastOf(BAND_HOLD_MS)?.id, job.id);
+  assert.notEqual(t.clock.app.lastOf(BAND_HOLD_MS)?.id, job.id);
 
   // 5 秒の前に戻った: 後でタイマーの時刻を過ぎても帯は出ない
   const u = boot({}, { "/api/status": "throw" });
   await flush();
-  const early = u.clock.lastOf(BAND_HOLD_MS);
+  const early = u.clock.app.lastOf(BAND_HOLD_MS);
   assert.ok(early !== undefined);
   u.http.routes.set("/api/status", { status: 200, body: { stopping: false, github: { enabled: false } } });
   await u.clock.advance(POLL.RESTART_PROBE);
@@ -187,7 +189,9 @@ test("n-run: ほかの窓が明るさ・色を替えたら付け直す", async (
   assert.deepEqual(t.last().pref, { theme: "system", color: "ai" });
   // OS の明暗が変わった: 塗り直すだけで描かない
   const drawn2 = t.draws.length;
+  const painted2 = t.page.paints.length;
   t.app.schemeChanged();
+  assert.equal(t.page.paints.length, painted2 + 1);
   assert.deepEqual(t.page.paints.at(-1), { theme: null, color: null });
   assert.equal(t.draws.length, drawn2);
 });
@@ -208,14 +212,17 @@ test("n-run: 出の最中に来た 2 つ目の知らせは何もしない", asyn
   assert.equal(t.draws.length, drawn + 1);
   assert.equal(t.last().leaving, true);
   assert.deepEqual(t.last().route, push("look"));
-  const leave = t.clock.lastOf(PUSH_LEAVE_MS);
+  assert.equal(PUSH_LEAVE_MS, 400);
+  const leave = t.clock.app.lastOf(PUSH_LEAVE_MS);
   assert.ok(leave !== undefined, "保険のタイマーが無い");
-  // 出の最中は閉じない（戻るも Esc も 2 回目を出さない）
+  // 出の最中は閉じに行かない: 戻るも Esc も、履歴に触らず描き直さない（Esc は聞いた事にして true）
+  const during = t.draws.length;
   t.last().on.back();
-  assert.equal(t.nav.backs, 1);
+  assert.equal(t.app.keyDown("Escape"), true);
+  assert.deepEqual([t.nav.backs, t.nav.replaces.length, t.draws.length], [1, 0, during]);
   // 出の動きの終わりで終える（保険のタイマーは消す）
   t.last().on.gone();
-  assert.ok(t.clock.clears.includes(leave.id), "保険のタイマーの札で clear していない");
+  assert.ok(t.clock.app.clears.includes(leave.id), "保険のタイマーの札で clear していない");
   assert.equal(t.clock.pending(leave.id), false);
   assert.equal(t.last().leaving, false);
   assert.deepEqual(t.last().route, tab("talk"));
@@ -233,7 +240,7 @@ test("n-run: 出の最中に来た 2 つ目の知らせは何もしない", asyn
   u.last().on.back();
   u.app.routeChanged();
   assert.equal(u.last().leaving, true);
-  const timer = u.clock.lastOf(PUSH_LEAVE_MS);
+  const timer = u.clock.app.lastOf(PUSH_LEAVE_MS);
   assert.ok(timer !== undefined);
   await u.clock.ring(timer.id);
   assert.equal(u.last().leaving, false);
@@ -318,6 +325,128 @@ test("n-run: 直に開いた押して入る画面は、閉じると下のタブ�
   t.last().on.gone();
   assert.deepEqual(t.last().route, tab("talk"));
   assert.equal(t.last().leaving, false);
+});
+
+test("n-run: 描き・焦点・履歴は決まった順に呼ぶ（開く・hash で移る・出の終わり）", async () => {
+  // ［設定］を開く: 焦点を覚える → 履歴に積む → 描く → 戻るへ
+  const t = boot();
+  await flush();
+  let from = t.log.length;
+  t.last().on.look();
+  assert.deepEqual(t.log.slice(from), ["holdFocus", "push", "draw", "focusPush"]);
+  // 出の終わり: 描く → 焦点を戻す
+  t.last().on.back();
+  t.app.routeChanged();
+  from = t.log.length;
+  t.last().on.gone();
+  assert.deepEqual(t.log.slice(from), ["draw", "backFocus"]);
+  // 保険のタイマーで終わる時も同じ
+  t.last().on.look();
+  t.last().on.back();
+  t.app.routeChanged();
+  const timer = t.clock.app.lastOf(PUSH_LEAVE_MS);
+  assert.ok(timer !== undefined);
+  from = t.log.length;
+  await t.clock.ring(timer.id);
+  assert.deepEqual(t.log.slice(from), ["draw", "backFocus"]);
+  // hash で押して入る画面へ移る: （印を付ける →）描く → 戻るへ
+  from = t.log.length;
+  t.nav.type("#/look");
+  t.app.routeChanged();
+  assert.deepEqual(t.log.slice(from), ["replace", "draw", "focusPush"]);
+  const u = boot({ hash: "#/turn" });
+  await flush();
+  from = u.log.length;
+  u.nav.go("#/look", { n: 1, under: tab("turn") });
+  u.app.routeChanged();
+  assert.deepEqual(u.log.slice(from), ["draw", "focusPush"]);
+});
+
+test("n-run: ［設定］をほかのタブから開くと、下はそのタブ", async () => {
+  const t = boot();
+  await flush();
+  t.last().on.tab("topics");
+  t.last().on.look();
+  assert.deepEqual(t.last().base, tab("topics"));
+  assert.deepEqual(t.nav.pushes, [{ mark: { n: 1, under: tab("topics") }, hash: "#/look" }]);
+});
+
+test("n-run: 押して入る画面から hash で別の押して入る画面へ移ると、出を挟まず、下は会話のタブで印を付けない", async () => {
+  const t = boot();
+  await flush();
+  t.last().on.tab("topics");
+  t.last().on.look();
+  assert.deepEqual(t.last().base, tab("topics"));
+  const replaces = t.nav.replaces.length;
+  t.nav.type("#/new");
+  t.app.routeChanged();
+  assert.deepEqual(t.last().route, push("new"));
+  assert.equal(t.last().leaving, false);
+  assert.deepEqual(t.last().base, tab("talk"));
+  assert.equal(t.nav.replaces.length, replaces);
+  // 印が無いので、閉じると下の会話のタブへ置き換える
+  t.last().on.back();
+  assert.equal(t.nav.backs, 0);
+  assert.deepEqual(t.nav.replaces.at(-1), { mark: null, hash: "" });
+});
+
+test("n-run: 印の在る履歴の項へ進むと、下は印の under", async () => {
+  const t = boot({ hash: "#/turn" });
+  await flush();
+  t.nav.go("#/look", { n: 1, under: tab("tasks") });
+  t.app.routeChanged();
+  assert.deepEqual(t.last().route, push("look"));
+  assert.deepEqual(t.last().base, tab("tasks"));
+  assert.equal(t.nav.replaces.length, 0);
+  t.last().on.back();
+  assert.equal(t.nav.backs, 1);
+});
+
+test("n-run: 出の最中の下のタブは、出た後のタブ", async () => {
+  const t = boot();
+  await flush();
+  t.last().on.look();
+  t.nav.type("#/topics");
+  t.app.routeChanged();
+  assert.equal(t.last().leaving, true);
+  assert.deepEqual(t.last().route, push("look"));
+  assert.deepEqual(t.last().base, tab("topics"));
+  t.last().on.gone();
+  assert.deepEqual(t.last().route, tab("topics"));
+});
+
+test("n-run: 出の最中でない時、同じ経路の知らせは描き直さない", async () => {
+  const t = boot({ hash: "#/topics" });
+  await flush();
+  const drawn = t.draws.length;
+  t.app.routeChanged();
+  t.app.routeChanged();
+  assert.equal(t.draws.length, drawn);
+  assert.equal(t.page.focusPushes, 0);
+});
+
+test("n-run: n が 1 でない印は、この入口の印として読まない", async () => {
+  const t = boot({ hash: "#/look", mark: { n: 2, under: tab("tasks") } });
+  await flush();
+  assert.deepEqual(t.last().base, tab("talk"));
+  t.last().on.back();
+  assert.equal(t.nav.backs, 0);
+  assert.deepEqual(t.nav.replaces, [{ mark: null, hash: "" }]);
+});
+
+test("n-run: 帯のタイマーより先に描き直した時は、つながらない長さで帯を決める", async () => {
+  const t = boot({}, { "/api/status": "throw" });
+  await flush();
+  const job = t.clock.app.lastOf(BAND_HOLD_MS);
+  assert.ok(job !== undefined);
+  // タイマーが遅れて、まだ鳴っていない端末: ほかの理由の描き直しでも、5 秒に届けば帯
+  t.clock.late(BAND_HOLD_MS - 1);
+  t.app.kept(null);
+  assert.equal(t.last().band, null);
+  t.clock.late(1);
+  t.app.kept(null);
+  assert.equal(t.last().band, "サーバーにつながりません");
+  assert.equal(t.clock.pending(job.id), true);
 });
 
 test("n-run: 覚えられない端末でも、その画面の間は替わる", async () => {
