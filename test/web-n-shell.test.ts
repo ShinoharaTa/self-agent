@@ -284,6 +284,8 @@ test("web n-shell: タブの印: 番 0 件は「次にやる事」、1 件以上
   // 1 件ちょうど
   const single = tabsOf({ current: "talk", badges: { turn: { count: 1 }, tasks: { count: 1 }, notices: { count: 1 } } }).children as El[];
   assert.deepEqual(single.map((b) => b.props["aria-label"] ?? null), [null, null, "あなたの番 1 件", "タスク 1 件", "通知 1 件"]);
+  assert.deepEqual(single.map(textOf), ["会話", "話題", "1あなたの番", "タスク1", "通知1"]);
+  assert.deepEqual(find(single, "n-tab-c").map(textOf), ["1", "1"]);
   // 0 件・形が違う・数でない: 印を 1 つも出さず、投げない
   const BAD: unknown[] = [
     null, undefined, {}, [], "x", 3,
