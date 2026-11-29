@@ -224,6 +224,7 @@ const galleryName = (vp: Viewport, theme: Theme, kind: GalleryKind): string => `
 const NEXT_SHOTS: readonly string[] = [
   ...(["dark", "light"] as const).flatMap((theme) => (["ai", "wakatake", "kaki", "nezumi"] as const).map((color) => `phone-${theme}-next-talk-${color}`)),
   "phone-dark-next-talk-text", "phone-dark-next-look", "phone-light-next-look-kaki", "phone-dark-next-band", "pc-dark-next-home",
+  "phone-dark-next-talk-top", "phone-dark-next-talk-new",
 ];
 
 /** 押せる物の当たりの下限（px。指の端末 44・PC 36。docs/plan/web-ui-components.md §9 の K2） */
@@ -7151,7 +7152,14 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
       if (problems.length > 0) throw new Error(`新しい入口の検査で ${problems.length} 件`);
     }
 
-    const darkNames = ["phone-dark-next-talk-ai", "phone-dark-next-talk-text", "phone-dark-next-look", "phone-dark-next-band"];
+    /** 長い会話（fixture の long。60 行・最後まで見てある）に後から届く返事（§4.6 の N1a-5。after= の応答に足す。id は本物の行より大きく、足す順に並べる） */
+    const LONG_ROWS = [
+      talkRow(900201, "agent", "鉢の配置の案ができました。南の窓に 3 つ、東に 2 つです。"),
+      talkRow(900202, "agent", "水やりの間隔も、鉢ごとに表へ足しました。"),
+      talkRow(900203, "agent", "東の 2 つは日の当たる時間が短いので、間隔を 1 日延ばしています。"),
+      talkRow(900204, "agent", "置き場所を替えた後の様子は、来週また見ます。"),
+    ];
+    const darkNames = ["phone-dark-next-talk-ai", "phone-dark-next-talk-text", "phone-dark-next-look", "phone-dark-next-band", "phone-dark-next-talk-top", "phone-dark-next-talk-new"];
     if (darkNames.some(wanted)) {
       const label = "next-phone-dark";
       const { ctx, page } = await contextFor("phone", "dark", label);
@@ -7352,6 +7360,179 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
             if (problems.length === 0) await shot(page, "phone-dark-next-talk-text");
           } finally {
             await off();
+          }
+          finish(label, from, problems);
+        });
+
+        // 会話を読む（§4.6 の N1a-5）: 開いた時の位置・既読の 3 つの場合・読み足し（位置を保つ）・「↓ 新しい返事」。行を足すのは after= の応答の足し替えと、画面を表に戻す合図（visibilitychange）
+        await step("next-talk-scroll", ["phone-dark-next-talk-top", "phone-dark-next-talk-new"], async () => {
+          const from = logLines.length;
+          const problems: string[] = [];
+          /** after= の応答に足している行の数（LONG_ROWS の先頭から） */
+          let added = 0;
+          const longTurns = (url: URL): boolean => url.pathname === `/api/channels/${T.long}/turns`;
+          const handler = async (route: Route): Promise<void> => {
+            const url = new URL(route.request().url());
+            const after = url.searchParams.get("after");
+            if (after === null) {
+              await route.continue();
+              return;
+            }
+            const response = await route.fetch();
+            const json = (await response.json()) as { turns?: Array<{ id?: number }> };
+            const rows = LONG_ROWS.slice(0, added).filter((r) => Number(r.id) > Number(after));
+            await route.fulfill({ response, json: { ...json, turns: [...(json.turns ?? []), ...rows] } });
+          };
+          // 既読の POST・前を読む要求を数える
+          const reads: string[] = [];
+          const befores: string[] = [];
+          const onRequest = (req: PageRequest): void => {
+            const url = new URL(req.url());
+            if (req.method() === "POST" && url.pathname === `/api/topics/ch:${T.long}/read`) reads.push(url.pathname);
+            if (longTurns(url) && url.searchParams.has("before")) befores.push(url.search);
+          };
+          /** 会話の箱の今と、箱の上端に一番近い見えている行（字と、箱の上端からの位置） */
+          const boxOf = () =>
+            page.evaluate(() => {
+              const body = document.querySelector(".n-main .n-view-body");
+              if (!body) return null;
+              const top = body.getBoundingClientRect().top;
+              const rows = [...document.querySelectorAll(".n-conv-rows > li")];
+              const first = rows.find((li) => li.getBoundingClientRect().bottom > top);
+              return {
+                scrollTop: body.scrollTop,
+                clientHeight: body.clientHeight,
+                scrollHeight: body.scrollHeight,
+                rows: rows.length,
+                first: first ? { text: first.textContent ?? "", at: first.getBoundingClientRect().top - top } : null,
+              };
+            });
+          const nearEnd = (b: { scrollTop: number; clientHeight: number; scrollHeight: number } | null): boolean => b !== null && b.scrollHeight - b.scrollTop - b.clientHeight <= 48;
+          /** 1 行足して、画面を表に戻す合図で読ませる（5 秒の polling を待たない） */
+          const addRow = async (): Promise<void> => {
+            added++;
+            await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+            await settled(page);
+          };
+          const waitRows = (n: number) => page.waitForFunction((m: number) => document.querySelectorAll(".n-conv-rows > li").length >= m, n, { timeout: 5000 }).catch(() => undefined);
+          await page.route(longTurns, handler);
+          page.on("request", onRequest);
+          try {
+            // 開いた時: 後ろの 50 行で、箱の下端が見えている。最後まで見てある会話なので既読は送らない
+            await open(page, `#/ch/${T.long}`);
+            const opened = await boxOf();
+            if (opened === null || opened.rows !== 50 || !nearEnd(opened)) problems.push(`開いた時: ${JSON.stringify(opened && { ...opened, first: undefined })}（50 行・下端のはず）`);
+            const more = await page.evaluate(() => [...document.querySelectorAll(".n-main .n-conv-top .n-conv-btn")].map((e) => ({ text: e.textContent, height: e.getBoundingClientRect().height })));
+            if (more.length !== 1 || more[0]?.text !== "前の会話を読む") problems.push(`［前の会話を読む］が ${JSON.stringify(more)}`);
+            for (const m of more) if (m.height < HIT_MIN.phone) problems.push(`［前の会話を読む］の当たりが ${Math.round(m.height)}`);
+            if (reads.length !== 0) problems.push(`既読: 開いただけで ${reads.length} 回送った（もう見てあるので 0 のはず）`);
+            // 既読 1: 下端に居る時に返事が届く → 下端に付いたまま 1 回送る
+            await addRow();
+            await waitRows(51);
+            if (!nearEnd(await boxOf())) problems.push("既読 1: 返事が届いた後に下端から離れた");
+            if (reads.length !== 1) problems.push(`既読 1: 下端で届いて ${reads.length} 回（1 のはず）`);
+            // 既読 2: タスクのタブに居る間に足す → 送らない。帰ると下端で読んで送る
+            await page.locator(".n-tab").nth(3).click();
+            await settled(page);
+            await addRow();
+            if (reads.length !== 1) problems.push(`既読 2: タスクのタブに居る間に ${reads.length} 回（1 のはず）`);
+            await page.locator(".n-tab").nth(0).click();
+            await settled(page);
+            await waitRows(52);
+            await settled(page);
+            if (reads.length !== 2) problems.push(`既読 2: 会話のタブに帰って ${reads.length} 回（2 のはず）`);
+            // 既読 3: 設定が重なっている間に足す → 送らない。閉じたら送る
+            await page.evaluate(() => {
+              location.hash = "#/look";
+            });
+            await settled(page);
+            await addRow();
+            await waitRows(53);
+            if (reads.length !== 2) problems.push(`既読 3: 設定が重なっている間に ${reads.length} 回（2 のはず）`);
+            await page.keyboard.press("Escape");
+            await page.waitForSelector('[role="dialog"]', { state: "detached" });
+            await settled(page);
+            if (reads.length !== 3) problems.push(`既読 3: 設定を閉じて ${reads.length} 回（3 のはず）`);
+            // 閉じた後の焦点（会話のタブ）の輪を絵に入れない
+            await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+
+            // 読み足し: 上端まで送ると前の 10 行が足され、送る前に一番上に見えていた行は箱の中で動かない
+            const top = await page.evaluate(() => {
+              const body = document.querySelector(".n-main .n-view-body");
+              if (!body) return null;
+              body.scrollTop = 0;
+              const edge = body.getBoundingClientRect().top;
+              const rows = [...document.querySelectorAll(".n-conv-rows > li")];
+              const first = rows.find((li) => li.getBoundingClientRect().bottom > edge);
+              return first ? { text: first.textContent ?? "", at: first.getBoundingClientRect().top - edge, rows: rows.length } : null;
+            });
+            if (top === null) problems.push("読み足し: 一番上の行が無い");
+            else {
+              await waitRows(top.rows + 10);
+              await settled(page);
+              const after = await page.evaluate((text: string) => {
+                const body = document.querySelector(".n-main .n-view-body");
+                const li = [...document.querySelectorAll(".n-conv-rows > li")].find((e) => e.textContent === text);
+                return body && li ? { at: li.getBoundingClientRect().top - body.getBoundingClientRect().top, rows: document.querySelectorAll(".n-conv-rows > li").length } : null;
+              }, top.text);
+              if (after === null || after.rows !== top.rows + 10) problems.push(`読み足し: 行が ${top.rows} → ${String(after?.rows)}（10 増えるはず）`);
+              else if (Math.abs(after.at - top.at) > 1) problems.push(`読み足し: 見ていた行が ${Math.round(top.at)} → ${Math.round(after.at)}（動かないはず）`);
+            }
+            if (befores.length !== 1) problems.push(`読み足し: before= の要求が ${befores.length} 個（1 のはず）`);
+            // もう 1 回上まで送る: 頭（場所 · 始めた日・題）が出て、もう前を読まない
+            await page.evaluate(() => {
+              const body = document.querySelector(".n-main .n-view-body");
+              if (body) body.scrollTop = 0;
+            });
+            await settled(page);
+            const head = await page.evaluate(() => ({
+              intro: document.querySelectorAll(".n-main .n-conv-intro").length,
+              title: document.querySelector(".n-main .n-conv-title")?.textContent ?? null,
+              top: document.querySelectorAll(".n-main .n-conv-top").length,
+            }));
+            if (head.intro !== 1 || head.title !== "長い会話" || head.top !== 0) problems.push(`頭: ${JSON.stringify(head)}`);
+            if (befores.length !== 1) problems.push(`頭の後: before= の要求が ${befores.length} 個（1 のはず）`);
+            const root = await lookOf(page);
+            problems.push(...tabProblems(root, 0, "上端"));
+            if (problems.length === 0) await shot(page, "phone-dark-next-talk-top");
+
+            // 上を読み返している所に返事が届く → 送らず「↓ 新しい返事」。押すと下端へ行って送り、ボタンが消える
+            await page.evaluate(() => {
+              const body = document.querySelector(".n-main .n-view-body");
+              if (body) body.scrollTop = Math.floor((body.scrollHeight - body.clientHeight) / 2);
+            });
+            await settled(page);
+            const rowsBefore = (await boxOf())?.rows ?? 0;
+            await addRow();
+            await waitRows(rowsBefore + 1);
+            await page.waitForSelector(".n-main .n-conv-new", { timeout: 5000 }).catch(() => undefined);
+            await settled(page);
+            if (reads.length !== 3) problems.push(`読み返し: 上に居る間に ${reads.length} 回（3 のはず）`);
+            const jump = await page.evaluate(() => {
+              const btn = document.querySelector(".n-main .n-conv-new");
+              const tabs = document.querySelector(".n-tabs");
+              const body = document.querySelector(".n-main .n-view-body");
+              if (!btn) return null;
+              const r = btn.getBoundingClientRect();
+              const b = body?.getBoundingClientRect();
+              return { text: btn.textContent, height: r.height, bottom: r.bottom, tabsTop: tabs?.getBoundingClientRect().top ?? null, left: r.left - (b?.left ?? 0), right: (b?.right ?? 0) - r.right };
+            });
+            if (jump === null || jump.text !== "↓ 新しい返事") problems.push(`「↓ 新しい返事」が ${JSON.stringify(jump)}`);
+            else {
+              if (jump.height < HIT_MIN.phone) problems.push(`「↓ 新しい返事」の当たりが ${Math.round(jump.height)}`);
+              if (jump.tabsTop !== null && jump.bottom > jump.tabsTop) problems.push(`「↓ 新しい返事」が下のタブに重なる（${Math.round(jump.bottom)} > ${Math.round(jump.tabsTop)}）`);
+              if (Math.abs(jump.left - jump.right) > 1) problems.push(`「↓ 新しい返事」が真ん中でない（左 ${Math.round(jump.left)}・右 ${Math.round(jump.right)}）`);
+            }
+            if (problems.length === 0) await shot(page, "phone-dark-next-talk-new");
+            await page.locator(".n-main .n-conv-new").click();
+            await page.waitForSelector(".n-main .n-conv-new", { state: "detached", timeout: 5000 }).catch(() => undefined);
+            await settled(page);
+            if (!nearEnd(await boxOf())) problems.push("「↓ 新しい返事」を押しても下端へ行かない");
+            if (reads.length !== 4) problems.push(`「↓ 新しい返事」を押して ${reads.length} 回（4 のはず）`);
+            if ((await page.locator(".n-main .n-conv-new").count()) !== 0) problems.push("「↓ 新しい返事」が押した後も残る");
+          } finally {
+            page.off("request", onRequest);
+            await page.unroute(longTurns, handler);
           }
           finish(label, from, problems);
         });
