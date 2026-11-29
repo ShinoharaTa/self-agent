@@ -220,8 +220,10 @@ const GALLERY_KINDS = ["g-gallery", "g-list", "g-top", "g-bottom", "g-talk", "g-
 type GalleryKind = (typeof GALLERY_KINDS)[number];
 const galleryName = (vp: Viewport, theme: Theme, kind: GalleryKind): string => `${vp}-${theme}-${kind}`;
 
-/** 新しい入口（/static/next.html。docs/plan/web-ui-home.md §4.5 の N0a）の絵。--only next で、これだけを撮る */
-const NEXT_SHOTS: readonly string[] = ["phone-dark-next-home"];
+/** 新しい入口（/static/next.html。docs/plan/web-ui-home.md §4.5 の N0a・N0b）の絵。--only next で、これだけを撮る */
+const NEXT_SHOTS: readonly string[] = [
+  "phone-dark-next-home", "phone-light-next-home", "phone-dark-next-look", "phone-light-next-look-kaki", "phone-dark-next-band", "pc-dark-next-home",
+];
 
 /** 押せる物の当たりの下限（px。指の端末 44・PC 36。docs/plan/web-ui-components.md §9 の K2） */
 const HIT_MIN: Record<Viewport, number> = { phone: 44, tablet: 44, pc: 36 };
@@ -6961,58 +6963,296 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
   }
 
   /**
-   * 新しい入口（/static/next.html）。時間を測らない検査だけ（settled の後に 1 回読む）: a この段で console.log に行が足されない／
-   * b 実ブラウザで n-calc.js・n-text.js・n-store.js が module として読める／c 根に data-theme が付き、theme-color の meta 2 つが根の --ground と同じ（n-boot.js が CSS の後に動く）／
-   * d 横にはみ出さない
+   * 新しい入口（/static/next.html）。組は 4 つ（スマホ暗・スマホ明・スマホ明 + 柿・PC 暗）で、絵は 6 枚。時間を測らない検査だけ（settled の後に 1 回読む）:
+   * a この段で console.log に行が足されない／b 実ブラウザで n-calc.js・n-text.js・n-store.js が module として読める／
+   * c 根の data-theme と、theme-color の meta 2 つが根の --ground と同じ（n-boot.js が CSS の後に動く。設定を替えた時・OS の明暗が替わった時も）／
+   * d 横にはみ出さない。ほかに、タブ（履歴が増えない・当たり）・押して入る画面（履歴が 1 つ増える・Esc・戻る）・古い経路・設定・帯・PC の幅
    */
   async function nextEntry(): Promise<void> {
-    const name = "phone-dark-next-home";
-    if (!wanted(name)) return;
-    const label = "next-phone-dark";
-    const { ctx, page } = await contextFor("phone", "dark", label);
-    try {
-      await step("next-home", [name], async () => {
-        const from = logLines.length;
-        await page.goto(base + "/static/next.html", { waitUntil: "load" });
-        await settled(page);
-        const problems: string[] = [];
-        const kinds = await page.evaluate(async () => {
-          const out: Record<string, string> = {};
-          for (const [file, key] of [["n-calc.js", "tabBadges"], ["n-text.js", "parseBlocks"], ["n-store.js", "createStore"]] as const) {
-            try {
-              const mod = (await import(`/static/${file}`)) as Record<string, unknown>;
-              out[file] = typeof mod[key];
-            } catch (error) {
-              out[file] = `読めない: ${error instanceof Error ? error.message : String(error)}`;
-            }
-          }
-          return out;
-        });
-        for (const [file, kind] of Object.entries(kinds)) if (kind !== "function") problems.push(`b ${file}: ${kind}`);
-        const look = await page.evaluate(() => {
-          const root = document.documentElement;
-          return {
-            theme: root.getAttribute("data-theme"),
-            ground: getComputedStyle(root).getPropertyValue("--ground").trim(),
-            metas: [...document.querySelectorAll('meta[name="theme-color"]')].map((m) => m.getAttribute("content")),
-            title: document.querySelector(".n-app-title")?.textContent ?? null,
-            scrollWidth: root.scrollWidth,
-            clientWidth: root.clientWidth,
-          };
-        });
-        if (look.theme !== "dark") problems.push(`c 根の data-theme が ${String(look.theme)}（dark のはず）`);
-        if (look.ground === "" || look.metas.length !== 2 || look.metas.some((m) => m !== look.ground)) {
-          problems.push(`c theme-color が ${look.metas.join("・")}（根の --ground ${look.ground} のはず）`);
-        }
-        if (look.title !== "self-agent") problems.push(`題が ${String(look.title)}`);
-        if (look.scrollWidth > look.clientWidth) problems.push(`d 横にはみ出す（${look.scrollWidth} > ${look.clientWidth}）`);
-        if (logLines.length !== from) problems.push(`a console.log に ${logLines.length - from} 行`);
-        for (const line of problems) logLines.push(`[${label}] ${line}`);
-        if (problems.length > 0) throw new Error(`新しい入口の検査で ${problems.length} 件`);
-        await shot(page, name);
+    const NEXT = base + "/static/next.html";
+    /** 画面の今（settled の後に 1 回読む） */
+    const lookOf = (page: Page) =>
+      page.evaluate(() => {
+        const root = document.documentElement;
+        let color: string | null = null;
+        try {
+          color = localStorage.getItem("self-agent-web:color");
+        } catch {}
+        return {
+          theme: root.getAttribute("data-theme"),
+          color: root.getAttribute("data-color"),
+          stored: color,
+          ground: getComputedStyle(root).getPropertyValue("--ground").trim(),
+          metas: [...document.querySelectorAll('meta[name="theme-color"]')].map((m) => m.getAttribute("content")),
+          scrollWidth: root.scrollWidth,
+          clientWidth: root.clientWidth,
+          hash: location.hash,
+          path: location.pathname,
+          history: history.length,
+          title: document.querySelector(".n-main .n-view-title")?.textContent ?? null,
+          tabs: [...document.querySelectorAll(".n-tab")].map((b) => {
+            const r = b.getBoundingClientRect();
+            return { current: b.getAttribute("aria-current"), width: r.width, height: r.height };
+          }),
+          dialogs: document.querySelectorAll('[role="dialog"]').length,
+          focus: document.activeElement?.getAttribute("class") ?? null,
+          band: document.querySelector(".n-band")?.textContent ?? null,
+        };
       });
-    } finally {
-      await ctx.close();
+    type Look = Awaited<ReturnType<typeof lookOf>>;
+    /** c: 根の明暗と theme-color の meta 2 つ（根の --ground と同じで、空でない） */
+    const metaProblems = (look: Look, theme: string | null): string[] => [
+      ...(look.theme === theme ? [] : [`c 根の data-theme が ${String(look.theme)}（${String(theme)} のはず）`]),
+      ...(look.ground !== "" && look.metas.length === 2 && look.metas.every((m) => m === look.ground) ? [] : [`c theme-color が ${look.metas.join("・")}（根の --ground ${look.ground} のはず）`]),
+    ];
+    /** d と、タブ 5 つ（今のタブは current 番目の 1 つ）の当たり */
+    const tabProblems = (look: Look, current: number, where: string): string[] => [
+      ...(look.scrollWidth > look.clientWidth ? [`d ${where}: 横にはみ出す（${look.scrollWidth} > ${look.clientWidth}）`] : []),
+      ...(look.tabs.length === 5 ? [] : [`${where}: タブが ${look.tabs.length} 個`]),
+      ...(look.tabs.map((t) => t.current).join(",") === [0, 1, 2, 3, 4].map((i) => (i === current ? "page" : "")).join(",") ? [] : [`${where}: aria-current が ${look.tabs.map((t) => String(t.current)).join(",")}`]),
+      ...look.tabs.filter((t) => t.height < HIT_MIN.phone || t.width < HIT_MIN.phone).map((t) => `${where}: タブの当たりが ${Math.round(t.width)}×${Math.round(t.height)}`),
+    ];
+    /** 開いて落ち着くまで（hash だけ違う URL は同じ文書の移動になるので、毎回読み直す） */
+    async function open(page: Page, hash = ""): Promise<void> {
+      await page.goto("about:blank");
+      await page.goto(NEXT + hash, { waitUntil: "load" });
+      await settled(page);
+    }
+    /** 段の終わり: a と、積んだ問題を console.log に書いて投げる */
+    function finish(label: string, from: number, problems: string[]): void {
+      if (logLines.length !== from) problems.push(`a console.log に ${logLines.length - from} 行`);
+      for (const line of problems) logLines.push(`[${label}] ${line}`);
+      if (problems.length > 0) throw new Error(`新しい入口の検査で ${problems.length} 件`);
+    }
+
+    const darkNames = ["phone-dark-next-home", "phone-dark-next-look", "phone-dark-next-band"];
+    if (darkNames.some(wanted)) {
+      const label = "next-phone-dark";
+      const { ctx, page } = await contextFor("phone", "dark", label);
+      try {
+        await step("next-home", ["phone-dark-next-home"], async () => {
+          const from = logLines.length;
+          await open(page);
+          const problems: string[] = [];
+          const kinds = await page.evaluate(async () => {
+            const out: Record<string, string> = {};
+            for (const [file, key] of [["n-calc.js", "tabBadges"], ["n-text.js", "parseBlocks"], ["n-store.js", "createStore"]] as const) {
+              try {
+                const mod = (await import(`/static/${file}`)) as Record<string, unknown>;
+                out[file] = typeof mod[key];
+              } catch (error) {
+                out[file] = `読めない: ${error instanceof Error ? error.message : String(error)}`;
+              }
+            }
+            return out;
+          });
+          for (const [file, kind] of Object.entries(kinds)) if (kind !== "function") problems.push(`b ${file}: ${kind}`);
+          const look = await lookOf(page);
+          problems.push(...metaProblems(look, "dark"), ...tabProblems(look, 0, "幅 390"));
+          if (look.title !== "会話") problems.push(`面の題が ${String(look.title)}`);
+          // 幅 320 でも、はみ出さず、タブの当たりは 44 以上（絵は撮らない）
+          await page.setViewportSize({ width: 320, height: VIEWPORTS.phone.viewport.height });
+          await settled(page);
+          problems.push(...tabProblems(await lookOf(page), 0, "幅 320"));
+          await page.setViewportSize(VIEWPORTS.phone.viewport);
+          await settled(page);
+          if (problems.length === 0) await shot(page, "phone-dark-next-home");
+          // タブを順に押す: hash が替わり、履歴は増えない（置き換え）
+          const before = (await lookOf(page)).history;
+          const TABS: Array<[string, string]> = [["#/topics", "話題"], ["#/turn", "あなたの番"], ["#/tasks", "タスク"], ["#/notices", "通知"]];
+          for (const [i, [hash, title]] of TABS.entries()) {
+            await page.locator(".n-tab").nth(i + 1).click();
+            await settled(page);
+            const now = await lookOf(page);
+            if (now.hash !== hash) problems.push(`タブ ${i + 1}: hash が ${now.hash}（${hash} のはず）`);
+            if (now.history !== before) problems.push(`タブ ${i + 1}: 履歴が ${before} → ${now.history}`);
+            if (now.title !== title) problems.push(`タブ ${i + 1}: 面の題が ${String(now.title)}`);
+            problems.push(...tabProblems(now, i + 1, `タブ ${i + 1}`));
+          }
+          // 古い経路は、同じ hash を付けて / へ（/ は空の html に差し替え、今の殻を起こさない）
+          const legacy = base + "/";
+          await page.route(legacy, (route) => route.fulfill({ status: 200, contentType: "text/html; charset=utf-8", body: '<!doctype html><title>x</title><link rel="icon" href="data:,">' }));
+          try {
+            await page.goto("about:blank");
+            await page.goto(NEXT + "#/settings", { waitUntil: "load" });
+            await page.waitForURL((url) => url.pathname === "/");
+            const url = new URL(page.url());
+            if (url.hash !== "#/settings") problems.push(`古い経路: ${url.pathname}${url.hash}（/#/settings のはず）`);
+          } finally {
+            await page.unroute(legacy);
+          }
+          finish(label, from, problems);
+        });
+
+        await step("next-look", ["phone-dark-next-look"], async () => {
+          const from = logLines.length;
+          await open(page);
+          const problems: string[] = [];
+          const start = await lookOf(page);
+          // 家で［設定］を押す: 履歴が 1 つ増え、dialog が 1 つ、戻るに焦点
+          await page.locator(".n-soon-btn").click();
+          await settled(page);
+          const opened = await lookOf(page);
+          if (opened.hash !== "#/look") problems.push(`設定: hash が ${opened.hash}`);
+          if (opened.history !== start.history + 1) problems.push(`設定: 履歴が ${start.history} → ${opened.history}（1 つ増えるはず）`);
+          if (opened.dialogs !== 1) problems.push(`設定: dialog が ${opened.dialogs} 個`);
+          if (opened.focus !== "n-back") problems.push(`設定: 焦点が ${String(opened.focus)}（戻るのはず）`);
+          // Esc で閉じ、hash が元に戻り、焦点は［設定］へ
+          await page.keyboard.press("Escape");
+          await page.waitForSelector('[role="dialog"]', { state: "detached" });
+          await settled(page);
+          const closed = await lookOf(page);
+          if (closed.hash !== start.hash) problems.push(`Esc: hash が ${closed.hash}（${start.hash} のはず）`);
+          if (closed.focus !== "n-soon-btn") problems.push(`Esc: 焦点が ${String(closed.focus)}（［設定］のはず）`);
+          problems.push(...tabProblems(closed, 0, "Esc の後"));
+          // もう 1 回開いて撮る
+          await page.locator(".n-soon-btn").click();
+          await settled(page);
+          if (problems.length === 0) await shot(page, "phone-dark-next-look");
+          // 若竹を選ぶ: 根の属性・localStorage・theme-color。読み直しても同じ
+          const ai = await lookOf(page);
+          await page.locator(".n-pick", { hasText: "若竹" }).click();
+          await settled(page);
+          for (const [when, now] of [["若竹", await lookOf(page)], ["読み直し", await (async () => (await page.reload({ waitUntil: "load" }), await settled(page), lookOf(page)))()]] as const) {
+            if (now.color !== "wakatake" || now.stored !== "wakatake") problems.push(`${when}: data-color ${String(now.color)}・localStorage ${String(now.stored)}`);
+            problems.push(...metaProblems(now, "dark").map((p) => `${when}: ${p}`));
+            if (now.ground === ai.ground) problems.push(`${when}: --ground が藍のまま（${now.ground}）`);
+            if (now.dialogs !== 1 || now.hash !== "#/look") problems.push(`${when}: 設定が開いていない（${now.hash}・dialog ${now.dialogs}）`);
+          }
+          if (!(await page.locator('input[name="n-color"][value="wakatake"]').isChecked())) problems.push("読み直し: 若竹の札が選ばれていない");
+          // OS に合わせる → OS の明暗が替わると theme-color も替わる
+          await page.locator(".n-pick", { hasText: "OS に合わせる" }).click();
+          await settled(page);
+          const darkOs = await lookOf(page);
+          problems.push(...metaProblems(darkOs, null).map((p) => `OS（暗）: ${p}`));
+          await page.emulateMedia({ colorScheme: "light" });
+          await settled(page);
+          const lightOs = await lookOf(page);
+          problems.push(...metaProblems(lightOs, null).map((p) => `OS（明）: ${p}`));
+          if (lightOs.ground === darkOs.ground) problems.push(`OS（明）: --ground が替わらない（${lightOs.ground}）`);
+          await page.emulateMedia({ colorScheme: "dark" });
+          await settled(page);
+          problems.push(...metaProblems(await lookOf(page), null).map((p) => `OS（暗に戻す）: ${p}`));
+          // ダーク・藍に戻す
+          await page.locator(".n-pick", { hasText: "ダーク" }).click();
+          await page.locator(".n-pick", { hasText: "藍" }).click();
+          await settled(page);
+          const back = await lookOf(page);
+          if (back.color !== null || back.stored !== "ai") problems.push(`藍: data-color ${String(back.color)}・localStorage ${String(back.stored)}`);
+          problems.push(...metaProblems(back, "dark").map((p) => `藍: ${p}`));
+          if (back.ground !== ai.ground) problems.push(`藍: --ground ${back.ground}（${ai.ground} のはず）`);
+          finish(label, from, problems);
+        });
+
+        await step("next-band", ["phone-dark-next-band"], async () => {
+          const from = logLines.length;
+          // 本物の応答に stopping: true を足して 200 で返す（4xx・5xx は返さない = a に当たらない）
+          const pattern = "**/api/status";
+          await page.route(pattern, async (route) => {
+            const response = await route.fetch();
+            const json = (await response.json()) as Record<string, unknown>;
+            await route.fulfill({ response, json: { ...json, stopping: true } });
+          });
+          const problems: string[] = [];
+          try {
+            await open(page);
+            const look = await lookOf(page);
+            if (look.band !== "再起動中です") problems.push(`帯の字が ${String(look.band)}`);
+            if ((await page.locator('.n-band[role="status"]').count()) !== 1) problems.push("帯が role=status の 1 本でない");
+            problems.push(...tabProblems(look, 0, "帯"));
+            if (problems.length === 0) await shot(page, "phone-dark-next-band");
+          } finally {
+            await page.unroute(pattern);
+          }
+          finish(label, from, problems);
+        });
+      } finally {
+        await ctx.close();
+      }
+    }
+
+    if (wanted("phone-light-next-home")) {
+      const label = "next-phone-light";
+      const { ctx, page } = await contextFor("phone", "light", label);
+      try {
+        await step("next-home-light", ["phone-light-next-home"], async () => {
+          const from = logLines.length;
+          await open(page);
+          const look = await lookOf(page);
+          const problems = [...metaProblems(look, "light"), ...tabProblems(look, 0, "明")];
+          if (problems.length === 0) await shot(page, "phone-light-next-home");
+          finish(label, from, problems);
+        });
+      } finally {
+        await ctx.close();
+      }
+    }
+
+    if (wanted("phone-light-next-look-kaki")) {
+      const label = "next-phone-light-kaki";
+      const { ctx, page } = await contextFor("phone", "light", label);
+      // 色の組は最初の描画から（読み込む前に鍵を入れておく。contextFor は直さない）
+      await ctx.addInitScript(() => {
+        try {
+          localStorage.setItem("self-agent-web:color", "kaki");
+        } catch {}
+      });
+      try {
+        await step("next-look-kaki", ["phone-light-next-look-kaki"], async () => {
+          const from = logLines.length;
+          await page.goto("about:blank");
+          await page.goto(NEXT + "#/look", { waitUntil: "load" });
+          const bodyBg = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+          const early = await bodyBg();
+          await settled(page);
+          const problems: string[] = [];
+          const late = await bodyBg();
+          if (early !== late) problems.push(`地の色が途中で替わる（${early} → ${late}）`);
+          const look = await lookOf(page);
+          if (look.color !== "kaki") problems.push(`data-color が ${String(look.color)}`);
+          problems.push(...metaProblems(look, "light"));
+          if (look.dialogs !== 1) problems.push(`dialog が ${look.dialogs} 個`);
+          if (!(await page.locator('input[name="n-color"][value="kaki"]').isChecked())) problems.push("柿の札が選ばれていない");
+          if (look.scrollWidth > look.clientWidth) problems.push(`d 横にはみ出す（${look.scrollWidth} > ${look.clientWidth}）`);
+          if (problems.length === 0) await shot(page, "phone-light-next-look-kaki");
+          // 直に開いた画面の戻る: 履歴を置き換えて下のタブ（会話）へ
+          await page.locator(".n-back").click();
+          await page.waitForSelector('[role="dialog"]', { state: "detached" });
+          await settled(page);
+          const after = await lookOf(page);
+          if (after.hash !== "" || after.history !== look.history) problems.push(`戻る: hash ${after.hash}・履歴 ${look.history} → ${after.history}（会話・増えないはず）`);
+          if (after.title !== "会話") problems.push(`戻る: 面の題が ${String(after.title)}`);
+          if (after.focus !== "n-tab") problems.push(`戻る: 焦点が ${String(after.focus)}（今のタブのはず）`);
+          finish(label, from, problems);
+        });
+      } finally {
+        await ctx.close();
+      }
+    }
+
+    if (wanted("pc-dark-next-home")) {
+      const label = "next-pc-dark";
+      const { ctx, page } = await contextFor("pc", "dark", label);
+      try {
+        await step("next-home-pc", ["pc-dark-next-home"], async () => {
+          const from = logLines.length;
+          await open(page);
+          const problems: string[] = [];
+          const box = await page.evaluate(() => {
+            const r = document.querySelector(".n-shell")?.getBoundingClientRect();
+            return r ? { left: r.left, right: document.documentElement.clientWidth - r.right, width: r.width } : null;
+          });
+          if (box === null) problems.push(".n-shell が無い");
+          else {
+            if (box.width > 640) problems.push(`.n-shell の幅が ${box.width}`);
+            if (Math.abs(box.left - box.right) > 1) problems.push(`.n-shell の左右の空きが ${box.left}・${box.right}`);
+          }
+          if (problems.length === 0) await shot(page, "pc-dark-next-home");
+          finish(label, from, problems);
+        });
+      } finally {
+        await ctx.close();
+      }
     }
   }
 
