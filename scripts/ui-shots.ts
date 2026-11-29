@@ -7597,6 +7597,9 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
             if (!nearEnd(await boxOf())) problems.push("「↓ 新しい返事」を押しても下端へ行かない");
             if (reads.length !== 4) problems.push(`「↓ 新しい返事」を押して ${reads.length} 回（4 のはず）`);
             if ((await page.locator(".n-main .n-conv-new").count()) !== 0) problems.push("「↓ 新しい返事」が押した後も残る");
+            // 押したボタンは消えるので、焦点は行き先へ（タッチが主の形は題。§4.6 の N1b-3。入力欄へは送らない）
+            const after = await page.evaluate(() => document.activeElement?.getAttribute("class") ?? null);
+            if (after !== "n-view-title") problems.push(`「↓ 新しい返事」を押した後の焦点が ${String(after)}（題のはず）`);
           } finally {
             page.off("request", onRequest);
             await page.unroute(longTurns, handler);
@@ -7780,6 +7783,15 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
             await open(page);
             const start = await composeOf(page);
             if (start.atEnd === null || start.atEnd > 1) problems.push(`打つ前: 箱が下端でない（残り ${String(start.atEnd)}）`);
+            // 窓の高さを縮める（scroll は来ない）: 下端に居たので、箱は下端に付いたまま。戻した後も下端
+            await page.setViewportSize({ width: VIEWPORTS.phone.viewport.width, height: VIEWPORTS.phone.viewport.height - 200 });
+            await settled(page);
+            const shrunk = await composeOf(page);
+            if (shrunk.atEnd === null || shrunk.atEnd > 1) problems.push(`窓を縮めた後: 箱が下端でない（残り ${String(shrunk.atEnd)}）`);
+            await page.setViewportSize(VIEWPORTS.phone.viewport);
+            await settled(page);
+            const restored = await composeOf(page);
+            if (restored.atEnd === null || restored.atEnd > 1) problems.push(`窓を戻した後: 箱が下端でない（残り ${String(restored.atEnd)}）`);
             const coarse = await page.evaluate(() => matchMedia("(pointer: coarse) and (hover: none)").matches);
             await ta.focus();
             await settled(page);

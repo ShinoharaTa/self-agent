@@ -2274,19 +2274,26 @@ const ends = (t: { log: string[] }, from: number): number => t.log.slice(from).f
 test("n-run: 下端の近くで打つと、伸びた分だけ下端へ付け直す", async () => {
   const t = boot({ hash: "#/ch/7" }, talkWorld().routes);
   await flush();
-  t.page.box = NEAR();
+  const box = NEAR();
+  t.page.box = box;
   t.last().on.scroll(NEAR());
-  // 欄が伸びて箱が縮んだ（scroll は来ない）。今 測ると下端から 100 離れているが、打つ前は近くに居た
-  t.page.box = { scrollTop: 1400, clientHeight: 500, scrollHeight: 2000 };
+  // 写しを書くと欄が伸び、箱が 1 行につき 60 縮む（scroll は来ない。縮んだ後に測ると下端から離れている）
+  const grow = t.page.grow;
+  t.page.grow = (text: string) => {
+    grow(text);
+    box.clientHeight = 600 - 60 * (text.split("\n").length - 1);
+  };
   const from = t.log.length;
   const drawn = t.draws.length;
   t.last().on.input("7", "1 行目\n2 行目");
-  assert.ok(inOrder(t.log.slice(from), ["grow 9", "talkTo end"]), t.log.slice(from).join(","));
+  // 測るのは写しを書く前（替わる前の近さ）
+  assert.ok(inOrder(t.log.slice(from), ["talkBox", "grow 9", "talkTo end"]), t.log.slice(from).join(","));
+  assert.equal(box.clientHeight, 540);
   // 形が替わらない打ち足しでも毎回付け直し、描かない（伸びたかは測らない）
   const drawn2 = t.draws.length;
   const from2 = t.log.length;
   t.last().on.input("7", "1 行目\n2 行目\n3 行目");
-  assert.deepEqual(t.log.slice(from2), ["grow 14", "talkTo end"]);
+  assert.deepEqual(t.log.slice(from2), ["talkBox", "grow 14", "talkTo end"]);
   assert.equal(t.draws.length, drawn2);
   assert.equal(drawn2, drawn + 1);
 
@@ -2299,7 +2306,7 @@ test("n-run: 下端の近くで打つと、伸びた分だけ下端へ付け直�
   const from3 = u.log.length;
   const drawn3 = u.draws.length;
   u.last().on.input("7", "あい");
-  assert.deepEqual(u.log.slice(from3), ["grow 2", "talkBox"]);
+  assert.deepEqual(u.log.slice(from3), ["talkBox", "grow 2", "talkBox"]);
   assert.equal(u.draws.length, drawn3);
   assert.equal(u.page.tos.includes("end"), true, "開いた時の下端");
   assert.equal(ends(u, from3), 0);
@@ -2423,16 +2430,19 @@ test("n-run: 入力欄が無くなったら、打っている間を終える", a
   w.routes["/api/channels/5/turns"] = (path: string) => (hold5 ? slow.route() : base5(path));
   const t = boot({ hash: "#/ch/7", touch: true }, w.routes);
   await flush();
-  // 会話を替えた（読み込み中で欄が無い）: その描きで終える
+  // 会話を替えた（読み込み中で欄が無い）: その描きで終える。欄から焦点が出た 1 拍は、会話を替えた後に鳴る
   t.last().on.focus();
   assert.equal(t.last().typing, true);
+  const sets = t.clock.app.sets.length;
+  t.last().on.blur();
+  const beat = t.clock.app.sets.slice(sets).find((x) => x.ms === 0);
+  assert.ok(beat !== undefined, "1 拍の予約が無い");
   t.nav.type("#/ch/5");
   t.app.routeChanged();
   assert.deepEqual([t.last().talk.state, t.last().typing, tabsShown(t)], ["wait", false, true]);
-  // 後から blur の 1 拍が鳴っても描かない
-  t.last().on.blur();
+  // 後から 1 拍が鳴っても、もう打っている間でないので描かない
   const drawn = t.draws.length;
-  for (const j of t.clock.app.sets.filter((x) => x.ms === 0)) await t.clock.ring(j.id);
+  await t.clock.ring(beat.id);
   assert.equal(t.draws.length, drawn);
   hold5 = false;
   await slow.release({ status: 503, body: { error: "x" } });
@@ -2673,4 +2683,140 @@ test("n-run: ［送る］を押した後、焦点が失われていれば PC は
   const from = u.log.length;
   u.last().on.send("7");
   assert.deepEqual(u.log.slice(from), []);
+});
+
+test("n-run: 下端の近くとみていても箱が離れていたら（手順を開いた後）、打っても・欄に入っても・出ても・送れなくても下端へ飛ばない", async () => {
+  // 打つ: 手順を開いて箱が下端から離れた（scroll は来ないので、配線は近くとみたまま）
+  const a = boot({ hash: "#/ch/7" }, talkWorld().routes);
+  await flush();
+  a.page.box = FAR();
+  let from = a.log.length;
+  a.last().on.input("7", "あ");
+  assert.equal(ends(a, from), 0, "打つ");
+
+  // 欄に入る（タッチ）: タブが隠れても飛ばない
+  const b = boot({ hash: "#/ch/7", touch: true }, talkWorld().routes);
+  await flush();
+  b.page.box = FAR();
+  from = b.log.length;
+  b.last().on.focus();
+  assert.equal(b.last().typing, true);
+  assert.equal(ends(b, from), 0, "欄に入る");
+
+  // 欄から出る（1 拍の後）: 入った時は下端に居て、打っている間に手順を開いた
+  const c = boot({ hash: "#/ch/7", touch: true }, talkWorld().routes);
+  await flush();
+  c.last().on.focus();
+  c.page.box = FAR();
+  c.last().on.blur();
+  from = c.log.length;
+  await c.clock.ring(c.clock.app.sets.at(-1)!.id);
+  assert.equal(c.last().typing, false);
+  assert.equal(ends(c, from), 0, "欄から出る");
+
+  // 送れなかった（ほかの会話へ移った後に返る）: 今 開いている会話の箱は、手順を開いて下端から離れている
+  const w = talkWorld();
+  const post = held();
+  w.routes["/api/channels/7/messages"] = post.route;
+  const d = boot({ hash: "#/ch/7" }, w.routes);
+  await flush();
+  d.last().on.input("7", "送る文");
+  d.last().on.send("7");
+  d.nav.type("#/ch/5");
+  d.app.routeChanged();
+  await flush();
+  assert.deepEqual([d.last().talk.id, d.last().talk.state], ["5", "ready"]);
+  d.page.box = FAR();
+  from = d.log.length;
+  await post.release(fail503);
+  assert.deepEqual(savedDrafts(d), { "7": "送る文" });
+  assert.equal(ends(d, from), 0, "送れなかった");
+});
+
+test("n-run: 上を読んでいる時は、タッチで欄に入って・出てタブが出入りしても下端へ飛ばない", async () => {
+  const t = boot({ hash: "#/ch/7", touch: true }, talkWorld().routes);
+  await flush();
+  t.page.box = FAR();
+  t.last().on.scroll(FAR());
+  const from = t.log.length;
+  t.last().on.focus();
+  assert.equal(t.last().typing, true);
+  t.last().on.blur();
+  await t.clock.ring(t.clock.app.sets.at(-1)!.id);
+  assert.equal(t.last().typing, false);
+  assert.equal(ends(t, from), 0);
+});
+
+test("n-run: ［前の会話を読む］を押した後に設定・ほかのタブへ移ったら、題へ送らない", async () => {
+  /** 5（60 行）を開き、5 の読み足しを検査が放すまで止める */
+  async function pressed() {
+    const t = boot({ hash: "#/ch/5" }, longWorld().routes);
+    await flush();
+    let release: () => void = () => undefined;
+    const pending = new Promise<void>((done) => {
+      release = done;
+    });
+    const store = t.env.store as Obj;
+    const older = store.older as (id: string) => Promise<void>;
+    store.older = (id: string) => (id === "5" ? pending.then(() => older(id)) : older(id));
+    pressIn(t, "n-conv-btn");
+    assert.equal(t.last().talk.older, "busy");
+    return { t, release: () => release() };
+  }
+  // 設定が重なっている間に前が尽きる → 閉じて戻っても送らない
+  const p = await pressed();
+  const from = p.t.log.length;
+  p.t.last().on.look();
+  p.release();
+  await flush();
+  p.t.last().on.back();
+  p.t.app.routeChanged();
+  await p.t.clock.advance(PUSH_LEAVE_MS);
+  assert.deepEqual([p.t.last().route, p.t.last().talk.older], [tab("talk", "5"), "none"]);
+  assert.deepEqual(refocuses(p.t, from), []);
+  // ほかのタブに居る間に前が尽きる → 帰っても送らない
+  const q = await pressed();
+  const from2 = q.t.log.length;
+  q.t.last().on.tab("tasks");
+  q.release();
+  await flush();
+  q.t.last().on.tab("talk");
+  await flush();
+  assert.equal(q.t.last().talk.older, "none");
+  assert.deepEqual(refocuses(q.t, from2), []);
+  // ほかのタブへ行き、読み足しの最中に帰ってから前が尽きる: 離れた時に覚えを消したので送らない
+  const r = await pressed();
+  const from3 = r.t.log.length;
+  r.t.last().on.tab("tasks");
+  assert.equal(r.t.last().talk, null);
+  r.t.last().on.tab("talk");
+  assert.deepEqual([r.t.last().talk.id, r.t.last().talk.older], ["5", "busy"]);
+  r.release();
+  await flush();
+  assert.equal(r.t.last().talk.older, "none");
+  assert.deepEqual(refocuses(r.t, from3), []);
+});
+
+test("n-run: scroll で始まった読み足しの最中に［前の会話を読む］を押しても、尽きたら題へ", async () => {
+  const t = boot({ hash: "#/ch/5" }, longWorld().routes);
+  await flush();
+  let release: () => void = () => undefined;
+  const pending = new Promise<void>((done) => {
+    release = done;
+  });
+  const store = t.env.store as Obj;
+  const older = store.older as (id: string) => Promise<void>;
+  store.older = (id: string) => (id === "5" ? pending.then(() => older(id)) : older(id));
+  t.page.box = TOP_BOX();
+  t.last().on.scroll(TOP_BOX());
+  assert.equal(t.last().talk.older, "busy");
+  // 読み込み中のボタンを押した（読み足しは 1 つのまま）
+  t.last().on.older();
+  assert.equal(t.http.calls.filter((c) => c.path.includes("before=")).length, 0);
+  const from = t.log.length;
+  release();
+  await flush();
+  assert.equal(t.http.calls.filter((c) => c.path.includes("before=")).length, 1);
+  assert.equal(t.last().talk.older, "none");
+  assert.deepEqual(refocuses(t, from), ["refocus title"]);
 });
