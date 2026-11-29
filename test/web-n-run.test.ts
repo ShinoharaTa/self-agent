@@ -60,8 +60,9 @@ test("n-run: 起動すると 1 回描き、status を読む", async () => {
   await t.clock.advance(POLL.STATUS);
   assert.equal(t.http.gets("/api/status"), 2);
   assert.equal(t.last().band, "Discord につながっていません");
-  // 読むのは status だけ（ほかの種類を need に入れない）
-  assert.deepEqual(t.http.calls.map((c) => `${c.method} ${c.path}`), ["GET /api/status", "GET /api/status"]);
+  // 読むのは status と一覧だけ（空の経路は、一覧が届いて右腕が決まるまで会話を読まない）
+  assert.deepEqual(t.http.calls.slice(0, 2).map((c) => `${c.method} ${c.path}`), ["GET /api/status", "GET /api/topics"]);
+  assert.deepEqual([...new Set(t.http.calls.map((c) => `${c.method} ${c.path.split("?")[0]}`))].sort(), ["GET /api/status", "GET /api/topics"]);
 });
 
 test("n-run: 表に無い経路は今の入口へ送り、描かない", async () => {
@@ -480,10 +481,10 @@ test("n-run: 購読者（描き直し）が投げても読み直しは止まら�
   assert.equal(t.http.gets("/api/status"), 3);
 });
 
-test("n-run: 画面の語が無く、読むのは 帯・設定・経路 の 3 つだけ", () => {
+test("n-run: 画面の語が無く、読むのは 帯・計算・設定・経路・会話の面の形・時刻 の 6 つだけ", () => {
   const src = read("n-run.js");
   const js = stripJsComments(src);
-  assert.deepEqual([...js.matchAll(/\bfrom\s*(["'])([^"']+)\1/g)].map((m) => m[2]), ["./n-band.js", "./n-pref.js", "./n-route.js"]);
+  assert.deepEqual([...js.matchAll(/\bfrom\s*(["'])([^"']+)\1/g)].map((m) => m[2]), ["./n-band.js", "./n-calc.js", "./n-pref.js", "./n-route.js", "./n-talk.js", "./n-time.js"]);
   assert.doesNotMatch(js, /\bimport\s*\(/);
   assert.doesNotMatch(js, /\b(document|window|globalThis|location|history|localStorage|sessionStorage|navigator|matchMedia|fetch|setTimeout|setInterval|requestAnimationFrame|Date)\b/);
   // 頭の階層は コメント・import・export・const・function だけ（読み込んだだけで何も起きない）
@@ -491,4 +492,284 @@ test("n-run: 画面の語が無く、読むのは 帯・設定・経路 の 3 �
   assert.deepEqual(top.filter((line) => !/^(\/\/|\/\*\*|\s*\*|import |export (const|function) |const |function )/.test(line)), []);
   // 描くのは n-app.js（部品・描く道具を読まない）
   assert.doesNotMatch(js, /\b(html|render|Shell)\b/);
+});
+
+// ===== 会話のタブ（§4.6 の N1a-4）。右腕は "100"、話題は "5"・"7"、開けない会話は "404"（ID・本文は作り物） =====
+const HAND = "100";
+const topicsBody = (): Obj => ({
+  groups: [],
+  topics: [
+    { id: "ch:5", title: "月ごとの集計", group: "project", place: { dir: "kakeibo" }, persona: null, mark: null, state: "active" },
+    { id: "ch:7", title: "庭の水やり", group: "general", place: { dir: null }, persona: null, mark: "turn", state: "waiting" },
+  ],
+  turnIds: [],
+  rightHands: [{ id: `ch:${HAND}`, title: "右腕" }],
+  reads: {},
+});
+const row = (id: number, kind: string, text: string, o: Obj = {}): Obj => ({ id, at: "2026-11-28T01:00:00.000Z", kind, source: null, persona: null, text, outcome: null, steps: null, toolCalls: null, durationMs: null, messageId: null, link: null, ...o });
+
+/** 会話の作り物（チャンネル → 行）と、開けない会話の集まり。道の表（boot の routes）を返す */
+function talkWorld() {
+  const db: Record<string, Obj[]> = {
+    [HAND]: [row(1, "owner", "庭の話はどこまで？"), row(2, "agent", "<#7> で、あなたの番です。", { outcome: "done", steps: ["topic_list"], toolCalls: 1, durationMs: 4000 })],
+    "5": [row(20, "owner", "合計がずれる"), row(21, "agent", "調べます。")],
+    "7": [row(10, "owner", "水やりの記録を見せて"), row(11, "agent", "見せます。")],
+  };
+  const turnsOf = (id: string) => (path: string) => {
+    if (!Object.hasOwn(db, id)) return { status: 404, body: { error: "not_found" } };
+    const q = new URLSearchParams(path.split("?")[1] ?? "");
+    const all = db[id] ?? [];
+    const after = q.get("after");
+    const turns = after !== null ? all.filter((r) => r.id > Number(after)) : all.slice(-50);
+    return { status: 200, body: { channel: { id, kind: "session", name: `ch-${id}`, title: "" }, turns, hasMore: false } };
+  };
+  const routes: Record<string, unknown> = { "/api/topics": { status: 200, body: topicsBody() } };
+  for (const id of [HAND, "5", "7", "404"]) routes[`/api/channels/${id}/turns`] = turnsOf(id);
+  return { db, routes };
+}
+/** その会話の行の GET の数 */
+const turnGets = (t: { http: { gets(path: string): number } }, id: string): number => t.http.gets(`/api/channels/${id}/turns`);
+/** 最後の props の会話の面で、class が cls の要素を押す */
+function pressIn(t: { last(): Obj }, cls: string, i = 0): void {
+  const el = find(shellOf(t.last()), cls)[i];
+  assert.ok(el !== undefined, `${cls} が無い`);
+  (el.props.onClick as () => void)();
+}
+
+test("n-run: #/ch/5 で起動すると、その会話と一覧を読む", async () => {
+  const w = talkWorld();
+  const t = boot({ hash: "#/ch/5" }, w.routes);
+  const paths = t.http.calls.map((c) => `${c.method} ${c.path}`);
+  assert.ok(paths.includes("GET /api/channels/5/turns?limit=50"), paths.join(","));
+  assert.ok(paths.includes("GET /api/topics"), paths.join(","));
+  // 届く前は読み込み中
+  assert.equal(t.draws[0]?.talk.state, "wait");
+  await flush();
+  const talk = t.last().talk;
+  assert.deepEqual([talk.id, talk.state, talk.title, talk.rows.length], ["5", "ready", "月ごとの集計", 2]);
+  assert.equal(turnGets(t, HAND), 0);
+  // 経路はそのまま（置き換えない）
+  assert.deepEqual([t.nav.replaces.length, t.nav.pushes.length], [0, 0]);
+});
+
+test("n-run: 空の経路は、一覧が届いてから右腕を読む", async () => {
+  const w = talkWorld();
+  let up = false;
+  w.routes["/api/topics"] = () => (up ? { status: 200, body: topicsBody() } : { status: 503, body: { error: "x" } });
+  const t = boot({}, w.routes);
+  await flush();
+  assert.equal(t.last().talk.state, "wait");
+  assert.equal(t.http.calls.filter((c) => c.path.includes("/turns")).length, 0);
+  up = true;
+  // 表に戻った合図で一覧を読み直す（前の一覧の読みから TOPICS_GAP 空ける）
+  t.app.shown();
+  await t.clock.advance(POLL.TOPICS_GAP);
+  assert.equal(turnGets(t, HAND), 1);
+  const talk = t.last().talk;
+  assert.deepEqual([talk.id, talk.state, talk.hand, talk.intro?.kind], [HAND, "ready", true, "hand"]);
+  // 右腕の id は URL に書かない
+  assert.equal(t.nav.hash(), "");
+  assert.deepEqual([t.nav.replaces.length, t.nav.pushes.length], [0, 0]);
+});
+
+test("n-run: 新しい行が届くと描き直す", async () => {
+  const w = talkWorld();
+  const t = boot({ hash: "#/ch/7" }, w.routes);
+  await flush();
+  assert.equal(t.last().talk.rows.length, 2);
+  w.db["7"]?.push(row(12, "agent", "もう 1 つ。"));
+  await t.clock.advance(POLL.TURNS_IDLE);
+  assert.ok(t.http.calls.some((c) => c.path === "/api/channels/7/turns?after=11&limit=50"));
+  assert.equal(t.last().talk.rows.length, 3);
+});
+
+test("n-run: 会話を替えると前の会話を読まず、前の会話の変化では描かない", async () => {
+  const w = talkWorld();
+  // 右腕は前の行が残っている会話（前の 50 件を読める）
+  const many = Array.from({ length: 60 }, (_, i) => row(i + 1, "owner", `${i + 1} 番目`));
+  w.db[HAND] = [...many, row(61, "agent", "<#7> です。")];
+  w.routes[`/api/channels/${HAND}/turns`] = (path: string) => {
+    const q = new URLSearchParams(path.split("?")[1] ?? "");
+    const all = w.db[HAND] ?? [];
+    const before = q.get("before");
+    const after = q.get("after");
+    const turns = before !== null ? all.filter((r) => r.id < Number(before)).slice(-50) : after !== null ? all.filter((r) => r.id > Number(after)) : all.slice(-50);
+    return { status: 200, body: { channel: null, turns, hasMore: before !== null && all.filter((r) => r.id < Number(before)).length > 50 } };
+  };
+  const t = boot({}, w.routes);
+  await flush();
+  assert.equal(t.last().talk.id, HAND);
+  pressIn(t, "n-ref");
+  assert.deepEqual(t.nav.pushes, [{ mark: null, hash: "#/ch/7" }]);
+  await flush();
+  assert.equal(t.last().talk.id, "7");
+  const hand = turnGets(t, HAND);
+  const seven = turnGets(t, "7");
+  await t.clock.advance(POLL.TURNS_IDLE * 2);
+  assert.equal(turnGets(t, HAND), hand);
+  assert.ok(turnGets(t, "7") > seven);
+  // 残した右腕の行が変わっても描かない（購読を外した）
+  const drawn = t.draws.length;
+  await t.store.older(HAND);
+  await flush();
+  assert.equal(t.store.get().turns[HAND].turns.length, 61);
+  assert.equal(t.draws.length, drawn);
+});
+
+test("n-run: 札は履歴に積み、戻ると前の会話", async () => {
+  const t = boot({}, talkWorld().routes);
+  await flush();
+  pressIn(t, "n-ref");
+  await flush();
+  assert.deepEqual(t.nav.pushes, [{ mark: null, hash: "#/ch/7" }]);
+  assert.equal(t.nav.replaces.length, 0);
+  assert.equal(t.last().talk.id, "7");
+  const from = t.draws.length;
+  t.nav.back();
+  t.app.routeChanged();
+  // 戻った最初の描きから読めた右腕（読み込み中を挟まない）
+  assert.deepEqual(t.draws.slice(from).map((p) => [p.talk.id, p.talk.state]), [[HAND, "ready"]]);
+  assert.equal(t.nav.hash(), "");
+  // 今開いている会話そのものを指す札は何もしない
+  const pushes = t.nav.pushes.length;
+  t.last().on.open(HAND);
+  t.last().on.open("x");
+  assert.equal(t.nav.pushes.length, pushes);
+});
+
+test("n-run: ほかのタブに居る間は会話を読まず、帰ると読んでいた会話", async () => {
+  const t = boot({}, talkWorld().routes);
+  await flush();
+  pressIn(t, "n-ref");
+  await flush();
+  t.last().on.tab("tasks");
+  assert.equal(t.last().talk, null);
+  const seven = turnGets(t, "7");
+  await t.clock.advance(POLL.TURNS_IDLE * 2);
+  assert.equal(turnGets(t, "7"), seven);
+  t.last().on.tab("talk");
+  assert.deepEqual(t.nav.replaces.at(-1), { mark: null, hash: "#/ch/7" });
+  assert.deepEqual(t.last().route, tab("talk", "7"));
+  await flush();
+  assert.equal(turnGets(t, "7"), seven + 1);
+  assert.deepEqual([t.last().talk.id, t.last().talk.state], ["7", "ready"]);
+});
+
+test("n-run: 押して入る画面が重なっていても会話は読み続ける", async () => {
+  const t = boot({ hash: "#/ch/7" }, talkWorld().routes);
+  await flush();
+  t.last().on.look();
+  const seven = turnGets(t, "7");
+  await t.clock.advance(POLL.TURNS_IDLE);
+  assert.equal(turnGets(t, "7"), seven + 1);
+  assert.equal(t.last().talk.id, "7");
+});
+
+test("n-run: 会話のタブに居る時に「会話」を押しても何も起きない", async () => {
+  const t = boot({ hash: "#/ch/7" }, talkWorld().routes);
+  await flush();
+  const log = t.log.length;
+  const calls = t.http.calls.length;
+  t.last().on.tab("talk");
+  assert.equal(t.log.length, log);
+  assert.equal(t.http.calls.length, calls);
+});
+
+test("n-run: 消えた話題は面を出し、空の経路に戻ると右腕", async () => {
+  const t = boot({ hash: "#/ch/404" }, talkWorld().routes);
+  await flush();
+  const gone = t.last().talk;
+  assert.deepEqual([gone.id, gone.state, gone.canHand], ["404", "missing", true]);
+  // ［右腕を開く］: 右腕の id で積む
+  pressIn(t, "n-conv-btn");
+  assert.deepEqual(t.nav.pushes, [{ mark: null, hash: `#/ch/${HAND}` }]);
+  await flush();
+  assert.deepEqual([t.last().talk.id, t.last().talk.state], [HAND, "ready"]);
+
+  // 札で消えた話題へ → 戻ると右腕。もう消えた話題に貼り付かない（ほかのタブから帰っても右腕）
+  const w = talkWorld();
+  w.db[HAND] = [row(2, "agent", "<#7> です。")];
+  delete w.db["7"];
+  const u = boot({}, w.routes);
+  await flush();
+  pressIn(u, "n-ref");
+  await flush();
+  assert.deepEqual([u.last().talk.id, u.last().talk.state], ["7", "missing"]);
+  u.nav.back();
+  u.app.routeChanged();
+  await flush();
+  assert.deepEqual([u.last().talk.id, u.last().talk.state], [HAND, "ready"]);
+  u.last().on.tab("tasks");
+  u.last().on.tab("talk");
+  assert.deepEqual(u.nav.replaces.at(-1), { mark: null, hash: "" });
+  assert.equal(u.last().talk.id, HAND);
+  // 右腕が無い: 開ける会話が無い面（ボタンなし）
+  const x = talkWorld();
+  x.routes["/api/topics"] = { status: 200, body: { ...topicsBody(), rightHands: [] } };
+  const v = boot({}, x.routes);
+  await flush();
+  assert.deepEqual([v.last().talk.id, v.last().talk.state, v.last().talk.canHand], [null, "missing", false]);
+  v.last().on.hand();
+  assert.equal(v.nav.pushes.length, 0);
+});
+
+test("n-run: 会話を替えたら題へ焦点、タブを移った時は動かさない", async () => {
+  const t = boot({}, talkWorld().routes);
+  await flush();
+  // 起動・一覧が届いて右腕に決まった時は動かさない
+  assert.equal(t.page.focusTitles, 0);
+  const from = t.log.length;
+  pressIn(t, "n-ref");
+  assert.deepEqual(t.log.slice(from), ["push", "draw", "focusTitle"]);
+  await flush();
+  t.nav.back();
+  t.app.routeChanged();
+  assert.equal(t.page.focusTitles, 2);
+  // タブを移る・帰る、押して入る画面を開いて閉じる時は動かさない
+  t.last().on.tab("tasks");
+  t.last().on.tab("talk");
+  t.last().on.look();
+  t.last().on.back();
+  t.app.routeChanged();
+  t.last().on.gone();
+  assert.equal(t.page.focusTitles, 2);
+  // hash を打って会話を替えた時も題へ
+  t.nav.type("#/ch/5");
+  t.app.routeChanged();
+  assert.equal(t.page.focusTitles, 3);
+});
+
+test("n-run: 401 の後は会話を読まない", async () => {
+  const w = talkWorld();
+  const t = boot({ hash: "#/ch/7" }, w.routes);
+  await flush();
+  t.http.routes.set("/api/status", { status: 401, body: { error: "unauthorized" } });
+  await t.clock.advance(POLL.STATUS);
+  assert.equal(t.last().gate, true);
+  const calls = t.http.calls.length;
+  await t.clock.advance(POLL.TURNS_IDLE * 3);
+  t.app.shown();
+  t.last().on.open("5");
+  await flush();
+  assert.equal(t.http.calls.length, calls);
+});
+
+test("n-run: 同じ入力なら面の形を作り直さない", async () => {
+  const w = talkWorld();
+  let n = 0;
+  w.routes["/api/status"] = () => ({ status: 200, body: { stopping: false, github: { enabled: false }, timeZone: "Asia/Tokyo", n: ++n } });
+  const t = boot({ hash: "#/ch/7" }, w.routes);
+  await flush();
+  const talk = t.last().talk;
+  assert.equal(talk.state, "ready");
+  const drawn = t.draws.length;
+  await t.clock.advance(POLL.STATUS);
+  // status だけが変わった描き直し
+  assert.ok(t.draws.length > drawn);
+  assert.equal(t.last().talk, talk);
+  // 行が変わると作り直す
+  w.db["7"]?.push(row(12, "agent", "足しました。"));
+  await t.clock.advance(POLL.TURNS_IDLE);
+  assert.notEqual(t.last().talk, talk);
+  assert.equal(t.last().talk.rows.length, 3);
 });

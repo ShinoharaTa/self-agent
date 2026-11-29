@@ -122,7 +122,7 @@ export function fakeEnv(o: { hash?: string; mark?: Mark; kept?: Record<string, s
     },
   };
 
-  /** 画面と履歴の口が呼ばれた順（draw・paint・holdFocus・backFocus・focusPush・push・replace・back） */
+  /** 画面と履歴の口が呼ばれた順（draw・paint・holdFocus・backFocus・focusPush・focusTitle・push・replace・back） */
   const log: string[] = [];
 
   // ===== 履歴（積んだ物と今の位置。back は 1 つ前に戻して記録するだけで、routeChanged は検査が呼ぶ） =====
@@ -186,6 +186,7 @@ export function fakeEnv(o: { hash?: string; mark?: Mark; kept?: Record<string, s
     holds: 0,
     backFocuses: 0,
     focusPushes: 0,
+    focusTitles: 0,
     visible: (): boolean => page.shown,
     paint(attrs: Obj): void {
       log.push("paint");
@@ -202,6 +203,10 @@ export function fakeEnv(o: { hash?: string; mark?: Mark; kept?: Record<string, s
     focusPush(): void {
       log.push("focusPush");
       page.focusPushes++;
+    },
+    focusTitle(): void {
+      log.push("focusTitle");
+      page.focusTitles++;
     },
   };
 

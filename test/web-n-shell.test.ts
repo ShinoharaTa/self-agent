@@ -51,6 +51,7 @@ const { Soon } = (await load("n-soon.js")) as { Soon: Fn };
 const { Gate } = (await load("n-gate.js")) as { Gate: Fn };
 const { Band } = band as unknown as { Band: Fn };
 const { Shell, TAB_TITLE } = (await load("n-shell.js")) as { Shell: Fn; TAB_TITLE: Record<string, string> };
+const { Conv } = (await load("n-conv.js")) as { Conv: Fn };
 const MAIN = ((await load("n-calc.js")) as { MAIN: readonly string[] }).MAIN;
 
 const tab = (name: string, id: string | null = null): Route => ({ kind: "tab", tab: name, id });
@@ -444,7 +445,7 @@ test("web n-shell: 設定は 明るさ 3 つ・色 4 つで、並びと名前は
 /** Shell に渡す手（呼ばれた名前と引数を積む） */
 function shellOf(props: Record<string, unknown>): { tree: Tree[]; calls: string[] } {
   const calls: string[] = [];
-  const on = Object.fromEntries(["tab", "look", "back", "gone", "theme", "color", "reopen"].map((k) => [k, (...args: unknown[]) => calls.push([k, ...args].join(" "))]));
+  const on = Object.fromEntries(["tab", "look", "back", "gone", "theme", "color", "reopen", "open", "hand"].map((k) => [k, (...args: unknown[]) => calls.push([k, ...args].join(" "))]));
   const tree = expand(Shell({ route: tab("talk"), base: tab("talk"), leaving: false, band: null, gate: false, pref: { theme: "system", color: "ai" }, badges: null, on, ...props }));
   return { tree, calls };
 }
@@ -541,6 +542,195 @@ test("web n-shell: 押して入る画面が出ている間、下の面とタブ�
   }
 });
 
+// ===== 会話の面（n-conv.js。§4.6 の N1a-4） =====
+type View = Record<string, unknown>;
+/** 読めた会話の面の形（talkView の返す形。行は呼ぶ側が渡す） */
+const ready = (o: View = {}): View => ({ id: "5", state: "ready", title: "月ごとの集計", hand: false, canHand: false, intro: null, older: "none", rows: [], names: {}, empty: false, below: false, ...o });
+const end = (tone: string, text: string, steps: string[] = []): View => ({ tone, text, steps });
+/** Conv を木にし、on の呼ばれた記録と一緒に返す */
+function convOf(view: unknown): { tree: Tree[]; calls: string[] } {
+  const calls: string[] = [];
+  const on = { open: (id: string) => calls.push(`open ${id}`), hand: () => calls.push("hand") };
+  return { tree: expand(Conv({ view, on })), calls };
+}
+
+test("n-conv: 行は ol と li で、自分の行に「あなた」、返事に見えない「返事」", () => {
+  const rows = [
+    { key: 1, kind: "me", text: "**そのまま**\n2 行目" },
+    { key: 2, kind: "ai", blocks: [{ type: "paragraph", text: "返事の本文" }], end: null, refs: [] },
+    { key: 3, kind: "note", text: "1 行の知らせ", time: "11:30", block: false, refs: [] },
+    { key: 4, kind: "note", text: "まとめ\n2 行目", time: "11:31", block: true, refs: [] },
+    { key: 5, kind: "cut", text: "会話を新しくしました" },
+  ];
+  const { tree } = convOf(ready({ rows }));
+  // 面の題は View の題
+  assert.deepEqual(find(tree, "n-view-title").map((e) => [e.type, textOf(e)]), [["h1", "月ごとの集計"]]);
+  const ol = find(tree, "n-conv-rows");
+  assert.deepEqual(ol.map((e) => e.type), ["ol"]);
+  const items = (ol[0] as El).children.filter((c): c is El => typeof c !== "string");
+  assert.deepEqual(items.map((e) => [e.type, classOf(e).join(" ")]), [
+    ["li", "n-conv-me"],
+    ["li", "n-conv-ai"],
+    ["li", "n-conv-note"],
+    ["li", "n-conv-note n-conv-nb"],
+    ["li", "n-conv-cut"],
+  ]);
+  // 自分の行: 見える字の「あなた」と、字そのままの本文（解析しない）
+  const me = items[0] as El;
+  assert.equal(textOf(find(me, "n-conv-who")), "あなた");
+  assert.equal(me.props["aria-label"], undefined);
+  assert.deepEqual(find(me, "n-conv-mt").map((e) => [e.type, textOf(e)]), [["p", "**そのまま**\n2 行目"]]);
+  assert.deepEqual(find(me, "n-md"), []);
+  // 返事: 見えない「返事」と文の木
+  const ai = items[1] as El;
+  assert.deepEqual(find(ai, "n-vh").map(textOf), ["返事"]);
+  assert.equal(textOf(find(ai, "n-md")), "返事の本文");
+  // 知らせは字と時刻、区切りは字そのまま
+  assert.equal(textOf(find(items[2] as El, "n-conv-nt")), "1 行の知らせ11:30");
+  assert.equal(textOf(find(items[2] as El, "n-conv-time")), "11:30");
+  assert.equal(textOf(find(items[3] as El, "n-conv-nt")), "まとめ\n2 行目11:31");
+  assert.equal(textOf(items[4] as El), "会話を新しくしました");
+  // 時刻が空なら時刻の節を出さない
+  const bare = convOf(ready({ rows: [{ key: 9, kind: "note", text: "x", time: "", block: false, refs: [] }] })).tree;
+  assert.deepEqual(find(bare, "n-conv-time"), []);
+  // 本文の無い返事は木を描かない（終わり方だけ）
+  const only = convOf(ready({ rows: [{ key: 9, kind: "ai", blocks: [], end: end("stop", "止まりました"), refs: [] }] })).tree;
+  assert.deepEqual(find(only, "n-md"), []);
+  assert.equal(textOf(find(only, "n-conv-end")), "止まりました");
+  // 知らない kind の行は描かない
+  const odd = convOf(ready({ rows: [{ key: 9, kind: "x", text: "x" }] })).tree;
+  assert.equal(textOf(find(odd, "n-conv-rows")), "");
+  // 頭: 右腕は印・名前・1 文、話題は 1 行目と題
+  const hand = convOf(ready({ intro: { kind: "hand", name: "右腕", text: "右腕。ほかの話題の様子を、ここでまとめて伝えます。" } })).tree;
+  assert.deepEqual(find(hand, "n-conv-av").map((e) => [textOf(e), e.props["aria-hidden"]]), [["右", "true"]]);
+  assert.deepEqual(find(hand, "n-conv-name").map((e) => [e.type, textOf(e)]), [["h2", "右腕"]]);
+  assert.equal(textOf(find(hand, "n-conv-about")), "右腕。ほかの話題の様子を、ここでまとめて伝えます。");
+  const topic = convOf(ready({ intro: { kind: "topic", meta: "kakeibo · 11/27(金)", title: "月ごとの集計" } })).tree;
+  assert.equal(textOf(find(topic, "n-conv-meta")), "kakeibo · 11/27(金)");
+  assert.deepEqual(find(topic, "n-conv-title").map((e) => [e.type, textOf(e)]), [["h2", "月ごとの集計"]]);
+  assert.deepEqual(find(convOf(ready({ intro: { kind: "topic", meta: null, title: "題" } })).tree, "n-conv-meta"), []);
+  assert.deepEqual(find(convOf(ready()).tree, "n-conv-intro"), []);
+});
+
+test("n-conv: 止まった印は failed と max_turns だけ", () => {
+  // talkView が tone を決める（stop = failed・max_turns）。部品は tone が stop の時だけ印を描く
+  const rows = [
+    { key: 1, kind: "ai", blocks: [], end: end("stop", "止まりました"), refs: [] },
+    { key: 2, kind: "ai", blocks: [], end: end("stop", "手順の上限で止まりました", ["a"]), refs: [] },
+    { key: 3, kind: "ai", blocks: [], end: end("plain", "中断しました"), refs: [] },
+    { key: 4, kind: "ai", blocks: [], end: end("plain", "完了", ["a"]), refs: [] },
+  ];
+  const marks = find(convOf(ready({ rows })).tree, "n-conv-mk");
+  assert.equal(marks.length, 2);
+  for (const m of marks) assert.equal(m.props["aria-hidden"], "true");
+  assert.equal(textOf(marks), "");
+});
+
+test("n-conv: 手順は details、無ければ p", () => {
+  const steps = ["Read a", "Grep b", "Edit c", "Bash d"];
+  const { tree } = convOf(ready({ rows: [{ key: 1, kind: "ai", blocks: [], end: end("plain", "完了（1 分 23 秒・ツール 4 回）", steps), refs: [] }] }));
+  const details = find(tree, "n-conv-steps");
+  assert.deepEqual(details.map((e) => [e.type, e.props.open]), [["details", undefined]]);
+  const summary = byType(details, "summary");
+  assert.equal(summary.length, 1);
+  assert.equal(textOf(summary), "完了（1 分 23 秒・ツール 4 回） · 手順 4");
+  assert.deepEqual(find(details, "n-conv-sl").map((e) => e.type), ["ol"]);
+  assert.deepEqual(byType(find(details, "n-conv-sl"), "li").map(textOf), steps);
+  // 手順が無ければ p で文だけ
+  const plain = convOf(ready({ rows: [{ key: 1, kind: "ai", blocks: [], end: end("plain", "中断しました"), refs: [] }] })).tree;
+  assert.deepEqual(find(plain, "n-conv-steps"), []);
+  assert.deepEqual(find(plain, "n-conv-end").map((e) => [e.type, textOf(e)]), [["p", "中断しました"]]);
+});
+
+test("n-conv: 札はボタンで、押すと番号を渡す", () => {
+  const refs = [
+    { id: "7", title: "庭の水やり", meta: "なし・あなたの番" },
+    { id: "100", title: "右腕", meta: "" },
+  ];
+  const rows = [
+    { key: 1, kind: "ai", blocks: [{ type: "paragraph", text: "x" }], end: null, refs },
+    { key: 2, kind: "note", text: "まとめ", time: "", block: true, refs: [{ id: "8", title: "RSS", meta: "rss・作業中" }] },
+  ];
+  const { tree, calls } = convOf(ready({ rows }));
+  const btns = find(tree, "n-ref");
+  assert.deepEqual(btns.map((b) => [b.type, b.props.type]), [["button", "button"], ["button", "button"], ["button", "button"]]);
+  assert.deepEqual(btns.map((b) => textOf(find(b, "n-ref-t"))), ["庭の水やり", "右腕", "RSS"]);
+  assert.deepEqual(btns.map((b) => textOf(find(b, "n-ref-m"))), ["なし・あなたの番", "", "rss・作業中"]);
+  // meta が空なら下の行を出さない。「›」は読み上げに出さない
+  assert.deepEqual(find(btns[1] as El, "n-ref-m"), []);
+  for (const b of btns) assert.deepEqual(find(b, "n-ref-go").map((e) => [textOf(e), e.props["aria-hidden"]]), [["›", "true"]]);
+  for (const b of btns) press(b);
+  assert.deepEqual(calls, ["open 7", "open 100", "open 8"]);
+  assert.deepEqual(find(tree, "n-conv-refs").map((e) => e.type), ["ul", "ul"]);
+  // 札が無ければ並びを出さない。手が無くても投げない
+  assert.deepEqual(find(convOf(ready({ rows: [{ ...rows[0], refs: [] }] })).tree, "n-conv-refs"), []);
+  press(find(expand(Conv({ view: ready({ rows }) })), "n-ref")[0]);
+});
+
+test("n-conv: 読み込み中・消えた話題・空 の面", () => {
+  // 読み込み中（view が無い時も）: 1 文と aria-busy
+  for (const view of [{ id: "5", state: "wait", title: "月ごとの集計" }, undefined]) {
+    const { tree } = convOf(view);
+    const msg = find(tree, "n-conv-msg");
+    assert.deepEqual(msg.map((e) => [textOf(e), e.props["aria-busy"]]), [["読み込み中", "true"]]);
+    assert.deepEqual(find(tree, "n-conv-rows"), []);
+  }
+  assert.equal(textOf(find(convOf(undefined).tree, "n-view-title")), "会話");
+  assert.equal(textOf(find(convOf({ id: "5", state: "wait", title: "月ごとの集計" }).tree, "n-view-title")), "月ごとの集計");
+  // 消えた話題: 文と［右腕を開く］（canHand の時だけ）
+  const gone = convOf({ id: "5", state: "missing", title: "会話", canHand: true });
+  assert.equal(textOf(find(gone.tree, "n-conv-msg")), "この話題は開けません。");
+  assert.equal(find(gone.tree, "n-conv-msg")[0]?.props["aria-busy"], undefined);
+  const btn = find(gone.tree, "n-conv-btn");
+  assert.deepEqual(btn.map((b) => [b.type, b.props.type, textOf(b)]), [["button", "button", "右腕を開く"]]);
+  press(btn[0]);
+  assert.deepEqual(gone.calls, ["hand"]);
+  assert.deepEqual(find(convOf({ id: "5", state: "missing", title: "会話", canHand: false }).tree, "n-conv-btn"), []);
+  // 開ける会話が無い（id が null）: 別の文でボタンなし
+  const none = convOf({ id: null, state: "missing", title: "会話", canHand: false }).tree;
+  assert.equal(textOf(find(none, "n-conv-msg")), "開ける会話がありません。");
+  assert.deepEqual(find(none, "n-conv-btn"), []);
+  // 空: 頭 + 文
+  const empty = convOf(ready({ empty: true, intro: { kind: "topic", meta: null, title: "題" } })).tree;
+  assert.equal(textOf(find(empty, "n-conv-msg")), "まだ何も書かれていません。");
+  assert.equal(find(empty, "n-conv-intro").length, 1);
+  assert.deepEqual(find(empty, "n-conv-rows"), []);
+  // 手が無くても投げない
+  press(find(expand(Conv({ view: { id: "5", state: "missing", title: "会話", canHand: true } })), "n-conv-btn")[0]);
+});
+
+test("n-shell: 会話のタブは会話の面、ほかの 4 つは準備中のまま", () => {
+  const talk = ready({ rows: [{ key: 1, kind: "ai", blocks: [], end: null, refs: [{ id: "7", title: "庭", meta: "" }] }] });
+  const s = shellOf({ talk });
+  const main = find(s.tree, "n-main")[0] as El;
+  assert.equal(textOf(find(main, "n-view-title")), "月ごとの集計");
+  assert.equal(find(main, "n-conv").length, 1);
+  assert.deepEqual(find(main, "n-soon"), []);
+  // 札を押すと on.open、［右腕を開く］は on.hand
+  press(find(main, "n-ref")[0]);
+  assert.deepEqual(s.calls, ["open 7"]);
+  const h = shellOf({ talk: { id: "5", state: "missing", title: "会話", canHand: true } });
+  press(find(h.tree, "n-conv-btn")[0]);
+  assert.deepEqual(h.calls, ["hand"]);
+  // talk が無い時は読み込み中で、題は「会話」
+  const bare = find(shellOf({ talk: null }).tree, "n-main");
+  assert.equal(textOf(find(bare, "n-view-title")), "会話");
+  assert.equal(textOf(find(bare, "n-conv-msg")), "読み込み中");
+  // ほかの 4 つのタブは talk を渡しても準備中のまま
+  for (const id of MAIN.filter((x) => x !== "talk")) {
+    const m = find(shellOf({ route: tab(id), base: tab(id), talk }).tree, "n-main");
+    assert.deepEqual(find(m, "n-conv"), [], id);
+    assert.equal(find(m, "n-soon").length, 1, id);
+  }
+  // 設定が重なっていても、下の会話の面はそのまま（inert）
+  const lookMain = find(one(shellOf({ route: push("look"), base: tab("talk"), talk }).tree as unknown), "n-main")[0] as El;
+  assert.equal(find(lookMain, "n-conv").length, 1);
+  assert.equal(lookMain.props.inert, true);
+  // つなぎ直しの間は面だけ
+  const gate = shellOf({ gate: true, talk }).tree;
+  assert.deepEqual(find(gate, "n-conv"), []);
+  assert.equal(find(gate, "n-gate").length, 1);
+});
 test("web n-shell: アイコンの id の表と n-icons.svg の symbol が同じ集まり", () => {
   const svg = read("n-icons.svg");
   const ids = [...svg.matchAll(/<symbol id="([^"]+)"/g)].map((m) => m[1] ?? "");
@@ -637,7 +827,7 @@ test("web n-shell: 部品は hook を使わず、画面の語に「！」と英�
   // 字を見るのは画面を描く物（c-lib.js を読む n-*.js = 部品と入口）。計算とデータ層（n-calc・n-text・n-store）は画面の語を持たない（正規表現の ` も読み違える）
   const DRAW = N_JS.filter((name) => /from "\.\/c-lib\.js"/.test(read(name)));
   assert.deepEqual(DRAW.filter((name) => ["n-calc.js", "n-text.js", "n-store.js", "n-boot.js", "n-route.js", "n-pref.js"].includes(name)), []);
-  for (const name of ["n-app.js", "n-tabs.js", "n-view.js", "n-pick.js", "n-look.js", "n-band.js", "n-gate.js", "n-soon.js", "n-shell.js", "n-icon.js"]) assert.ok(DRAW.includes(name), name);
+  for (const name of ["n-app.js", "n-tabs.js", "n-view.js", "n-pick.js", "n-look.js", "n-band.js", "n-gate.js", "n-soon.js", "n-shell.js", "n-icon.js", "n-conv.js"]) assert.ok(DRAW.includes(name), name);
   for (const name of DRAW) {
     const js = read(name);
     for (const text of literalTexts(js)) {
