@@ -38,7 +38,7 @@ type Calc = {
   canMarkRead(o?: unknown): boolean;
   newBelow(o?: unknown): boolean;
   keepTop(before: unknown, after: unknown): number;
-  viewFit(o?: unknown): { h: number | null; kb: boolean } | null;
+  viewFit(o?: unknown): { h: number; top: number; kb: boolean } | null;
   counts(data: unknown): { turns: number; running: number };
   stoppedTurns(data: unknown): number;
   topicsBusy(data: unknown): boolean;
@@ -889,23 +889,24 @@ test("n-calc: 項目の id は、話題の id が文字列でなければ null",
   );
 });
 
-test("n-calc: 見えている高さは、キーボードの分 縮んだ時だけ書く（ピンチの最中・数でない時は何も書かない）", () => {
+test("n-calc: 見えている所は、ピンチの最中・数でない時のほかはいつも書き、キーボードの分 縮んだ時だけ kb", () => {
   // 今の画面（shell.js の fitViewport）と同じ数
   assert.deepEqual([calc.KEYBOARD_MIN_PX, calc.PINCH_SLACK, calc.PINCH_RECHECK_MS], [100, 0.01, 250]);
-  const none = { h: null, kb: false };
+  const v = (height: number, o: Obj = {}): Obj => ({ height, top: 0, full: 844, scale: 1, ...o });
   const cases: Array<[string, unknown, unknown]> = [
-    ["差 0", { height: 844, full: 844, scale: 1 }, none],
-    ["差 100 ちょうど", { height: 744, full: 844, scale: 1 }, none],
-    ["差 101", { height: 743, full: 844, scale: 1 }, { h: 743, kb: true }],
-    ["丸める", { height: 400.6, full: 844, scale: 1 }, { h: 401, kb: true }],
-    ["ピンチで広げている（1.02）", { height: 400, full: 844, scale: 1.02 }, null],
-    ["ピンチで縮めている（0.98）", { height: 400, full: 844, scale: 0.98 }, null],
-    ["1.005 は通す", { height: 400, full: 844, scale: 1.005 }, { h: 400, kb: true }],
-    ["0.995 は通す", { height: 844, full: 844, scale: 0.995 }, none],
-    ["高さが字", { height: "400", full: 844, scale: 1 }, null],
-    ["最大が NaN", { height: 400, full: Number.NaN, scale: 1 }, null],
-    ["scale が無い", { height: 400, full: 844 }, null],
-    ["高さが無限", { height: Number.POSITIVE_INFINITY, full: 844, scale: 1 }, null],
+    ["差 0", v(844), { h: 844, top: 0, kb: false }],
+    ["差 100 ちょうど", v(744), { h: 744, top: 0, kb: false }],
+    ["差 101", v(743), { h: 743, top: 0, kb: true }],
+    ["丸める", v(400.6, { top: 12.4 }), { h: 401, top: 12, kb: true }],
+    ["ピンチで広げている（1.02）", v(400, { scale: 1.02 }), null],
+    ["ピンチで縮めている（0.98）", v(400, { scale: 0.98 }), null],
+    ["1.005 は通す", v(400, { scale: 1.005 }), { h: 400, top: 0, kb: true }],
+    ["0.995 は通す", v(844, { scale: 0.995 }), { h: 844, top: 0, kb: false }],
+    ["高さが字", v(400, { height: "400" }), null],
+    ["上のずれが無い", v(400, { top: undefined }), null],
+    ["最大が NaN", v(400, { full: Number.NaN }), null],
+    ["scale が無い", v(400, { scale: undefined }), null],
+    ["高さが無限", v(Number.POSITIVE_INFINITY), null],
     ["null", null, null],
   ];
   for (const [name, input, want] of cases) assert.deepEqual(calc.viewFit(input), want, name);

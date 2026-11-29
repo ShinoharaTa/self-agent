@@ -11,8 +11,8 @@ export type Mark = { n: number; under?: unknown } | null;
 /** 会話の箱（n-app.js の page.talkBox が返す形） */
 export type Box = { scrollTop: number; clientHeight: number; scrollHeight: number };
 /** 見えている所（n-app.js の page.view が返す形）と、根に書く物（page.fit が受ける形） */
-export type ViewPort = { height: number; width: number; scale: number };
-export type Fit = { h: number | null; kb: boolean };
+export type ViewPort = { height: number; width: number; top: number; scale: number };
+export type Fit = { h: number; top: number; kb: boolean } | null;
 type Job = { id: number; fn: () => void; at: number; ms: number };
 
 // 素の JS で型が無いので、URL を変数にして型の解決を避ける（test/web-vendor.test.ts と同じ）
@@ -44,7 +44,7 @@ export const shellOf = (props: Obj): Tree[] => expand(Shell(props));
  * 入力欄（§4.6 の N1b-2）: touch はタッチが主か（page.touching を書き換えられる）。page.draft は欄の字（page.field）と写し（page.mirror）を、page.grow は写しだけを書き、log には字数だけを残す（本文は書かない）。
  * http.calls の各要素の body は POST の本文を解いた物（GET は null）。
  * 焦点（§4.6 の N1b-3）: page.refocus は log に "refocus <to>" を残し、page.lost（焦点が失われているか。書き換えられる）が真なら行き先へ移す（lost を偽に、"input" なら page.inside を真に）。page.inInput は page.inside を返す。
- * 見えている高さ（§4.6 の N1b-4）: page.view は page.vv（検査が決める。null なら visualViewport が無い）の写しを返す。page.fit は log に "fit <h> <kb>" を残して page.fits に、page.pin は log に "pin" を残して page.pins を数える
+ * 見えている高さ（§4.6 の N1b-4）: page.view は page.vv（検査が決める。null なら visualViewport が無い）の写しを返す。page.fit は log に "fit <h> <top> <kb>"（null なら "fit null"）を残して page.fits に、page.pin は log に "pin" を残して page.pins を数える
  */
 export function fakeEnv(o: { hash?: string; mark?: Mark; kept?: Record<string, string>; visible?: boolean; touch?: boolean } = {}) {
   // ===== 通信 =====
@@ -217,8 +217,8 @@ export function fakeEnv(o: { hash?: string; mark?: Mark; kept?: Record<string, s
       return page.vv === null ? null : { ...page.vv };
     },
     fit(f: Fit): void {
-      log.push(`fit ${String(f.h)} ${String(f.kb)}`);
-      page.fits.push({ ...f });
+      log.push(f === null ? "fit null" : `fit ${f.h} ${f.top} ${String(f.kb)}`);
+      page.fits.push(f === null ? null : { ...f });
     },
     pin(): void {
       log.push("pin");
