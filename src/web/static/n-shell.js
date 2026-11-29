@@ -13,12 +13,16 @@ import { Push, View } from "./n-view.js";
 /** タブの面の題（あなたの番は、0 件でタブの名前が「次にやる事」でも同じ題） */
 export const TAB_TITLE = Object.freeze({ talk: "会話", topics: "話題", turn: "あなたの番", tasks: "タスク", notices: "通知" });
 
+/** 根のクラス（打っている間は下のタブを描かず、入力欄の帯が下の安全域を持つ。字をつないで作らない） */
+const ROOT = { plain: { class: "n-shell" }, typing: { class: "n-shell n-shell-typing" } };
+
 /**
  * route は今の経路、base はその下に在るタブの経路（n-route.js の baseOf）、leaving は押して入る画面の出の最中、band は帯の字か null、
  * gate が真ならつなぎ直しの面だけ、pref = { theme, color }、badges はタブの印（N0b は null）、talk は会話の面の形（n-talk.js の talkView に配線が below・compose を足した物。会話のタブの時だけ使う）。
- * on = { tab(id), look(), back(), gone(), theme(id), color(id), reopen(), open(id), hand(), older(), end(), scroll(box), input(id, text), send(id), key(id, k) → boolean }
+ * typing が真なら打っている間（§4.6 の N1b-3。タッチが主の端末で入力欄に焦点が在る間）で、下のタブを描かない。
+ * on = { tab(id), look(), back(), gone(), theme(id), color(id), reopen(), open(id), hand(), older(), end(), scroll(box), input(id, text), send(id), key(id, k) → boolean, focus(), blur() }
  */
-export function Shell({ route, base, leaving, band, gate, pref, badges, talk, on }) {
+export function Shell({ route, base, leaving, band, gate, pref, badges, talk, typing, on }) {
   const h = on || {};
   const call = (name, ...args) => {
     if (typeof h[name] === "function") h[name](...args);
@@ -37,18 +41,21 @@ export function Shell({ route, base, leaving, band, gate, pref, badges, talk, on
     input: (id, text) => call("input", id, text),
     send: (id) => call("send", id),
     key: (id, k) => typeof h.key === "function" && h.key(id, k) === true,
+    focus: () => call("focus"),
+    blur: () => call("blur"),
   };
+  const hide = typing === true;
   const body = pushed && route.name === "look"
     ? html`<${Look} theme=${p.theme} color=${p.color} onTheme=${(id) => call("theme", id)} onColor=${(id) => call("color", id)} />`
     : html`<p class="n-soon-text">この画面は準備中です。</p>`;
-  return html`<div class="n-shell">
+  return html`<div class=${hide ? ROOT.typing.class : ROOT.plain.class}>
     <${Band} text=${band} />
     <main class="n-main" inert=${pushed}>
       ${tab === "talk"
         ? html`<${Conv} view=${talk} on=${talkOn} />`
         : html`<${View} title=${TAB_TITLE[tab]}><${Soon} onLook=${() => call("look")} /><//>`}
     </main>
-    <${Tabs} current=${tab} badges=${badges} onTab=${(id) => call("tab", id)} inert=${pushed} />
+    ${hide ? null : html`<${Tabs} current=${tab} badges=${badges} onTab=${(id) => call("tab", id)} inert=${pushed} />`}
     ${pushed
       ? html`<${Push} title=${PUSH_TITLE[route.name]} leaving=${leaving === true} onBack=${() => call("back")} onGone=${() => call("gone")}>${body}<//>`
       : null}

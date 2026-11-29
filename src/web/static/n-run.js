@@ -8,6 +8,8 @@
 // 新しい入口は ?query を使わない。hash が空になる時（会話のタブを押す・会話へ閉じる）は道だけに置き換えるので落ちる（hash の在るタブ・押して入る画面では残る）。落ちて良いと決めた。保つ仕掛けは作らない
 // 送る（§4.6 の N1b-2）: 下書きは会話ごとに持ち、今の画面と同じ鍵で覚える。送る本文は画面から読まず、この下書きから取る。画面に出ている会話と今読んでいる会話が同じ時だけ、1 つの会話に同時に 1 つ送る。
 // 押した瞬間に欄を空にして仮の行を出し、下端へ送る。送れなかったら文を欄に戻し（送っている間に打った字はその後ろ）、その会話の知らせに理由を 1 行。textarea は制御せず、字を書くのは page.draft だけ
+// 枠の高さと焦点（§4.6 の N1b-3）: 箱の高さが scroll 無しに替わる時（打つ・知らせ・下のタブ・窓の大きさ）は、替わる前に下端の近くに居たなら下端へ付け直し、居なかったなら測り直すだけ（settle）。
+// タッチが主の端末で入力欄に焦点が在る間は下のタブを隠す（PC は隠さない）。焦点が失われた時だけ行き先を決める（page.refocus）。タッチが主の端末では、配線から入力欄へ焦点を送らない（キーボードを勝手に出さない）
 import { BAND_HOLD_MS, bandOf } from "./n-band.js";
 import { OLDER_PX, canMarkRead, handChannel, keepTop, lastRowId, nearEnd, newBelow } from "./n-calc.js";
 import { COLOR_KEY, THEME_KEY, colorOf, rootAttrs, themeOf } from "./n-pref.js";
@@ -21,9 +23,10 @@ export const PUSH_LEAVE_MS = 400;
 
 /**
  * env = { store, draw(props), nav: { hash, mark, push, replace, back, toOld, reopen }, keep: { get, set }, clock: { now, set, clear },
- * page: { visible, paint(attrs), holdFocus, backFocus, focusPush, focusTitle, talkBox, talkTo(top), touch, draft(text), grow(text) } }（keep は投げない。読めなければ null。talkBox は会話の箱の { scrollTop, clientHeight, scrollHeight } か null、talkTo は "end" か数。
- * touch はタッチが主の端末か、draft は入力欄の字と伸びの写しを書く・grow は写しだけ書く（どちらも入力欄が無ければ何もしない））。
- * 返す口は start・on・routeChanged・keyDown(key, composing)・kept(key)・shown・schemeChanged（n-app.js がイベントにつなぐ）
+ * page: { visible, paint(attrs), holdFocus, backFocus, focusPush, focusTitle, talkBox, talkTo(top), touch, draft(text), grow(text), refocus(to), inInput } }（keep は投げない。読めなければ null。talkBox は会話の箱の { scrollTop, clientHeight, scrollHeight } か null、talkTo は "end" か数。
+ * touch はタッチが主の端末か、draft は入力欄の字と伸びの写しを書く・grow は写しだけ書く（どちらも入力欄が無ければ何もしない）。
+ * refocus は焦点が失われている時だけ、"input" なら入力欄（無ければ題）・ほかは題へ送る。inInput は今 焦点が入力欄に在るか）。
+ * 返す口は start・on・routeChanged・keyDown(key, composing)・kept(key)・shown・schemeChanged・resized（n-app.js がイベントにつなぐ）
  */
 export function createApp(env) {
   const { store, nav, keep, clock, page } = env;
@@ -59,6 +62,8 @@ export function createApp(env) {
     sending: new Set(),
     /** 送れなかった時の知らせ（会話の id → 字。次にその会話で打つか、送るまで出す） */
     notes: new Map(),
+    /** タッチが主の端末で、入力欄に焦点が在る（打っている）間。真なら下のタブを描かない */
+    typing: false,
   };
   /** 会話ごとの下書き（会話の id → 字。空は持たない）。覚えるのは今の画面と同じ鍵 */
   let drafts = readDrafts(keep.get(DRAFTS_KEY));
@@ -74,6 +79,11 @@ export function createApp(env) {
   let memo = null;
   /** 最後に描いた会話の面（{ view, first, last }。会話のタブを描かなかった時は null）。描いた後に箱をどこへ送るかを決める */
   let shownTalk = null;
+  /**
+   * ［前の会話を読む］を押して始めた読み足しの会話の id（無ければ null）。その読み足しでボタンが消えた時だけ題へ焦点を送る（scroll で始めた読み足しでは送らない。
+   * 何にも焦点が無い時も「失われた」と見えるので）。読み足しが終わった後の描き・会話が替わった・ほかのタブや押して入る画面へ移った時に消す
+   */
+  let olderPressed = null;
 
   const sameRoute = (a, b) => hashOf(a) === hashOf(b) && a.kind === b.kind;
   const pushed = () => S.route.kind === "push";
@@ -250,6 +260,22 @@ export function createApp(env) {
     draw();
   }
 
+  /**
+   * 箱の高さが scroll 無しに替わった後（§4.6 の N1b-3）。was は替わる前の下端の近さ（今 測り直した近さでは決めない。縮んだ箱は scroll が来ないまま下端から離れる）。
+   * 近くに居たなら下端へ付け直す（描かない）。居なかったなら動かさずに測り直し、近さが替わった時だけ描く（箱が広がって下端に届いた → 既読・「↓ 新しい返事」）。会話のタブで読めた会話の時だけ
+   */
+  function settle(was) {
+    if (!talkBase() || !readyTurns()) return;
+    if (was) {
+      page.talkTo("end");
+      return;
+    }
+    const near = nearEnd(page.talkBox());
+    if (near === S.near) return;
+    S.near = near;
+    draw();
+  }
+
   /** 既読を進めて良い時だけ、最後の行まで見たことにする（設計書 §3.2 の案 A。N1a の surface は常に会話そのもの） */
   function maybeRead() {
     const base = talkBase();
@@ -270,6 +296,8 @@ export function createApp(env) {
     store.older(id).finally(() => {
       S.olderBusy.delete(id);
       draw();
+      // 終わった後の描きでボタンが消えなかった（まだ前が在る・失敗した）: 覚えを残さない（後の scroll の読み足しで題へ飛ばない）
+      if (olderPressed === id) olderPressed = null;
     });
     return true;
   }
@@ -286,13 +314,16 @@ export function createApp(env) {
   /**
    * 描く。会話の面が前と替わる時は、描く直前に箱を測り（同じ会話を続けて描く時だけ。measured は呼ぶ側が今測った箱）、描いた後に箱を送ってから既読を見る。
    * 会話のタブを離れる時は、描く前に箱の位置を覚える。入力欄が出る会話が替わった（出た・消えた・別の会話）時は、描いた直後・箱を送る前に欄の字をその会話の下書きに書き替える
-   * （欄は制御しないので、前の会話の字が 1 描きも残らないように。字で欄の高さが替わってから下端へ送る）
+   * （欄は制御しないので、前の会話の字が 1 描きも残らないように。字で欄の高さが替わってから下端へ送る）。
+   * 入力欄が無い・押して入る画面が重なる・つなぎ直しの面の時は、描く前に打っている間を終える（焦点の外れが来ない事が在る）。押して始めた読み足しで上端のボタンが消えたら、焦点が失われていれば題へ
    */
   function draw(measured = null) {
     const st = store.get();
     const since = S.offlineAt === null ? 0 : clock.now() - S.offlineAt;
     const offlineMs = S.offlineHeld ? Math.max(BAND_HOLD_MS, since) : since;
     const talk = talkBase() ? talkOf(st) : null;
+    // 押して始めた読み足しの覚えは、その会話を会話のタブで見ている間だけ
+    if (olderPressed !== null && (talk === null || talk.id !== olderPressed || pushed())) olderPressed = null;
     const prev = shownTalk;
     let before = null;
     if (prev !== null && talk === null) {
@@ -302,6 +333,9 @@ export function createApp(env) {
       before = measured || page.talkBox();
     }
     const shown = talk === null ? null : withBelow(talk, st);
+    const form = shown === null ? null : shown.compose;
+    const next = form !== null && form.kind === "input" ? form.id : null;
+    if (next === null || pushed() || st.conn === "auth") S.typing = false;
     env.draw({
       route: S.route,
       base: baseOf(S.next || S.route, S.under),
@@ -311,10 +345,10 @@ export function createApp(env) {
       pref: S.pref,
       badges: null,
       talk: shown,
+      typing: S.typing,
       on,
     });
-    shownForm = shown === null ? null : shown.compose;
-    const next = shownForm !== null && shownForm.kind === "input" ? shownForm.id : null;
+    shownForm = form;
     if (next !== shownCompose) {
       shownCompose = next;
       if (next !== null) page.draft(drafts.get(next) || "");
@@ -326,8 +360,16 @@ export function createApp(env) {
     const cur = talk === (prev && prev.view) ? prev : edgesOf(talk);
     shownTalk = cur;
     if (cur !== prev) placeTalk(prev, cur, before);
+    // 押して始めた読み足しで前が尽き、［前の会話を読む］が消えた（押したボタンが無くなる）。押した会話と今の会話が同じ時だけ
+    if (olderPressed !== null && olderPressed === talk.id && prev !== null && cur !== prev && prev.view.id === talk.id && prev.view.state === "ready" && talk.state === "ready" && hasOlder(prev.view) && !hasOlder(talk)) {
+      olderPressed = null;
+      page.refocus("title");
+    }
     maybeRead();
   }
+
+  /** 上端の行にボタンが在るか（読み足せる・読み足している最中） */
+  const hasOlder = (view) => view.older === "more" || view.older === "busy";
 
   // ===== 経路 =====
 
@@ -445,16 +487,27 @@ export function createApp(env) {
     theme: (id) => setPref(THEME_KEY, id),
     color: (id) => setPref(COLOR_KEY, id),
     reopen: () => nav.reopen(),
+    /** ［前の会話を読む］を押した（始めたら、前が尽きてボタンが消えた時に題へ焦点を送るために覚える） */
     older() {
-      loadOlder();
+      const id = talkSub ? talkSub.id : null;
+      if (loadOlder()) olderPressed = id;
     },
-    /** 「↓ 新しい返事」: すぐ下端へ。近いにして描き直すので、もう下端に居て scroll が来なくても既読が進み、ボタンが消える */
+    /**
+     * 「↓ 新しい返事」: すぐ下端へ。近いにして描き直すので、もう下端に居て scroll が来なくても既読が進み、ボタンが消える。
+     * 押したボタンが消えるので、焦点が失われていれば PC は入力欄・タッチが主の端末と入力欄の無い会話は題へ
+     */
     end() {
-      if (talkBase() && readyTurns()) toEnd();
+      if (!talkBase() || !readyTurns()) return;
+      toEnd();
+      page.refocus(page.touch() || shownCompose === null ? "title" : "input");
     },
-    /** 入力欄に打った: 画面に出ている会話の分だけ下書きを覚えて写しを書き、知らせを消す。描くのは入力欄の形（押せるか・字数・知らせ）が替わった時だけ */
+    /**
+     * 入力欄に打った: 画面に出ている会話の分だけ下書きを覚えて写しを書き、知らせを消す。描くのは入力欄の形（押せるか・字数・知らせ）が替わった時だけ。
+     * 欄が伸び縮みしたかは測らず、打つ前に下端の近くに居たなら毎回 下端へ付け直す（描かない）
+     */
     input(id, text) {
       if (id === null || id !== shownCompose || typeof text !== "string") return;
+      const was = S.near;
       if (text === "") drafts.delete(id);
       else drafts.set(id, text);
       saveDraft(id);
@@ -462,6 +515,7 @@ export function createApp(env) {
       S.notes.delete(id);
       const view = shownTalk === null ? null : shownTalk.view;
       if (!sameForm(shownForm, formOf(view))) draw();
+      settle(was);
     },
     /** 入力欄で鍵を押した: Enter で送る鍵なら送りに行って true（送れなくても true。PC の Enter で空の改行を入れない） */
     key(id, k) {
@@ -471,7 +525,8 @@ export function createApp(env) {
     },
     /**
      * 送る（画面に出ている会話と今読んでいる会話が同じで、送れる下書きが在り、その会話へ送っている最中でない時だけ）。
-     * 押した瞬間に欄を空にし、データ層が仮の行を出したら下端へ送る（読み返している最中でも）。返ったら描き直し、送れなかったら文を欄に戻して知らせを出す
+     * 押した瞬間に欄を空にし、データ層が仮の行を出したら下端へ送る（読み返している最中でも）。返ったら描き直し、送れなかったら文を欄に戻して知らせを出す（欄が伸びるので、近ければ下端へ付け直す）。
+     * 焦点が失われていれば欄へ戻す（PC だけ。タッチが主の端末ではキーボードを勝手に出さない）
      */
     send(id) {
       if (id === null || id !== shownCompose || talkSub === null || id !== talkSub.id) return;
@@ -493,6 +548,7 @@ export function createApp(env) {
           draw();
         },
         (err) => {
+          const was = S.near;
           S.sending.delete(id);
           if (key !== null) store.dropSend(id, key);
           // 送っている間に打った字は、戻した文の後ろに残す。開いていない会話へは欄に書かない（戻ると draw が書く）
@@ -502,9 +558,30 @@ export function createApp(env) {
           if (note !== null) S.notes.set(id, note);
           if (id === shownCompose) page.draft(drafts.get(id));
           draw();
+          settle(was);
         },
       );
       toEnd();
+      if (!page.touch()) page.refocus("input");
+    },
+    /** 入力欄に焦点が入った: タッチが主の端末でだけ、打っている間にして下のタブを隠す（箱が伸びるので、近ければ下端へ付け直す） */
+    focus() {
+      if (!page.touch() || S.typing) return;
+      const was = S.near;
+      S.typing = true;
+      draw();
+      settle(was);
+    },
+    /** 入力欄から焦点が出た: 1 拍 置き、焦点が欄に戻っていなければ（［送る］を押して 1 度外れただけでなければ）下のタブを戻す */
+    blur() {
+      if (!S.typing) return;
+      clock.set(() => {
+        if (!S.typing || page.inInput()) return;
+        const was = S.near;
+        S.typing = false;
+        draw();
+        settle(was);
+      }, 0);
     },
     /** 会話の箱が送られた: 下端の近さが替わった時だけ描き直し、上端の近くなら前を読み足す */
     scroll(box) {
@@ -597,10 +674,15 @@ export function createApp(env) {
     maybeRead();
   }
 
+  /** 窓の大きさ・向きが替わった（箱の高さが scroll 無しに替わる。近かった時だけ下端へ） */
+  function resized() {
+    settle(S.near);
+  }
+
   /** OS の明暗が変わった（theme-color を付け直す。描き直さない） */
   function schemeChanged() {
     applyPref();
   }
 
-  return { start, on, routeChanged: reread, keyDown, kept, shown, schemeChanged };
+  return { start, on, routeChanged: reread, keyDown, kept, shown, schemeChanged, resized };
 }

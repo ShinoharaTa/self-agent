@@ -1,7 +1,8 @@
 // 新しい入口の会話の面（docs/plan/web-ui-home.md §4.6 の N1a-4・N1a-5）: n-talk.js の talkView が作った表を描く。props だけで描く（状態を持たない）。
 // 行は ol と li（key は行の id）。自分の行は解析せず字のまま、返事は文の木（Md）。手順の開閉は details が持つ。札を押すと on.open(チャンネルの番号)、［右腕を開く］は on.hand()。
 // 読めた会話だけ: 上端の行（［前の会話を読む］は on.older()・読んでいる間は同じボタンが「読み込み中」で押せない）、「↓ 新しい返事」は on.end()、縦に送る箱の scroll は on.scroll({ scrollTop, clientHeight, scrollHeight })。
-// §4.6 の N1b-2: 送っている最中の仮の行は「あなた」の後ろに「送っています」。入力欄（Compose。view.compose が在る時だけ）は箱の外の foot に置き、打つ・送る・鍵は on.input・on.send・on.key へ
+// §4.6 の N1b-2: 送っている最中の仮の行は「あなた」の後ろに「送っています」。入力欄（Compose。view.compose が在る時だけ）は箱の外の foot に置き、打つ・送る・鍵は on.input・on.send・on.key へ。
+// §4.6 の N1b-3: 入力欄の焦点の出入りは on.focus()・on.blur() へ
 import { html } from "./c-lib.js";
 import { Compose } from "./n-compose.js";
 import { Md } from "./n-md.js";
@@ -97,7 +98,7 @@ function intro(i) {
   </header>`;
 }
 
-/** 会話の面。view は talkView の結果に配線が below・compose を足した物（無ければ読み込み中）、on = { open(id), hand(), older(), end(), scroll(box), input(id, text), send(id), key(id, k) → boolean } */
+/** 会話の面。view は talkView の結果に配線が below・compose を足した物（無ければ読み込み中）、on = { open(id), hand(), older(), end(), scroll(box), input(id, text), send(id), key(id, k) → boolean, focus(), blur() } */
 export function Conv({ view, on }) {
   const v = view && typeof view === "object" ? view : { state: "wait", title: "会話" };
   const h = on || {};
@@ -120,7 +121,7 @@ export function Conv({ view, on }) {
       ? html`<button type="button" class="n-conv-new" onClick=${() => call("end")}><span aria-hidden="true">↓</span> 新しい返事</button>`
       : null;
     const compose = v.compose && typeof v.compose === "object"
-      ? html`<${Compose} view=${v.compose} on=${{ input: (id, text) => call("input", id, text), send: (id) => call("send", id), key: (id, k) => typeof h.key === "function" && h.key(id, k) === true }} />`
+      ? html`<${Compose} view=${v.compose} on=${{ input: (id, text) => call("input", id, text), send: (id) => call("send", id), key: (id, k) => typeof h.key === "function" && h.key(id, k) === true, focus: () => call("focus"), blur: () => call("blur") }} />`
       : null;
     return html`<${View} title=${v.title || "会話"} onScroll=${(event) => call("scroll", boxOf(event))} over=${over} foot=${compose}>${body}<//>`;
   } else if (v.state === "missing") {

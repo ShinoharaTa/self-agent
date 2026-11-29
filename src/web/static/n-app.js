@@ -113,6 +113,25 @@ const app = createApp({
       const grow = document.querySelector(".n-main .n-compose-grow");
       if (grow) grow.setAttribute("data-v", text);
     },
+    /** 焦点が失われている時だけ（無い・body・画面から外れた）、"input" なら入力欄（無ければ題）・ほかは題へ送る。焦点が生きていれば何もしない（行き先は配線が決める） */
+    refocus(to) {
+      const el = document.activeElement;
+      if (el && el !== document.body && el.isConnected) return;
+      const ta = to === "input" ? document.querySelector(".n-main .n-compose-ta") : null;
+      if (ta) {
+        ta.focus();
+        return;
+      }
+      const title = document.querySelector(".n-main .n-view-title");
+      if (!title) return;
+      title.setAttribute("tabindex", "-1");
+      title.focus();
+    },
+    /** 今 焦点が入力欄に在るか（測るだけ） */
+    inInput() {
+      const el = document.activeElement;
+      return !!el && el.classList.contains("n-compose-ta");
+    },
   },
 });
 
@@ -123,6 +142,7 @@ if (app.start()) {
     if (app.keyDown(event.key, event.isComposing || event.keyCode === 229)) event.preventDefault();
   });
   addEventListener("storage", (event) => app.kept(event.key));
+  addEventListener("resize", app.resized);
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", app.schemeChanged);
   document.addEventListener("visibilitychange", app.shown);
 }
