@@ -33,7 +33,7 @@ Discord の 1 チャンネル（#inbox・#tasks と /new で作ったセッシ�
 | 新しい殻（入口 `/`） | `web-ui-v3.md` | #349 | 入れ替え済み |
 | Web UI の見た目の決まり（色・型・間隔・部品・動き・言葉・a11y） | `docs/design/WEB-UI-GUIDELINES.md` | #225 | 守る決まり |
 | Web UI の作り直しの準備（持ち越す物と白紙に戻す物・進め方の案・止める段） | `web-ui-rebuild.md` | #528 | 途中（方向 = 案 D・別の入口に作る。段は `web-ui-home.md`） |
-| 新しい入口（会話が家。スマホ 5 タブ・PC 3 本柱・色の組） | `web-ui-home.md` | #528・#539 | 途中（設計だけ） |
+| 新しい入口（会話が家。スマホ 5 タブ・PC 3 本柱・色の組） | `web-ui-home.md` | #528・#539 | 途中 |
 | 見た目の磨き（UI-1〜UI-12） | `web-ui-polish.md` | #225・#248 | 済み |
 | 部品での作り直し（Preact + htm をビルドなしで同梱） | `web-ui-components.md` | #349 | 途中 |
 | 流れの列（あなたの番・タスク・通知）と席（Deck 風） | `web-ui-deck.md` | #463 | 途中 |
@@ -108,6 +108,7 @@ node src/cli.ts <sub>     # self-agent コマンドの入口（./bin/self-agent 
 ## Web UI を触るとき
 
 - 部品の CSS（`c-*.css`）と `shell.css` に色の値を直に書かない（トークンだけ。`npm test` が見張る）。`shell.css` はコメントごと見るので、コメントの中の `#514` のような issue の番号も当たる（`c-*.css` はコメントを剥がして見るので当たらない）
+- 新しい入口（`n-*`）は、色の値と単位付きの数を `n-tokens.css` だけに書く（`npm test` が見張る）
 - 見た目を変える PR は、`npm run ui-shots` の前後の絵を開いて確かめてから通す
 - `ui-shots` は日付（JST）が変わった直後に回すと落ちる段があった（#467。直ったかは確かめていない）
 
