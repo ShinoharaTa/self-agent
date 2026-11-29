@@ -1,17 +1,22 @@
 // 新しい入口（next.html）の配線（docs/plan/web-ui-home.md §4.6 の N1a-2）。n-app.js が組んだ env（画面・時計・履歴・保存・データ層の口）の上で動く。読み込んだだけでは何も起きない。
-// 持つ状態は経路と押して入る前のタブ・出の最中か・明るさと色・帯の 5 秒の起点。変わるたびに env.draw に Shell の props を渡す（部品は props だけで描く）。
+// 持つ状態は経路と押して入る前のタブ・出の最中か・明るさと色・帯の 5 秒の起点・最後に開いていた会話。変わるたびに env.draw に Shell の props を渡す（部品は props だけで描く）。
+// 会話のタブ（§4.6 の N1a-4）: #/ch/<id> はその会話、空の経路は右腕（一覧が届いてから決める）。ほかのタブから会話のタブへ戻ると、この画面で最後に開いていた会話（覚えるのはこの画面の間だけ）。
+// 会話のタブが下に在る間だけ、その会話の行を読み、その会話の変化だけで描く。札・［右腕を開く］は履歴に積む。
 // タブは履歴を置き換え、押して入る画面は履歴に積む（戻るで元のタブに帰る）。表に無い経路は、同じ hash を付けて今の入口 / へ送る。
 // 新しい入口は ?query を使わない。hash が空になる時（会話のタブを押す・会話へ閉じる）は道だけに置き換えるので落ちる（hash の在るタブ・押して入る画面では残る）。落ちて良いと決めた。保つ仕掛けは作らない
 import { BAND_HOLD_MS, bandOf } from "./n-band.js";
+import { handChannel } from "./n-calc.js";
 import { COLOR_KEY, THEME_KEY, colorOf, rootAttrs, themeOf } from "./n-pref.js";
 import { baseOf, hashOf, parseRoute } from "./n-route.js";
+import { talkView } from "./n-talk.js";
+import { zoned } from "./n-time.js";
 
 /** 出の動きの終わり（animationend）が来ない時の保険（ms） */
 export const PUSH_LEAVE_MS = 400;
 
 /**
  * env = { store, draw(props), nav: { hash, mark, push, replace, back, toOld, reopen }, keep: { get, set }, clock: { now, set, clear },
- * page: { visible, paint(attrs), holdFocus, backFocus, focusPush } }（keep は投げない。読めなければ null）。
+ * page: { visible, paint(attrs), holdFocus, backFocus, focusPush, focusTitle } }（keep は投げない。読めなければ null）。
  * 返す口は start・on・routeChanged・keyDown(key)・kept(key)・shown・schemeChanged（n-app.js がイベントにつなぐ）
  */
 export function createApp(env) {
@@ -33,9 +38,17 @@ export function createApp(env) {
     offlineAt: null,
     /** offline のまま BAND_HOLD_MS のタイマーが鳴った（時計の進み方によらず、鳴ったら帯を出す） */
     offlineHeld: false,
+    /** 会話のタブの経路の id（最後に決まった物。空の経路 = 右腕は null）。ほかのタブから会話のタブへ戻る時に開く */
+    talkId: null,
+    /** 前の sync で会話のタブが下に在ったか */
+    onTalk: false,
   };
   let leaveTimer = null;
   let bandTimer = null;
+  /** 今読んでいる会話（{ id, off: 購読を外す }。会話のタブが下に無い・会話が決まらない間は null） */
+  let talkSub = null;
+  /** 会話の面の形の使い回し（入力が同じなら前の結果） */
+  let memo = null;
 
   const sameRoute = (a, b) => hashOf(a) === hashOf(b) && a.kind === b.kind;
   const pushed = () => S.route.kind === "push";
@@ -59,6 +72,53 @@ export function createApp(env) {
     draw();
   }
 
+  // ===== 会話 =====
+
+  /** 下に在るタブが会話なら、その経路（ほかのタブなら null） */
+  function talkBase() {
+    const base = baseOf(S.next || S.route, S.under);
+    return base.tab === "talk" ? base : null;
+  }
+
+  /**
+   * 開いている会話を経路と一覧から決め直し、購読と読む種類を合わせる（経路が変わった・一覧が届いた・つながりが変わった時に呼ぶ）。
+   * 前の会話の購読を外してから need を入れ替える。会話のタブに居たまま、タブの上で会話が替わったら true（呼ぶ側が描いた後に題へ焦点）
+   */
+  function sync() {
+    const base = talkBase();
+    if (base) S.talkId = base.id;
+    const id = base ? (base.id !== null ? base.id : handChannel(store.get().topics)) : null;
+    const prev = talkSub ? talkSub.id : null;
+    if (prev !== id) {
+      if (talkSub) talkSub.off();
+      talkSub = id === null ? null : { id, off: store.subscribe("turns:" + id, draw) };
+    }
+    store.need(id === null ? ["status", "topics"] : ["status", "topics", "turns:" + id]);
+    const was = S.onTalk;
+    S.onTalk = base !== null;
+    return was && base !== null && prev !== null && prev !== id && S.route.kind === "tab" && S.next === null;
+  }
+
+  /** 会話の面の形（talk の入力が前と同じ object・同じ id・同じゾーン・同じ日なら、前の結果をそのまま返す） */
+  function talkOf(st) {
+    const id = talkSub ? talkSub.id : null;
+    const turns = id === null ? undefined : st.turns[id];
+    const topics = st.topics;
+    const zone = st.status && typeof st.status.timeZone === "string" ? st.status.timeZone : null;
+    const now = clock.now();
+    const day = zoned(now, zone)?.date ?? "";
+    if (memo && memo.id === id && memo.turns === turns && memo.topics === topics && memo.zone === zone && memo.day === day) return memo.view;
+    memo = { id, turns, topics, zone, day, view: talkView({ id, turns, topics, zone, now }) };
+    return memo.view;
+  }
+
+  /** 経路が変わった後: 会話を合わせて描き、タブの上で会話が替わったら題へ焦点 */
+  function routed() {
+    const moved = sync();
+    draw();
+    if (moved) page.focusTitle();
+  }
+
   // ===== 描く =====
 
   function draw() {
@@ -73,6 +133,7 @@ export function createApp(env) {
       gate: st.conn === "auth",
       pref: S.pref,
       badges: null,
+      talk: talkBase() ? talkOf(st) : null,
       on,
     });
   }
@@ -92,7 +153,7 @@ export function createApp(env) {
     S.route = S.next;
     S.next = null;
     S.under = null;
-    draw();
+    routed();
     page.backFocus();
   }
 
@@ -106,7 +167,7 @@ export function createApp(env) {
     if (sameRoute(next, S.route)) return;
     if (pushed() && next.kind === "tab") {
       S.next = next;
-      draw();
+      routed();
       leaveTimer = clock.set(finishLeave, PUSH_LEAVE_MS);
       return;
     }
@@ -119,7 +180,7 @@ export function createApp(env) {
       } else S.under = null;
     }
     S.route = next;
-    draw();
+    routed();
     focusPush();
   }
 
@@ -159,19 +220,33 @@ export function createApp(env) {
     nav.push({ n: 1, under }, hashOf(next));
     S.under = under;
     S.route = next;
-    draw();
+    routed();
     focusPush();
+  }
+
+  /** 会話を開いて履歴に積む（札・［右腕を開く］。今の会話と同じ・押して入る画面の間は何もしない） */
+  function openTalk(id) {
+    const next = typeof id === "string" ? parseRoute("#/ch/" + id) : null;
+    if (!next || next.kind !== "tab" || pushed() || S.next !== null) return;
+    if (talkSub && talkSub.id === id && talkBase()) return;
+    nav.push(null, hashOf(next));
+    moveTo(next);
   }
 
   const on = {
     tab(id) {
       if (pushed() || (S.route.kind === "tab" && S.route.tab === id)) return;
-      // 会話は id 無し（最後に見た会話を開くのは会話を読む段）
-      const next = { kind: "tab", tab: id, id: null };
+      // 会話は、この画面で最後に開いていた会話（無ければ空の経路 = 右腕）
+      const next = { kind: "tab", tab: id, id: id === "talk" ? S.talkId : null };
       if (hashOf(next) === "" && id !== "talk") return;
       nav.replace(null, hashOf(next));
       S.route = next;
-      draw();
+      routed();
+    },
+    open: openTalk,
+    hand() {
+      const id = handChannel(store.get().topics);
+      if (id !== null) openTalk(id);
     },
     look: () => openPush("look"),
     back: closePush,
@@ -191,6 +266,7 @@ export function createApp(env) {
     }
     if (S.route.kind === "push" && marked()) S.under = nav.mark().under || null;
     applyPref();
+    sync();
     draw();
     focusPush();
 
@@ -211,10 +287,15 @@ export function createApp(env) {
         clock.clear(bandTimer);
         bandTimer = null;
       }
+      sync();
       draw();
     });
     store.subscribe("status", draw);
-    store.need(["status"]);
+    // 一覧が届いた: 空の経路なら、ここで右腕に決める
+    store.subscribe("topics", () => {
+      sync();
+      draw();
+    });
     return true;
   }
 

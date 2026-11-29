@@ -64,12 +64,13 @@
   --gr: max(16px,env(safe-area-inset-right,0px));
   --safe-t: env(safe-area-inset-top,0px);
   --safe-b: env(safe-area-inset-bottom,0px);
-  /* 寸法（当たり・面の頭・タブ・選ぶ札・状態の帯・アイコン・色の見本の丸・今のタブの印・番の数の札・中身の幅・骨の幅・焦点の輪） */
+  /* 寸法（当たり・面の頭・タブ・選ぶ札・状態の帯・会話の札・アイコン・色の見本の丸・今のタブの印・番の数の札・中身の幅・骨の幅・焦点の輪） */
   --hit: 44px;
   --h-head: 52px;
   --h-tab: 56px;
   --h-pick: 56px;
   --h-band: 32px;
+  --h-ref: 56px;
   --i-tab: 24px;
   --i-m: 22px;
   --i-back: 20px;
