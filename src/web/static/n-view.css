@@ -1,7 +1,5 @@
 /* 新しい入口の面と押して入る画面（n-view.js。docs/plan/web-ui-home.md §4.5 の N0b）。数と色は n-tokens.css のトークンだけ */
-/* 会話の「↓ 新しい返事」（n-conv.css の .n-conv-new）を重ねる基準 */
 .n-view {
-  position: relative;
   height: 100%;
   min-height: 0;
   display: flex;
@@ -28,6 +26,15 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* 箱と、会話の「↓ 新しい返事」（n-conv.css の .n-conv-new）を包む。重ねる基準（入力欄が下に在っても、その上端から測る） */
+.n-view-main {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 .n-view-body {

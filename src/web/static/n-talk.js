@@ -1,6 +1,6 @@
 // 新しい入口の会話の面の形（docs/plan/web-ui-home.md §4.6 の N1a-4）: 開いている会話 1 つ分の「描く物の表」を作る純粋な関数だけ。画面の物・時計に触らない（今は呼ぶ側が now で渡す）。
 // 字の決まりは今の画面と同じ: 終わり方の文は chat.js の OUTCOME_LABEL・endText、場所の字は shell.js の placeText、札は shell.js の cardIds・cardParts・handRefs（右腕の会話に限らず付ける）
-import { hand, handChannel, newBelow } from "./n-calc.js";
+import { hand, handChannel } from "./n-calc.js";
 import { parseBlocks, refIds } from "./n-text.js";
 import { dayText, stamp } from "./n-time.js";
 
@@ -100,10 +100,10 @@ function rowOf(turn, topics, names, zone, now) {
 /**
  * 開いている会話 1 つ分の描く物の表。id は会話のチャンネル（null = まだ決まらない・開ける会話が無い）、turns はデータ層の turns[id]、
  * topics は話題の一覧、zone は表示のタイムゾーン、now は今の時刻（同じ日かを見るだけ）。同じ入力には同じ出力で、入力を書き換えない。
- * §4.6 の N1a-5: olderBusy は前の行を読み足している最中（真なら older が "busy"）、near は箱が下端の近くか（false の時だけ below が立つ。渡さなければ近いとみる）、
- * seenId はその会話の見た最後の行の id（below は 下端の近くでない・最後の本物の行が返事・seenId より新しい が揃った時だけ）
+ * §4.6 の N1a-5: olderBusy は前の行を読み足している最中（真なら older が "busy"）。chan はチャンネルの種類（channel.kind。無ければ null）。
+ * 下端の近さ・見た行には依らない（「↓ 新しい返事」の below は配線 n-run.js が描くたびに足す。既読や scroll で行の形を作り直さない。§4.6 の N1b-1）
  */
-export function talkView({ id, turns, topics, zone, now, olderBusy, near, seenId }) {
+export function talkView({ id, turns, topics, zone, now, olderBusy }) {
   const channel = typeof id === "string" && id !== "" ? id : null;
   const handId = handChannel(topics);
   const isHand = channel !== null && channel === handId;
@@ -118,13 +118,13 @@ export function talkView({ id, turns, topics, zone, now, olderBusy, near, seenId
   const found = channel === null ? null : lookup(topics, channel);
   const ch = t && t.channel && typeof t.channel === "object" ? t.channel : null;
   const title = state === "missing" ? "会話" : (found && str(found.entry.title)) || (ch && (str(ch.title) || str(ch.name))) || "会話";
-  const view = { id: channel, state, title, hand: isHand, canHand: state === "missing" && handId !== null && !isHand, intro: null, older: "none", rows: [], names, empty: false, below: false };
+  const chan = ch && typeof ch.kind === "string" ? ch.kind : null;
+  const view = { id: channel, state, title, hand: isHand, canHand: state === "missing" && handId !== null && !isHand, intro: null, older: "none", rows: [], names, empty: false, chan };
   if (state !== "ready") return view;
   const rows = listOf(t, "turns").map((turn) => rowOf(turn, topics, names, zone, now)).filter((row) => row !== null);
   view.rows = rows;
   view.empty = rows.length === 0;
   view.older = t.hasMore === true ? (olderBusy === true ? "busy" : "more") : "none";
-  view.below = newBelow({ nearEnd: near !== false, turns: listOf(t, "turns").filter((turn) => turn && typeof turn === "object"), seenId });
   if (t.hasMore !== false) return view;
   if (isHand) {
     const h = hand(topics);
