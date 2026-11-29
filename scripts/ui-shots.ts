@@ -220,9 +220,10 @@ const GALLERY_KINDS = ["g-gallery", "g-list", "g-top", "g-bottom", "g-talk", "g-
 type GalleryKind = (typeof GALLERY_KINDS)[number];
 const galleryName = (vp: Viewport, theme: Theme, kind: GalleryKind): string => `${vp}-${theme}-${kind}`;
 
-/** 新しい入口（/static/next.html。docs/plan/web-ui-home.md §4.5 の N0a・N0b）の絵。--only next で、これだけを撮る */
+/** 新しい入口（/static/next.html。docs/plan/web-ui-home.md §4.5 の N0b・§4.6 の N1a-4）の絵。--only next で、これだけを撮る（8 通り = 明暗 × 色の組の右腕の会話） */
 const NEXT_SHOTS: readonly string[] = [
-  "phone-dark-next-home", "phone-light-next-home", "phone-dark-next-look", "phone-light-next-look-kaki", "phone-dark-next-band", "pc-dark-next-home",
+  ...(["dark", "light"] as const).flatMap((theme) => (["ai", "wakatake", "kaki", "nezumi"] as const).map((color) => `phone-${theme}-next-talk-${color}`)),
+  "phone-dark-next-talk-text", "phone-dark-next-look", "phone-light-next-look-kaki", "phone-dark-next-band", "pc-dark-next-home",
 ];
 
 /** 押せる物の当たりの下限（px。指の端末 44・PC 36。docs/plan/web-ui-components.md §9 の K2） */
@@ -6973,8 +6974,8 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
     const NEXT = base + "/static/next.html";
     const T = fixture.topics;
     // ===== 会話の行の足し替え（fixture は変えない。page.route で本物の応答を取ってから行を替えて 200 で返す。N1b 以降の段も同じ物を使う） =====
-    /** 足し替える行の時刻（撮る時の数分前。今日の時刻の字になる） */
-    const TALK_AT = new Date(Date.now() - 5 * 60_000).toISOString();
+    /** 足し替える行の時刻（決まった過去の時刻。回すたびに絵の字が替わらないよう、撮る時刻から作らない。知らせの字は日付付きになる） */
+    const TALK_AT = "2026-11-20T05:30:00.000Z";
     /** 行の形（サーバーの turnOf と同じ欄）。id は fixture の本物の行より大きくする（after= の読みで重ならない） */
     const talkRow = (id: number, kind: string, text: string, o: Record<string, unknown> = {}): Record<string, unknown> => ({
       id, at: TALK_AT, kind, source: null, persona: null, text, outcome: null, steps: null, toolCalls: null, durationMs: null, messageId: null, link: null, ...o,
@@ -7166,46 +7167,49 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
             if (isTurns(url)) reqs.turns?.push(req);
           };
           page.on("request", onRequest);
-          const off = await handRows(page);
           const problems: string[] = [];
+          const off = await handRows(page);
           try {
-            await open(page);
-          } finally {
-            page.off("request", onRequest);
-          }
-          for (const [name, list] of Object.entries(reqs)) {
-            if (list.length === 0) problems.push(`${name} を読んでいない`);
-            for (const req of list.slice(0, 1)) {
-              const head = (await req.allHeaders())["x-self-agent"];
-              if (head !== "1") problems.push(`${name} の要求の x-self-agent が ${String(head)}（1 のはず）`);
+            try {
+              await open(page);
+            } finally {
+              page.off("request", onRequest);
             }
-          }
-          const kinds = await page.evaluate(async () => {
-            const out: Record<string, string> = {};
-            for (const [file, key] of [["n-calc.js", "tabBadges"], ["n-text.js", "parseBlocks"], ["n-store.js", "createStore"]] as const) {
-              try {
-                const mod = (await import(`/static/${file}`)) as Record<string, unknown>;
-                out[file] = typeof mod[key];
-              } catch (error) {
-                out[file] = `読めない: ${error instanceof Error ? error.message : String(error)}`;
+            for (const [name, list] of Object.entries(reqs)) {
+              if (list.length === 0) problems.push(`${name} を読んでいない`);
+              for (const req of list.slice(0, 1)) {
+                const head = (await req.allHeaders())["x-self-agent"];
+                if (head !== "1") problems.push(`${name} の要求の x-self-agent が ${String(head)}（1 のはず）`);
               }
             }
-            return out;
-          });
-          for (const [file, kind] of Object.entries(kinds)) if (kind !== "function") problems.push(`b ${file}: ${kind}`);
-          const look = await lookOf(page);
-          problems.push(...metaProblems(look, "dark"), ...tabProblems(look, 0, "幅 390"));
-          // 空の経路は右腕の会話（題は一覧の右腕の題）
-          if (look.title !== "右腕") problems.push(`面の題が ${String(look.title)}（右腕のはず）`);
-          problems.push(...handProblems(await convOf(page), "幅 390"));
-          // 幅 320 でも、はみ出さず、タブの当たりは 44 以上（絵は撮らない）
-          await page.setViewportSize({ width: 320, height: VIEWPORTS.phone.viewport.height });
-          await settled(page);
-          problems.push(...tabProblems(await lookOf(page), 0, "幅 320"));
-          await page.setViewportSize(VIEWPORTS.phone.viewport);
-          await settled(page);
-          if (problems.length === 0) await shot(page, "phone-dark-next-talk-ai");
-          await off();
+            const kinds = await page.evaluate(async () => {
+              const out: Record<string, string> = {};
+              for (const [file, key] of [["n-calc.js", "tabBadges"], ["n-text.js", "parseBlocks"], ["n-store.js", "createStore"]] as const) {
+                try {
+                  const mod = (await import(`/static/${file}`)) as Record<string, unknown>;
+                  out[file] = typeof mod[key];
+                } catch (error) {
+                  out[file] = `読めない: ${error instanceof Error ? error.message : String(error)}`;
+                }
+              }
+              return out;
+            });
+            for (const [file, kind] of Object.entries(kinds)) if (kind !== "function") problems.push(`b ${file}: ${kind}`);
+            const look = await lookOf(page);
+            problems.push(...metaProblems(look, "dark"), ...tabProblems(look, 0, "幅 390"));
+            // 空の経路は右腕の会話（題は一覧の右腕の題）
+            if (look.title !== "右腕") problems.push(`面の題が ${String(look.title)}（右腕のはず）`);
+            problems.push(...handProblems(await convOf(page), "幅 390"));
+            // 幅 320 でも、はみ出さず、タブの当たりは 44 以上（絵は撮らない）
+            await page.setViewportSize({ width: 320, height: VIEWPORTS.phone.viewport.height });
+            await settled(page);
+            problems.push(...tabProblems(await lookOf(page), 0, "幅 320"));
+            await page.setViewportSize(VIEWPORTS.phone.viewport);
+            await settled(page);
+            if (problems.length === 0) await shot(page, "phone-dark-next-talk-ai");
+          } finally {
+            await off();
+          }
           // タブを順に押す: hash が替わり、履歴は増えない（置き換え）
           const before = (await lookOf(page)).history;
           const TABS: Array<[string, string]> = [["#/topics", "話題"], ["#/turn", "あなたの番"], ["#/tasks", "タスク"], ["#/notices", "通知"]];
@@ -7232,6 +7236,30 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
             if (url.hash !== "#/settings") problems.push(`古い経路: ${url.pathname}${url.hash}（/#/settings のはず）`);
           } finally {
             await page.unroute(legacy);
+          }
+          finish(label, from, problems);
+        });
+
+        // 長い題（絵に撮らない）: 一覧で一番長い題の話題を幅 390 で開いても、骨の列と会話の箱は画面の幅のまま（面の題は 1 行で省く）
+        await step("next-talk-long", ["phone-dark-next-talk-ai"], async () => {
+          const from = logLines.length;
+          const problems: string[] = [];
+          await open(page);
+          const longest = await page.evaluate(async () => {
+            const res = await fetch("/api/topics", { headers: { "X-Self-Agent": "1" } });
+            const data = (await res.json()) as { topics?: Array<{ id?: unknown; title?: unknown }> };
+            const list = (data.topics ?? []).filter((t): t is { id: string; title: string } => typeof t.id === "string" && t.id.startsWith("ch:") && typeof t.title === "string");
+            list.sort((a, b) => b.title.length - a.title.length);
+            return list[0] ? { id: list[0].id.slice(3), title: list[0].title } : null;
+          });
+          if (longest === null) problems.push("長い題: 一覧に話題が無い");
+          else {
+            await open(page, `#/ch/${longest.id}`);
+            const c = await convOf(page);
+            if (c.title !== longest.title) problems.push(`長い題: 題が ${String(c.title)}`);
+            if (c.shell > c.view) problems.push(`d 長い題: 骨の列が画面より広い（${Math.round(c.shell)} > ${c.view}）`);
+            if (c.body === null || c.body.scrollWidth > c.body.clientWidth || c.body.clientWidth > c.view) problems.push(`d 長い題: 会話の箱が横にはみ出す（${JSON.stringify(c.body)}・画面 ${c.view}）`);
+            problems.push(...tabProblems(await lookOf(page), 0, "長い題"));
           }
           finish(label, from, problems);
         });
@@ -7274,16 +7302,16 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
           }
           // 消えた話題: 行の応答を 404 にして、文と［右腕を開く］
           const gone = (url: URL): boolean => url.pathname === `/api/channels/${T.talk}/turns`;
-          await page.route(gone, (route) => route.fulfill({ status: 404, contentType: "application/json", body: JSON.stringify({ error: "not_found" }) }));
           const goneFrom = logLines.length;
           try {
+            await page.route(gone, (route) => route.fulfill({ status: 404, contentType: "application/json", body: JSON.stringify({ error: "not_found" }) }));
             await open(page, `#/ch/${T.talk}`);
             const c = await convOf(page);
             if (c.msg !== "この話題は開けません。" || c.handBtn !== 1 || c.title !== "会話") problems.push(`消えた話題: 「${String(c.msg)}」・ボタン ${c.handBtn}・題 ${String(c.title)}`);
           } finally {
             await page.unroute(gone);
+            dropGone(label, goneFrom, T.talk);
           }
-          dropGone(label, goneFrom, T.talk);
           // 横にはみ出さない: 幅の広いコード・長い URL・600 字の自分の行の会話で、根と会話の箱は送れず、コードの面だけが横に送れる
           await open(page, `#/ch/${T.talk}`);
           const wide = await convOf(page);
@@ -7542,29 +7570,32 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
         await step("next-home-pc", ["pc-dark-next-home"], async () => {
           const from = logLines.length;
           // 右腕の会話（8 通りの行 + 文の種類の返事）。表は PC の幅でふつうの表
-          const off = await handRows(page, [TEXT_ROW]);
-          await open(page);
-          await toLastRow(page);
-          await settled(page);
           const problems: string[] = [];
-          const table = await page.evaluate(() => {
-            const t = document.querySelector(".n-main .n-md-t");
-            return t ? getComputedStyle(t).display : null;
-          });
-          if (table !== "table") problems.push(`PC の表の display が ${String(table)}（table のはず）`);
-          const pcConv = await convOf(page);
-          if (pcConv.head === null || pcConv.head < 0) problems.push(`PC: 面の頭が画面の外（${String(pcConv.head)}）`);
-          const box = await page.evaluate(() => {
-            const r = document.querySelector(".n-shell")?.getBoundingClientRect();
-            return r ? { left: r.left, right: document.documentElement.clientWidth - r.right, width: r.width } : null;
-          });
-          if (box === null) problems.push(".n-shell が無い");
-          else {
-            if (box.width > 640) problems.push(`.n-shell の幅が ${box.width}`);
-            if (Math.abs(box.left - box.right) > 1) problems.push(`.n-shell の左右の空きが ${box.left}・${box.right}`);
+          const off = await handRows(page, [TEXT_ROW]);
+          try {
+            await open(page);
+            await toLastRow(page);
+            await settled(page);
+            const table = await page.evaluate(() => {
+              const t = document.querySelector(".n-main .n-md-t");
+              return t ? getComputedStyle(t).display : null;
+            });
+            if (table !== "table") problems.push(`PC の表の display が ${String(table)}（table のはず）`);
+            const pcConv = await convOf(page);
+            if (pcConv.head === null || pcConv.head < 0) problems.push(`PC: 面の頭が画面の外（${String(pcConv.head)}）`);
+            const box = await page.evaluate(() => {
+              const r = document.querySelector(".n-shell")?.getBoundingClientRect();
+              return r ? { left: r.left, right: document.documentElement.clientWidth - r.right, width: r.width } : null;
+            });
+            if (box === null) problems.push(".n-shell が無い");
+            else {
+              if (box.width > 640) problems.push(`.n-shell の幅が ${box.width}`);
+              if (Math.abs(box.left - box.right) > 1) problems.push(`.n-shell の左右の空きが ${box.left}・${box.right}`);
+            }
+            if (problems.length === 0) await shot(page, "pc-dark-next-home");
+          } finally {
+            await off();
           }
-          if (problems.length === 0) await shot(page, "pc-dark-next-home");
-          await off();
           // 幅 1280 で設定を開く（［設定］は話題のタブ）: 押して入る画面は柱の中（動きが終わった後に測る。動きの途中も外に描かれない事は overflow-x の計算値で見る）
           await page.setViewportSize({ width: 1280, height: VIEWPORTS.pc.viewport.height });
           await settled(page);
