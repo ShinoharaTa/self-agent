@@ -189,7 +189,7 @@ function unitProblems(name: string, text: string): string[] {
 }
 
 /** n-app.js が読む物（この並び） */
-const N_APP_IMPORTS = ["./c-lib.js", "./n-band.js", "./n-pref.js", "./n-route.js", "./n-shell.js", "./n-store.js"];
+const N_APP_IMPORTS = ["./c-lib.js", "./n-run.js", "./n-shell.js", "./n-store.js"];
 
 /** CSS にだけ在って良いクラス（土台の道具。使う部品が出るまで JS に無くて良い）。足すなら、この表に名前で足す */
 const CSS_ONLY_CLASSES: ReadonlySet<string> = new Set(["n-vh", "n-num"]);
