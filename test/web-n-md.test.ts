@@ -58,6 +58,55 @@ test("n-md.css: @media の条件は (min-width: 1024px) だけ（n-shell.css の
   assert.ok(wide.length > 0 && wide.every((r) => r.selectors.every((s) => s.startsWith(".n-md-t"))));
 });
 
+/** 規則の宣言（名前 → 値） */
+function declsOf(body: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const part of body.split(";")) {
+    const at = part.indexOf(":");
+    if (at >= 0) out.set(part.slice(0, at).trim(), part.slice(at + 1).trim());
+  }
+  return out;
+}
+const WIDE = "@media (min-width: 1024px)";
+/** そのセレクタを持つ規則の宣言（狭い幅 = @media の外・広い幅 = @media の中）。同じセレクタの規則が幾つ在っても重ねる */
+function declsFor(selector: string, wide: boolean): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const r of parseCss(read("n-md.css"))) {
+    if (r.selectors.includes(selector) && r.at.includes(WIDE) === wide) for (const [k, v] of declsOf(r.body)) out.set(k, v);
+  }
+  return out;
+}
+
+test("n-md.css: 改行・表の見出しの字・行の積み・見出しの行の隠し方・揃え・字下げの宣言", () => {
+  // 段落は改行を保つ
+  assert.equal(declsFor(".n-md-p", false).get("white-space"), "pre-wrap");
+  // 狭い幅のセルの前の字は、JS がセルに付ける属性から取る
+  const content = declsFor(".n-md-t > tbody > tr > td::before", false).get("content") ?? "";
+  const attr = /^attr\(([\w-]+)\)$/.exec(content)?.[1] ?? "";
+  const [td] = tags(draw("| 名前 |\n|---|\n| a |"), "td");
+  assert.ok(attr !== "" && Object.hasOwn(td?.props ?? {}, attr), content);
+  assert.equal(td?.props[attr], "名前");
+  // 狭い幅は行の積み（表・本体・行・セルが block）
+  for (const sel of [".n-md-t", ".n-md-t > tbody", ".n-md-t > tbody > tr", ".n-md-t > tbody > tr > td"]) assert.equal(declsFor(sel, false).get("display"), "block", sel);
+  // 隠す見出しの行は表の囲みの中に置く
+  assert.equal(declsFor(".n-md-tw", false).get("position"), "relative");
+  // 見出しの行を隠すのは本体の行が在る時だけ（見出しの行だけの表は隠さない）
+  const hidden = parseCss(read("n-md.css")).filter((r) => r.at.length === 0 && /position: absolute/.test(r.body));
+  assert.deepEqual(hidden.map((r) => r.selectors), [[".n-md-t > thead:not(:only-child)"]]);
+  assert.equal(declsFor(".n-md-t > thead:not(:only-child)", false).get("clip"), "rect(0 0 0 0)");
+  assert.equal(declsFor(".n-md-t > thead:not(:only-child)", true).get("position"), "static");
+  // 見出しのセルの面は @media の外（見出しの行だけの表は、狭い幅でも見出しのセルが面で見える）
+  assert.equal(declsFor(".n-md-t th", false).get("background"), "var(--surface)");
+  // 揃えは広い幅だけ（行の積みでは全部左）
+  const aligned = parseCss(read("n-md.css")).filter((r) => r.selectors.some((s) => /\.n-md-[cr]\b/.test(s)));
+  assert.deepEqual(aligned.map((r) => [r.at, r.selectors, declsOf(r.body).get("text-align")]), [
+    [[WIDE], [".n-md-t .n-md-c"], "center"],
+    [[WIDE], [".n-md-t .n-md-r"], "right"],
+  ]);
+  // 箇条書きの字下げはトークン（入れ子も同じクラスなので同じ値）
+  for (const sel of [".n-md-ul", ".n-md-ol"]) assert.equal(declsFor(sel, false).get("padding-inline-start"), "var(--s5)", sel);
+});
+
 // ===== n-md =====
 test("n-md: 段落・見出し・コードは決まったタグとクラスで出る", () => {
   const root = draw(`段落の 1 行目\n2 行目\n\n## 見出し\n\n${FENCE}\n**x** https://example.com/a <#5> \`y\`\n${FENCE}`, { "5": "集計" });
@@ -86,10 +135,10 @@ test("n-md: 箇条書きは入れ子 1 段、番号は start を持つ", () => {
   assert.deepEqual(kids(inner[0] as El).map(textOf), ["a1", "a2"]);
   assert.deepEqual([ol3?.type, ol3?.props.class, ol3?.props.start], ["ol", "n-md-ol", 3]);
   assert.deepEqual(kids(ol3 as El).map(textOf), ["c", "d"]);
-  // 1 から始まる番号は属性を付けない。入れ子の番号も同じ形
-  assert.deepEqual([ol1?.type, ol1?.props.start], ["ol", undefined]);
+  // 1 から始まる番号も数をそのまま渡す（start を外すと、同じ位置の ol を描き直した時に番号が崩れる）。入れ子の番号も同じ形
+  assert.deepEqual([ol1?.type, ol1?.props.start], ["ol", 1]);
   const nested = kids(kids(ol1 as El)[0] as El);
-  assert.deepEqual(nested.map((e) => [e.type, e.props.class, e.props.start]), [["ol", "n-md-ol", undefined]]);
+  assert.deepEqual(nested.map((e) => [e.type, e.props.class, e.props.start]), [["ol", "n-md-ol", 1]]);
   // 入れ子の中の入れ子（木が返さない形）は描かない
   const deep = one(Md({ blocks: [{ type: "list", ordered: false, start: 1, items: [{ text: "x", children: { ordered: false, start: 1, items: [{ text: "y", children: { ordered: false, start: 1, items: [{ text: "z" }] } }] } }] }] }));
   assert.equal(tags(deep, "ul").length, 2);
@@ -134,6 +183,11 @@ test("n-md: 表は見出しのセルに scope、中のセルに見出しの字�
   assert.deepEqual(kids(rows[0] as El).map(textOf), ["a", "1", "https://example.com/t", "l"]);
   assert.deepEqual(kids(rows[1] as El).map(textOf), ["b", "", "", ""]);
   assert.equal(tags(rows[0] as El, "a")[0]?.props.href, "https://example.com/t");
+  // 見出しのセルの中の太字・リンクも strong・a として出る
+  const marked = draw("| **太** | https://example.com/h |\n|---|---|\n| x | y |");
+  const [th1, th2] = tags(marked, "th");
+  assert.deepEqual(kids(th1 as El).map((e) => [e.type, textOf(e)]), [["strong", "太"]]);
+  assert.deepEqual(kids(th2 as El).map((e) => [e.type, e.props.class, e.props.href]), [["a", "n-md-a", "https://example.com/h"]]);
   // 本体の行が無い表は tbody を出さない
   const bare = draw("| a | b |\n|---|---|");
   assert.deepEqual(kids(tags(bare, "table")[0] as El).map((e) => e.type), ["thead"]);
@@ -169,6 +223,15 @@ test("n-md: 札の字は題に替え、引けなければ元の字", () => {
   for (const names of [null, undefined, "x", { "5": "" }, { "5": 3 }, { "5": null }]) {
     assert.equal(textOf(one(Md({ blocks: parseBlocks(body), names }))), "前 <#5> 後", JSON.stringify(names));
   }
+  // 箇条書きの項目・入れ子の項目・引用の中・見出し・表の中のセルにも届く
+  const deep = draw("- <#5>\n  - <#5>\n\n> <#5>\n\n## <#5>\n\n| a |\n|---|\n| <#5> |", { "5": "集計" });
+  const [outer, inner] = tags(deep, "li");
+  assert.equal(outer?.children[0], "「集計」");
+  assert.equal(textOf(inner as El), "「集計」");
+  assert.equal(textOf(tags(deep, "blockquote")[0] as El), "「集計」");
+  assert.equal(textOf(tags(deep, "h3")[0] as El), "「集計」");
+  assert.equal(textOf(tags(deep, "td")[0] as El), "「集計」");
+  assert.equal(textOf(deep).includes("<#5>"), false);
   // 札は押せない字（リンクにしない）。太字の中の <#5> は札にしない（木の決まり）
   assert.equal(tags(draw(body, { "5": "集計" }), "a").length, 0);
   assert.equal(textOf(draw("**<#5>**", { "5": "集計" })), "<#5>");
@@ -185,6 +248,11 @@ test("n-md: 壊れた木でも投げない", () => {
   // 項目が壊れていればその項目だけ落とす
   const li = one(Md({ blocks: [{ type: "list", ordered: false, items: [null, 3, { text: "a" }, { text: 5 }] }] }));
   assert.deepEqual(tags(li, "li").map(textOf), ["a", ""]);
+  // 番号の start が整数でなければ属性なし（0 は整数なのでそのまま）
+  for (const [start, want] of [[Number.NaN, undefined], [1.5, undefined], ["3", undefined], [null, undefined], [0, 0], [1, 1]] as const) {
+    const ol = one(Md({ blocks: [{ type: "list", ordered: true, start, items: [{ text: "a" }] }] }));
+    assert.equal(kids(ol)[0]?.props.start, want, String(start));
+  }
   // 字が文字列でない段落・見出し・コードは空の段（投げない）
   const odd = one(Md({ blocks: [{ type: "paragraph", text: null }, { type: "heading" }, { type: "code", text: 7 }] }));
   assert.deepEqual(kids(odd).map((e) => [e.type, textOf(e)]), [["p", ""], ["h3", ""], ["pre", ""]]);
@@ -272,4 +340,16 @@ test("n-time: stamp は同じ日なら時分だけ、違う日は日付も", () 
   // now が読めなければ日付も付ける
   assert.equal(nt.stamp("2026-11-27T05:05:00Z", "x", tz), "11/27(金) 14:05");
   assert.equal(nt.stamp(new Date("2026-11-27T05:05:00Z"), new Date("2026-11-27T10:00:00Z"), tz), "14:05");
+  // 日の数が同じで月が違う・年が違う組は違う日
+  assert.equal(nt.stamp("2026-10-29T03:00:00Z", "2026-11-29T03:00:00Z", tz), "10/29(木) 12:00");
+  assert.equal(nt.stamp("2025-11-29T03:00:00Z", "2026-11-29T03:00:00Z", tz), "11/29(土) 12:00");
+});
+
+test("n-time: 月・日が 1 桁の時の字", () => {
+  const at = "2026-03-05T09:07:00Z";
+  assert.equal(nt.zoned(at, "UTC")?.date, "2026-03-05");
+  assert.equal(nt.dayText(at, "UTC"), "3/5(木)");
+  assert.equal(nt.hm(at, "UTC"), "09:07");
+  assert.equal(nt.stamp(at, "2026-03-05T20:00:00Z", "UTC"), "09:07");
+  assert.equal(nt.stamp(at, "2026-03-06T00:00:00Z", "UTC"), "3/5(木) 09:07");
 });

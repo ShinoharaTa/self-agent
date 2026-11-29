@@ -31,6 +31,11 @@
   font-weight: 700;
 }
 
+/* 字下げは入れ子も同じ値 */
+.n-md-ul, .n-md-ol {
+  padding-inline-start: var(--s5);
+}
+
 .n-md-ul > li::marker, .n-md-ol > li::marker {
   color: var(--mute);
 }
@@ -71,24 +76,48 @@
   text-decoration: underline;
 }
 
+/* 狭い幅で隠す見出しの行（position: absolute）を、この中に置く */
 .n-md-tw {
+  position: relative;
   overflow-x: auto;
 }
 
-.n-md-t .n-md-c {
-  text-align: center;
+/* 見出しのセルは面（本体の行が無い表では、狭い幅でもこの形で見える）。間は --s0、角は外側だけ */
+.n-md-t {
+  border-collapse: separate;
+  border-spacing: var(--s0);
 }
 
-.n-md-t .n-md-r {
-  text-align: right;
+.n-md-t th {
+  padding: var(--s2) var(--s3);
+  background: var(--surface);
+  text-align: start;
+  vertical-align: top;
 }
 
-/* 1024px 未満: 行の積み。見出しの行は見えなくし（読み上げには残す。.n-vh と同じ書き方）、行を 1 枚の面にして、セルは 見出しの字 + 中身 の 2 段 */
+.n-md-t > :first-child > tr:first-child > :first-child {
+  border-top-left-radius: var(--r1);
+}
+
+.n-md-t > :first-child > tr:first-child > :last-child {
+  border-top-right-radius: var(--r1);
+}
+
+.n-md-t > :last-child > tr:last-child > :first-child {
+  border-bottom-left-radius: var(--r1);
+}
+
+.n-md-t > :last-child > tr:last-child > :last-child {
+  border-bottom-right-radius: var(--r1);
+}
+
+/* 1024px 未満: 行の積み。本体の行が在る時だけ見出しの行を見えなくし（読み上げには残す。.n-vh と同じ書き方）、行を 1 枚の面にして、
+   セルは 見出しの字 + 中身 の 2 段。揃えは付けない（全部左）。見出しの行だけの表は、見出しの行が表の形のまま見える */
 .n-md-t, .n-md-t > tbody, .n-md-t > tbody > tr, .n-md-t > tbody > tr > td {
   display: block;
 }
 
-.n-md-t > thead {
+.n-md-t > thead:not(:only-child) {
   position: absolute;
   width: var(--px);
   height: var(--px);
@@ -118,15 +147,13 @@
   color: var(--mute);
 }
 
-/* 1024px 以上: ふつうの表。セルは面で、間は --s0、角は外側だけ */
+/* 1024px 以上: ふつうの表。セルは面で、揃えはここだけ */
 @media (min-width: 1024px) {
   .n-md-t {
     display: table;
-    border-collapse: separate;
-    border-spacing: var(--s0);
   }
 
-  .n-md-t > thead {
+  .n-md-t > thead:not(:only-child) {
     position: static;
     width: auto;
     height: auto;
@@ -154,29 +181,17 @@
     content: none;
   }
 
-  .n-md-t th, .n-md-t td {
+  .n-md-t td {
     padding: var(--s2) var(--s3);
     background: var(--surface);
     vertical-align: top;
   }
 
-  .n-md-t th {
-    text-align: start;
+  .n-md-t .n-md-c {
+    text-align: center;
   }
 
-  .n-md-t > :first-child > tr:first-child > :first-child {
-    border-top-left-radius: var(--r1);
-  }
-
-  .n-md-t > :first-child > tr:first-child > :last-child {
-    border-top-right-radius: var(--r1);
-  }
-
-  .n-md-t > :last-child > tr:last-child > :first-child {
-    border-bottom-left-radius: var(--r1);
-  }
-
-  .n-md-t > :last-child > tr:last-child > :last-child {
-    border-bottom-right-radius: var(--r1);
+  .n-md-t .n-md-r {
+    text-align: right;
   }
 }
