@@ -1,8 +1,14 @@
 /* 新しい入口の入力欄（n-compose.js。docs/plan/web-ui-home.md §4.6 の N1b-1）。数と色は n-tokens.css のトークンだけ */
+/* .n-shell-typing（打っている間。§4.6 の N1b-3）は n-shell.js が骨に付ける */
 /* 帯（面の下・箱の外） */
 .n-compose {
   padding: var(--s2) var(--gr) var(--s2) var(--gl);
   background: var(--ground);
+}
+
+/* 打っている間（n-shell.js の n-shell-typing。§4.6 の N1b-3）は下のタブが無いので、タブが持っていた下の安全域を入力欄の帯が持つ */
+.n-shell-typing .n-compose {
+  padding-bottom: calc(var(--s2) + var(--safe-b));
 }
 
 /* 幅は会話の中身（.n-view-in）と同じ決め方 */
