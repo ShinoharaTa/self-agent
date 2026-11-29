@@ -36,6 +36,15 @@
   padding-inline-start: var(--s5);
 }
 
+/* 箇条書きの印は置き場によらず 1 段目が黒丸・入れ子が白丸（ol・ul の中に置くと、ブラウザの既定では白丸・四角になる） */
+.n-md-ul {
+  list-style-type: disc;
+}
+
+.n-md-ul .n-md-ul {
+  list-style-type: circle;
+}
+
 .n-md-ul > li::marker, .n-md-ol > li::marker {
   color: var(--mute);
 }

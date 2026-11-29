@@ -117,7 +117,7 @@ test("n-talk: 自分の行は解析しない", () => {
   assert.equal("blocks" in v.rows[0], false);
 });
 
-test("n-talk: 終わり方は今の画面と同じ字で、done で手順 0 は出さない", () => {
+test("n-talk: 終わり方は今の画面と同じ字で、done で手順 0 は出さず、知らない終わり方は「終わりました」", () => {
   const end = (o: Obj): Obj | null => view({ turns: loaded([turn({ text: "本文", ...o })]) }).rows[0].end;
   assert.equal(end({ outcome: null }), null);
   assert.equal(end({ outcome: undefined }), null);
@@ -129,8 +129,10 @@ test("n-talk: 終わり方は今の画面と同じ字で、done で手順 0 は�
   assert.deepEqual(end({ outcome: "failed" }), { tone: "stop", text: "止まりました", steps: [] });
   // 時間と回数の片方だけなら括弧を付けない
   assert.equal(end({ outcome: "failed", durationMs: 1000 })?.text, "止まりました");
-  // 知らない終わり方は出さない
-  assert.equal(end({ outcome: "x" }), null);
+  // 知らない終わり方は今の画面と同じ「終わりました」（印なし）で、手順も出す
+  assert.deepEqual(end({ outcome: "x" }), { tone: "plain", text: "終わりました", steps: [] });
+  assert.deepEqual(end({ outcome: "x", steps: ["Read a"], toolCalls: 1, durationMs: 2000 }), { tone: "plain", text: "終わりました（0 分 2 秒・ツール 1 回）", steps: ["Read a"] });
+  assert.deepEqual(end({ outcome: "constructor" }), { tone: "plain", text: "終わりました", steps: [] });
 });
 
 test("n-talk: 札は出た順に 5 つまで、一覧で引けた物だけ", () => {

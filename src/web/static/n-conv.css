@@ -1,12 +1,11 @@
 /* 新しい入口の会話の面（n-conv.js。docs/plan/web-ui-home.md §4.6 の N1a-4）。数と色は n-tokens.css のトークンだけ。行の入り・面の切り替えの動きは付けない。
    文の木（.n-md）を flex の子に置く所は、親に min-width: 0（コードの面が縮まずに箱を押し広げないよう） */
-/* 中の字の幅（1 行で省く札の題・折り返さないコード）を外の組み立ての幅に伝えない（伝えると骨の列が画面より広がる） */
+/* 骨の列が中の字の幅で広がらない事は n-shell.css の grid-template-columns が持つ */
 .n-conv {
   display: flex;
   flex-direction: column;
   gap: var(--s5);
   min-width: 0;
-  contain: inline-size;
 }
 
 /* 頭（話題）: 1 行目 = 人格 · 場所 · 始めた日、2 行目 = 題 */
@@ -113,15 +112,6 @@
   flex-direction: column;
   gap: var(--s3);
   min-width: 0;
-}
-
-/* 返事は行の並び（ol の li）の中に在るので、箇条書きの印が入れ子の形（白丸・四角）にならないよう、1 段目は黒丸・入れ子は白丸に戻す */
-.n-conv-ai .n-md-ul {
-  list-style-type: disc;
-}
-
-.n-conv-ai .n-md-ul .n-md-ul {
-  list-style-type: circle;
 }
 
 /* 終わり方の 1 行（止まった印は字の前の小さい四角。--stop は印だけ） */
