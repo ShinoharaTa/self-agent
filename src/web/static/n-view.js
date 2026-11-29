@@ -3,11 +3,22 @@
 import { html } from "./c-lib.js";
 import { Icon } from "./n-icon.js";
 
-/** 頭（題）と、縦に送れる中身。title が無ければ頭を出さない */
-export function View({ title, children }) {
+/**
+ * 頭（題）と、縦に送れる中身。title が無ければ頭を出さない。
+ * onScroll は縦に送る箱（.n-view-body）の scroll で呼ぶ（event を渡す）。over は箱の後ろ・面の中に重ねて置く節（箱と一緒に送られない）。
+ * どちらも渡さない時の描き出しは N0b のまま
+ */
+export function View({ title, onScroll, over, children }) {
+  if (typeof onScroll !== "function" && !over) {
+    return html`<section class="n-view">
+      ${title ? html`<header class="n-view-head"><h1 class="n-view-title">${title}</h1></header>` : null}
+      <div class="n-view-body"><div class="n-view-in">${children}</div></div>
+    </section>`;
+  }
   return html`<section class="n-view">
     ${title ? html`<header class="n-view-head"><h1 class="n-view-title">${title}</h1></header>` : null}
-    <div class="n-view-body"><div class="n-view-in">${children}</div></div>
+    <div class="n-view-body" onScroll=${typeof onScroll === "function" ? onScroll : undefined}><div class="n-view-in">${children}</div></div>
+    ${over || null}
   </section>`;
 }
 

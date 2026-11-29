@@ -8,6 +8,14 @@
   min-width: 0;
 }
 
+/* 上端の行（［前の会話を読む］と「読み込み中」）。替わっても高さが同じになるよう、当たりの高さを持つ */
+.n-conv-top {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--hit);
+}
+
 /* 頭（話題）: 1 行目 = 人格 · 場所 · 始めた日、2 行目 = 題 */
 .n-conv-intro {
   display: flex;
@@ -272,4 +280,24 @@
 .n-conv-btn:active {
   transform: scale(.97);
   background: var(--surface-2);
+}
+
+/* 「↓ 新しい返事」: 箱の下端の上に重ねて真ん中に（箱と一緒に送られない。--surface-3 の上の字は --ink だけ） */
+.n-conv-new {
+  position: absolute;
+  inset-inline: 0;
+  bottom: var(--s4);
+  width: fit-content;
+  min-height: var(--hit);
+  margin-inline: auto;
+  padding: 0 var(--s4);
+  border-radius: var(--r3);
+  background: var(--surface-3);
+  color: var(--ink);
+  font-size: var(--t-s);
+  transition: transform var(--d-fast) var(--eo);
+}
+
+.n-conv-new:active {
+  transform: scale(.97);
 }

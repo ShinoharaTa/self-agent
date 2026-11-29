@@ -88,6 +88,16 @@ const app = createApp({
       title.setAttribute("tabindex", "-1");
       title.focus();
     },
+    /** 会話のタブの縦に送る箱の今（測るだけ。無ければ null） */
+    talkBox() {
+      const el = document.querySelector(".n-main .n-view-body");
+      return el ? { scrollTop: el.scrollTop, clientHeight: el.clientHeight, scrollHeight: el.scrollHeight } : null;
+    },
+    /** 会話のタブの箱を送る（"end" なら下端。書くだけ。動きは付けない） */
+    talkTo(top) {
+      const el = document.querySelector(".n-main .n-view-body");
+      if (el) el.scrollTop = top === "end" ? el.scrollHeight : top;
+    },
   },
 });
 

@@ -1,5 +1,6 @@
-// 新しい入口の会話の面（docs/plan/web-ui-home.md §4.6 の N1a-4）: n-talk.js の talkView が作った表を描く。props だけで描く（状態を持たない）。
-// 行は ol と li（key は行の id）。自分の行は解析せず字のまま、返事は文の木（Md）。手順の開閉は details が持つ。札を押すと on.open(チャンネルの番号)、［右腕を開く］は on.hand()
+// 新しい入口の会話の面（docs/plan/web-ui-home.md §4.6 の N1a-4・N1a-5）: n-talk.js の talkView が作った表を描く。props だけで描く（状態を持たない）。
+// 行は ol と li（key は行の id）。自分の行は解析せず字のまま、返事は文の木（Md）。手順の開閉は details が持つ。札を押すと on.open(チャンネルの番号)、［右腕を開く］は on.hand()。
+// 読めた会話だけ: 上端の行（［前の会話を読む］は on.older()・読んでいる間は「読み込み中」）、「↓ 新しい返事」は on.end()、縦に送る箱の scroll は on.scroll({ scrollTop, clientHeight, scrollHeight })
 import { html } from "./c-lib.js";
 import { Md } from "./n-md.js";
 import { View } from "./n-view.js";
@@ -57,6 +58,19 @@ function row(r, names, open) {
   return null;
 }
 
+/** 上端の行（"more" = ボタン・"busy" = 読み込み中・ほかは出さない。替わっても高さは同じ） */
+function olderRow(older, call) {
+  if (older === "more") return html`<div class="n-conv-top"><button type="button" class="n-conv-btn" onClick=${() => call("older")}>前の会話を読む</button></div>`;
+  if (older === "busy") return html`<div class="n-conv-top"><p class="n-conv-msg" aria-busy="true">読み込み中</p></div>`;
+  return null;
+}
+
+/** 箱の今（scroll の event から。数でない値はそのまま渡す。判断は配線） */
+const boxOf = (event) => {
+  const el = event && event.currentTarget;
+  return el ? { scrollTop: el.scrollTop, clientHeight: el.clientHeight, scrollHeight: el.scrollHeight } : null;
+};
+
 /** 会話の頭（右腕は印・名前・1 文、話題は 人格 · 場所 · 始めた日 と題） */
 function intro(i) {
   if (!i || typeof i !== "object") return null;
@@ -72,10 +86,13 @@ function intro(i) {
   </header>`;
 }
 
-/** 会話の面。view は talkView の結果（無ければ読み込み中）、on = { open(id), hand() } */
+/** 会話の面。view は talkView の結果（無ければ読み込み中）、on = { open(id), hand(), older(), end(), scroll(box) } */
 export function Conv({ view, on }) {
   const v = view && typeof view === "object" ? view : { state: "wait", title: "会話" };
   const h = on || {};
+  const call = (name, ...args) => {
+    if (typeof h[name] === "function") h[name](...args);
+  };
   const open = (id) => {
     if (typeof h.open === "function") h.open(id);
   };
@@ -83,10 +100,15 @@ export function Conv({ view, on }) {
   if (v.state === "ready") {
     const rows = Array.isArray(v.rows) ? v.rows : [];
     body = html`<div class="n-conv">
+      ${olderRow(v.older, call)}
       ${intro(v.intro)}
       ${rows.length > 0 ? html`<ol class="n-conv-rows">${rows.map((r) => row(r, v.names, open))}</ol>` : null}
       ${v.empty === true ? html`<p class="n-conv-msg">まだ何も書かれていません。</p>` : null}
     </div>`;
+    const over = v.below === true
+      ? html`<button type="button" class="n-conv-new" onClick=${() => call("end")}><span aria-hidden="true">↓</span> 新しい返事</button>`
+      : null;
+    return html`<${View} title=${v.title || "会話"} onScroll=${(event) => call("scroll", boxOf(event))} over=${over}>${body}<//>`;
   } else if (v.state === "missing") {
     body = html`<div class="n-conv">
       <p class="n-conv-msg">${v.id === null ? "開ける会話がありません。" : "この話題は開けません。"}</p>

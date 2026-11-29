@@ -8,6 +8,8 @@ export const BACKOFF_MAX_MS = 60000;
 export const FEED_MAX = 50;
 /** 下端からこの px 以内なら最後の行の近く（pins.js の「下端から 48px 以内」と同じ数） */
 export const NEAR_END_PX = 48;
+/** 上端からこの px 未満まで送ったら、前の行を読み足す（chat.js の OLDER_THRESHOLD と同じ数） */
+export const OLDER_PX = 64;
 /** need から外れた会話の行を、外れたのが新しい順に残す数（戻るで前の会話に帰った時に、読み込み中を挟まない） */
 export const TURNS_KEEP = 3;
 /** 主の面に出る物の名前（スマホは下のタブ、PC は真ん中の柱。設計書 §2.2 の経路に合わせた） */
@@ -101,6 +103,18 @@ export function nearEnd(box, slack = NEAR_END_PX) {
   const { scrollTop, clientHeight, scrollHeight } = box;
   if (![scrollTop, clientHeight, scrollHeight, slack].every((v) => typeof v === "number" && Number.isFinite(v))) return false;
   return scrollHeight - scrollTop - clientHeight <= slack;
+}
+
+/**
+ * 前の行を読み足した後の scrollTop（chat.js の loadOlder と同じ式: 前の位置 + 足された高さ）。before・after = { scrollTop, scrollHeight }。
+ * 負・数でない・有限でない値が在れば after.scrollTop（それも使えなければ 0）。答えは 0 より小さくしない
+ */
+export function keepTop(before, after) {
+  const ok = (v) => typeof v === "number" && Number.isFinite(v) && v >= 0;
+  const b = before !== null && typeof before === "object" ? before : {};
+  const a = after !== null && typeof after === "object" ? after : {};
+  if (!ok(b.scrollTop) || !ok(b.scrollHeight) || !ok(a.scrollHeight)) return ok(a.scrollTop) ? a.scrollTop : 0;
+  return Math.max(0, b.scrollTop + (a.scrollHeight - b.scrollHeight));
 }
 
 /**
