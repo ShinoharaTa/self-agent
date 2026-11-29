@@ -124,8 +124,16 @@ test("n-talk: 右腕の頭は名前と 1 文、話題の頭は 人格・場所�
   const t = view({ turns: loaded(rows) });
   assert.equal(t.hand, false);
   assert.deepEqual(t.intro, { kind: "topic", meta: "kakeibo · 11/27(金)", title: "月ごとの集計" });
-  // 人格の名前が在れば頭に
-  assert.equal(view({ id: "7", turns: loaded(rows) }).intro.meta, "相談 · なし · 11/27(金)");
+  // 人格の名前が在れば頭に。場所の無い話題（場所の字が「なし」）は頭に場所を出さない（区切りも余らせない）
+  assert.equal(view({ id: "7", turns: loaded(rows) }).intro.meta, "相談 · 11/27(金)");
+  assert.equal(view({ id: "12", turns: loaded(rows) }).intro.meta, "11/27(金)");
+  assert.equal(view({ id: "12", turns: loaded([]) }).intro.meta, null);
+  assert.doesNotMatch(String(view({ id: "7", turns: loaded(rows) }).intro.meta), /なし/);
+  // 場所が在る・ほかの場所・General は今までどおり
+  assert.equal(view({ id: "8", turns: loaded(rows) }).intro.meta, "ほかの場所（rss） · 11/27(金)");
+  assert.equal(view({ id: "9", turns: loaded(rows) }).intro.meta, "General · 11/27(金)");
+  // 札の下の字は「なし」のまま（placeText は変えない）
+  assert.equal(placeText({ group: "general", place: { dir: null } }), "なし");
   // 一覧に無い会話は場所なし。行が無ければ日付なし。出す物が無ければ 1 行目ごと null
   assert.equal(view({ id: "50", turns: loaded(rows) }).intro.meta, "11/27(金)");
   assert.equal(view({ id: "50", turns: loaded([]) }).intro.meta, null);
