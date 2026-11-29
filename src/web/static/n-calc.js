@@ -1,4 +1,4 @@
-// 新しい入口の計算（docs/plan/web-ui-home.md §4.4 の P2a）: 会話の行・既読・3 つのタブ（あなたの番・タスク・通知）の分け方と数の印・ピンの 1 段。
+// 新しい入口の計算（docs/plan/web-ui-home.md §4.4 の P2a）: 会話の行・既読・3 つのタブ（あなたの番・タスク・通知）の分け方と数の印・ピンの 1 段・見えている高さ（§4.6 の N1b-4）。
 // 純粋な関数だけ。画面の物に触らず、時計は引数で受ける（時刻の文字列を数にするだけ）。読み込んだだけでは何も起きない。import は無い。
 // 写した元: api.js（行の足し方・既読）・topics.js（数え方・ピン・右腕）・c-deck.js（流れの列の分け方）・c-list.js（行の印）。式は元のまま、外の物を引数にした所だけ違う
 
@@ -123,6 +123,28 @@ export function keepTop(before, after) {
  */
 export function canMarkRead(o) {
   return o !== null && typeof o === "object" && o.visible === true && o.main === "talk" && o.surface === "talk" && o.covered === false && o.nearEnd === true;
+}
+
+// ===== 見えている高さ（§4.6 の N1b-4。shell.js のスマホのキーボードの所と同じ見方） =====
+
+/** 幅ごとの最大の見えている高さより、この px を超えて低ければキーボードが出ている（shell.js の KEYBOARD_MIN_PX と同じ数） */
+export const KEYBOARD_MIN_PX = 100;
+/** scale が 1 からこれを超えて離れていれば、ピンチで広げている最中（shell.js の fitViewport と同じ数） */
+export const PINCH_SLACK = 0.01;
+/** ピンチの後に scale が 1 に戻った最後の状態を拾い直すまでの時間（ms。shell.js の PINCH_RECHECK_MS と同じ数） */
+export const PINCH_RECHECK_MS = 250;
+
+/**
+ * 見えている高さ（visualViewport の height）・その幅で見た最大の高さ full・scale から、根に書く物。
+ * ピンチで広げている最中か、数でない・有限でない値が在れば null（何も書かない）。キーボードの分 縮んでいれば { h: 丸めた高さ, kb: true }、ほかは { h: null, kb: false }
+ */
+export function viewFit(o) {
+  if (o === null || typeof o !== "object") return null;
+  const { height, full, scale } = o;
+  if (![height, full, scale].every((v) => typeof v === "number" && Number.isFinite(v))) return null;
+  if (Math.abs(scale - 1) > PINCH_SLACK) return null;
+  if (height < full - KEYBOARD_MIN_PX) return { h: Math.round(height), kb: true };
+  return { h: null, kb: false };
 }
 
 /** 「↓ 新しい返事」を出すか: 最後の行の近くに居ない時、最後の本物の行が owner でなく、seenId より新しい */
