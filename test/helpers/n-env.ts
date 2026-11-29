@@ -33,7 +33,7 @@ export const shellOf = (props: Obj): Tree[] => expand(Shell(props));
 
 /**
  * 偽の env をそろえる。hash・mark は起動の時の道と履歴の印、kept は覚えている値、visible は画面が表か。
- * 返す物: env（createApp に渡す）・http（道 → 応答の表と要求の記録）・clock・nav・keep・page・draws（env.draw に渡った props）・errors（データ層の onError）・wakes（store.wake の回数）
+ * 返す物: env（createApp に渡す）・http（道 → 応答の表と要求の記録）・clock（app = 配線が掛けた予約・store = データ層が掛けた予約）・nav・keep・page・draws（env.draw に渡った props）・log（画面と履歴の口の呼ばれた順）・errors（データ層の onError）・drawFail（次の n 回の描きを投げさせる）・counter（wakes = store.wake の回数）
  */
 export function fakeEnv(o: { hash?: string; mark?: Mark; kept?: Record<string, string>; visible?: boolean } = {}) {
   // ===== 通信 =====
@@ -59,31 +59,39 @@ export function fakeEnv(o: { hash?: string; mark?: Mark; kept?: Record<string, s
     };
   }
 
-  // ===== 時計 =====
+  // ===== 時計（予約は 1 つの並びで鳴らし、記録は掛けた側で分ける: app = 配線の env.clock・store = データ層に渡した時計） =====
   let now = T0;
   let seq = 0;
   const jobs = new Map<number, Job>();
+  /** 掛けた側ごとの口と記録（掛けた予約は消した物・鳴った物も残す。clears は clear に渡った札） */
+  function owner() {
+    const o = {
+      sets: [] as Job[],
+      clears: [] as unknown[],
+      now: () => now,
+      set(fn: () => void, ms: number): number {
+        const job = { id: ++seq, fn, at: now + ms, ms };
+        jobs.set(job.id, job);
+        o.sets.push(job);
+        return job.id;
+      },
+      clear(id: unknown): void {
+        o.clears.push(id);
+        if (typeof id === "number") jobs.delete(id);
+      },
+      /** この側がその長さで掛けた最後の予約 */
+      lastOf(ms: number): Job | undefined {
+        return o.sets.filter((j) => j.ms === ms).at(-1);
+      },
+    };
+    return o;
+  }
   const clock = {
-    /** 掛けた予約（消した物・鳴った物も残す）と、clear に渡った札 */
-    sets: [] as Job[],
-    clears: [] as unknown[],
+    app: owner(),
+    store: owner(),
     now: () => now,
-    set(fn: () => void, ms: number): number {
-      const job = { id: ++seq, fn, at: now + ms, ms };
-      jobs.set(job.id, job);
-      clock.sets.push(job);
-      return job.id;
-    },
-    clear(id: unknown): void {
-      clock.clears.push(id);
-      if (typeof id === "number") jobs.delete(id);
-    },
     /** 予約が残っているか */
     pending: (id: number): boolean => jobs.has(id),
-    /** その長さで掛けた最後の予約 */
-    lastOf(ms: number): Job | undefined {
-      return clock.sets.filter((j) => j.ms === ms).at(-1);
-    },
     /** その予約だけを今鳴らす（時刻は進めない。消えた予約なら何もしない） */
     async ring(id: number): Promise<void> {
       const job = jobs.get(id);
@@ -108,7 +116,14 @@ export function fakeEnv(o: { hash?: string; mark?: Mark; kept?: Record<string, s
       now = end;
       await flush();
     },
+    /** 予約を鳴らさずに時刻だけ ms 進める（タイマーが遅れて鳴る端末） */
+    late(ms: number): void {
+      now += ms;
+    },
   };
+
+  /** 画面と履歴の口が呼ばれた順（draw・paint・holdFocus・backFocus・focusPush・push・replace・back） */
+  const log: string[] = [];
 
   // ===== 履歴（積んだ物と今の位置。back は 1 つ前に戻して記録するだけで、routeChanged は検査が呼ぶ） =====
   const entries: Array<{ mark: Mark; hash: string }> = [{ mark: o.mark ?? null, hash: o.hash ?? "" }];
@@ -122,15 +137,18 @@ export function fakeEnv(o: { hash?: string; mark?: Mark; kept?: Record<string, s
     hash: (): string => entries[at]?.hash ?? "",
     mark: (): Mark => entries[at]?.mark ?? null,
     push(mark: Mark, hash: string): void {
+      log.push("push");
       nav.pushes.push({ mark, hash });
       entries.splice(at + 1, entries.length, { mark, hash });
       at = entries.length - 1;
     },
     replace(mark: Mark, hash: string): void {
+      log.push("replace");
       nav.replaces.push({ mark, hash });
       entries[at] = { mark, hash };
     },
     back(): void {
+      log.push("back");
       nav.backs++;
       if (at > 0) at--;
     },
@@ -142,7 +160,11 @@ export function fakeEnv(o: { hash?: string; mark?: Mark; kept?: Record<string, s
     },
     /** 人が hash を打った（印の無い履歴を 1 つ積む。記録には入れない） */
     type(hash: string): void {
-      entries.splice(at + 1, entries.length, { mark: null, hash });
+      nav.go(hash, null);
+    },
+    /** 印の在る（か無い）履歴の項へ移る（進む・ほかの項へ。記録には入れない） */
+    go(hash: string, mark: Mark): void {
+      entries.splice(at + 1, entries.length, { mark, hash });
       at = entries.length - 1;
     },
   };
@@ -166,15 +188,19 @@ export function fakeEnv(o: { hash?: string; mark?: Mark; kept?: Record<string, s
     focusPushes: 0,
     visible: (): boolean => page.shown,
     paint(attrs: Obj): void {
+      log.push("paint");
       page.paints.push(attrs);
     },
     holdFocus(): void {
+      log.push("holdFocus");
       page.holds++;
     },
     backFocus(): void {
+      log.push("backFocus");
       page.backFocuses++;
     },
     focusPush(): void {
+      log.push("focusPush");
       page.focusPushes++;
     },
   };
@@ -187,7 +213,7 @@ export function fakeEnv(o: { hash?: string; mark?: Mark; kept?: Record<string, s
   const real = createStore({
     http: request,
     now: clock.now,
-    timer: { set: clock.set, clear: clock.clear },
+    timer: { set: clock.store.set, clear: clock.store.clear },
     visible: page.visible,
     onError: (err: unknown) => errors.push(err),
   });
@@ -203,6 +229,7 @@ export function fakeEnv(o: { hash?: string; mark?: Mark; kept?: Record<string, s
   const env = {
     store,
     draw(props: Obj): void {
+      log.push("draw");
       if (drawFail.left > 0) {
         drawFail.left--;
         throw new Error("draw");
@@ -211,8 +238,8 @@ export function fakeEnv(o: { hash?: string; mark?: Mark; kept?: Record<string, s
     },
     nav,
     keep,
-    clock,
+    clock: clock.app,
     page,
   };
-  return { env, http, clock, nav, keep, page, draws, errors, drawFail, counter, store: real };
+  return { env, http, clock, nav, keep, page, draws, log, errors, drawFail, counter, store: real };
 }

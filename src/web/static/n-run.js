@@ -1,7 +1,7 @@
 // 新しい入口（next.html）の配線（docs/plan/web-ui-home.md §4.6 の N1a-2）。n-app.js が組んだ env（画面・時計・履歴・保存・データ層の口）の上で動く。読み込んだだけでは何も起きない。
 // 持つ状態は経路と押して入る前のタブ・出の最中か・明るさと色・帯の 5 秒の起点。変わるたびに env.draw に Shell の props を渡す（部品は props だけで描く）。
 // タブは履歴を置き換え、押して入る画面は履歴に積む（戻るで元のタブに帰る）。表に無い経路は、同じ hash を付けて今の入口 / へ送る。
-// 新しい入口は ?query を使わない（タブを押す・会話へ閉じると hash の無い道に置き換えるので落ちる。落ちて良いと決めた。保つ仕掛けは無い）
+// 新しい入口は ?query を使わない。hash が空になる時（会話のタブを押す・会話へ閉じる）は道だけに置き換えるので落ちる（hash の在るタブ・押して入る画面では残る）。落ちて良いと決めた。保つ仕掛けは作らない
 import { BAND_HOLD_MS, bandOf } from "./n-band.js";
 import { COLOR_KEY, THEME_KEY, colorOf, rootAttrs, themeOf } from "./n-pref.js";
 import { baseOf, hashOf, parseRoute } from "./n-route.js";
