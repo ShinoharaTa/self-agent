@@ -35,7 +35,7 @@
   --f-jp: "Hiragino Sans","Hiragino Kaku Gothic ProN","Noto Sans JP","Yu Gothic UI",Meiryo,system-ui,sans-serif;
   --f-num: "Helvetica Neue",Arial,sans-serif;
   --f-mono: ui-monospace,"SF Mono",Menlo,Consolas,monospace;
-  /* 字の大きさ・字の間 */
+  /* 字の大きさ・字の間・読む文の行間 */
   --t-hero: 96px;
   --t-xl: 23px;
   --t-l: 18px;
@@ -44,6 +44,7 @@
   --t-s: 13px;
   --t-xs: 12px;
   --ls: .02em;
+  --lh-read: 1.85;
   /* 間隔 */
   --px: 1px;
   --s0: 2px;
