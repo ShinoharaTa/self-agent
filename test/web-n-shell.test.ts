@@ -447,7 +447,7 @@ test("web n-shell: 設定は 明るさ 3 つ・色 4 つで、並びと名前は
 function shellOf(props: Record<string, unknown>): { tree: Tree[]; calls: string[] } {
   const calls: string[] = [];
   const on: Record<string, (...args: any[]) => unknown> = Object.fromEntries(
-    ["tab", "look", "back", "gone", "theme", "color", "reopen", "open", "hand", "older", "end", "scroll", "input", "send"].map((k) => [k, (...args: unknown[]) => calls.push([k, ...args.map((a) => (typeof a === "object" ? JSON.stringify(a) : a))].join(" "))]),
+    ["tab", "look", "back", "gone", "theme", "color", "reopen", "open", "hand", "older", "end", "scroll", "input", "send", "focus", "blur"].map((k) => [k, (...args: unknown[]) => calls.push([k, ...args.map((a) => (typeof a === "object" ? JSON.stringify(a) : a))].join(" "))]),
   );
   // 鍵は Enter で送ったかを返す（Enter だけ真）
   on.key = (id: unknown, k: { key?: unknown }) => {
@@ -941,6 +941,52 @@ test("Conv: 仮の行に「送っています」、入力欄は箱の外", () =>
   const lone2 = { ...enter, prevented: 0, preventDefault() { this.prevented++; } };
   press(find(none, "n-compose-ta")[0], "onKeyDown", lone2);
   assert.equal(lone2.prevented, 0);
+});
+
+test("Conv: 入力欄の焦点の出入りを on.focus・on.blur へ渡す", () => {
+  const compose = composeView({ view: ready({ chan: "session" }), draft: "", sending: false, note: null, touch: true });
+  // Conv だけ: 入力欄の onFocus・onBlur が Conv の口へ
+  const calls: string[] = [];
+  const conv = expand(Conv({ view: ready({ compose }), on: { focus: () => calls.push("focus"), blur: () => calls.push("blur") } }));
+  const ta = find(conv, "n-compose-ta")[0] as El;
+  press(ta, "onFocus");
+  press(ta, "onBlur");
+  assert.deepEqual(calls, ["focus", "blur"]);
+  // Shell を通しても、配線の口へ届く
+  const s = shellOf({ talk: ready({ compose }) });
+  const sta = find(s.tree, "n-compose-ta")[0] as El;
+  press(sta, "onFocus");
+  press(sta, "onBlur");
+  assert.deepEqual(s.calls, ["focus", "blur"]);
+  // 手が無くても投げない
+  const bare = expand(Conv({ view: ready({ compose }) }));
+  press(find(bare, "n-compose-ta")[0], "onFocus");
+  press(find(bare, "n-compose-ta")[0], "onBlur");
+  const none = expand(Shell({ route: tab("talk"), base: tab("talk"), talk: ready({ compose }) }));
+  press(find(none, "n-compose-ta")[0], "onFocus");
+  press(find(none, "n-compose-ta")[0], "onBlur");
+});
+
+test("Shell: typing の時は下のタブが無く、クラスが付く", () => {
+  const compose = composeView({ view: ready({ chan: "session" }), draft: "", sending: false, note: null, touch: true });
+  const kids = (t: Tree[]): string[] => one(t as unknown).children.map((c) => (typeof c === "string" ? c : classOf(c)[0] ?? ""));
+  const typing = one(shellOf({ talk: ready({ compose }), typing: true, band: "再起動中です" }).tree as unknown);
+  assert.deepEqual(classOf(typing), ["n-shell", "n-shell-typing"]);
+  assert.deepEqual(kids([typing]), ["n-band", "n-main"]);
+  assert.deepEqual(find(typing, "n-tabs"), []);
+  // 会話の面と入力欄はそのまま
+  assert.equal(find(typing, "n-compose-ta").length, 1);
+  // 真の時だけ（偽・無い・真でない値はタブを描く）
+  for (const v of [false, undefined, 1, "true"]) {
+    const root = one(shellOf({ talk: ready({ compose }), typing: v }).tree as unknown);
+    assert.deepEqual(classOf(root), ["n-shell"], String(v));
+    assert.equal(find(root, "n-tabs").length, 1, String(v));
+  }
+  // 押して入る画面が出ていても、打っている間はタブを描かない（配線は押して入る画面の間 typing を偽にする）
+  const pushed = one(shellOf({ route: push("look"), base: tab("talk"), typing: true }).tree as unknown);
+  assert.deepEqual(kids([pushed]), ["n-main", "n-push"]);
+  // n-shell-typing の帯の下の余白は n-compose.css に在る
+  assert.match(read("n-compose.css"), /\.n-shell-typing \.n-compose \{\s*padding-bottom: calc\(var\(--s2\) \+ var\(--safe-b\)\);/);
 });
 
 test("web n-shell: アイコンの id の表と n-icons.svg の symbol が同じ集まり", () => {
