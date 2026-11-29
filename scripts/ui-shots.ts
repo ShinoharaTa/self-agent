@@ -220,6 +220,9 @@ const GALLERY_KINDS = ["g-gallery", "g-list", "g-top", "g-bottom", "g-talk", "g-
 type GalleryKind = (typeof GALLERY_KINDS)[number];
 const galleryName = (vp: Viewport, theme: Theme, kind: GalleryKind): string => `${vp}-${theme}-${kind}`;
 
+/** 新しい入口（/static/next.html。docs/plan/web-ui-home.md §4.5 の N0a）の絵。--only next で、これだけを撮る */
+const NEXT_SHOTS: readonly string[] = ["phone-dark-next-home"];
+
 /** 押せる物の当たりの下限（px。指の端末 44・PC 36。docs/plan/web-ui-components.md §9 の K2） */
 const HIT_MIN: Record<Viewport, number> = { phone: 44, tablet: 44, pc: 36 };
 
@@ -1318,6 +1321,7 @@ const ALL_SHOT_NAMES: readonly string[] = [
   ...NEW_SHELLS.flatMap(({ vp, theme, full }) => newShellNames(vp, theme, full)),
   ...GALLERY_SHOTS.flatMap(({ vp, theme }) => GALLERY_KINDS.map((kind) => galleryName(vp, theme, kind))),
   ...CC_SHELLS.flatMap(ccShellNames),
+  ...NEXT_SHOTS,
 ];
 
 /** part は撮る部（main: 今のサーバーの全部、cc: 2 つ目のサーバーの段 cc だけ） */
@@ -6957,6 +6961,62 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
   }
 
   /**
+   * 新しい入口（/static/next.html）。時間を測らない検査だけ（settled の後に 1 回読む）: a この段で console.log に行が足されない／
+   * b 実ブラウザで n-calc.js・n-text.js・n-store.js が module として読める／c 根に data-theme が付き、theme-color の meta 2 つが根の --ground と同じ（n-boot.js が CSS の後に動く）／
+   * d 横にはみ出さない
+   */
+  async function nextEntry(): Promise<void> {
+    const name = "phone-dark-next-home";
+    if (!wanted(name)) return;
+    const label = "next-phone-dark";
+    const { ctx, page } = await contextFor("phone", "dark", label);
+    try {
+      await step("next-home", [name], async () => {
+        const from = logLines.length;
+        await page.goto(base + "/static/next.html", { waitUntil: "load" });
+        await settled(page);
+        const problems: string[] = [];
+        const kinds = await page.evaluate(async () => {
+          const out: Record<string, string> = {};
+          for (const [file, key] of [["n-calc.js", "tabBadges"], ["n-text.js", "parseBlocks"], ["n-store.js", "createStore"]] as const) {
+            try {
+              const mod = (await import(`/static/${file}`)) as Record<string, unknown>;
+              out[file] = typeof mod[key];
+            } catch (error) {
+              out[file] = `読めない: ${error instanceof Error ? error.message : String(error)}`;
+            }
+          }
+          return out;
+        });
+        for (const [file, kind] of Object.entries(kinds)) if (kind !== "function") problems.push(`b ${file}: ${kind}`);
+        const look = await page.evaluate(() => {
+          const root = document.documentElement;
+          return {
+            theme: root.getAttribute("data-theme"),
+            ground: getComputedStyle(root).getPropertyValue("--ground").trim(),
+            metas: [...document.querySelectorAll('meta[name="theme-color"]')].map((m) => m.getAttribute("content")),
+            title: document.querySelector(".n-app-title")?.textContent ?? null,
+            scrollWidth: root.scrollWidth,
+            clientWidth: root.clientWidth,
+          };
+        });
+        if (look.theme !== "dark") problems.push(`c 根の data-theme が ${String(look.theme)}（dark のはず）`);
+        if (look.ground === "" || look.metas.length !== 2 || look.metas.some((m) => m !== look.ground)) {
+          problems.push(`c theme-color が ${look.metas.join("・")}（根の --ground ${look.ground} のはず）`);
+        }
+        if (look.title !== "self-agent") problems.push(`題が ${String(look.title)}`);
+        if (look.scrollWidth > look.clientWidth) problems.push(`d 横にはみ出す（${look.scrollWidth} > ${look.clientWidth}）`);
+        if (logLines.length !== from) problems.push(`a console.log に ${logLines.length - from} 行`);
+        for (const line of problems) logLines.push(`[${label}] ${line}`);
+        if (problems.length > 0) throw new Error(`新しい入口の検査で ${problems.length} 件`);
+        await shot(page, name);
+      });
+    } finally {
+      await ctx.close();
+    }
+  }
+
+  /**
    * 段 cc（Claude Code のチャンネル。2 つ目のサーバー（cc: true）で、ダークの 3 組）: 届け待ち（0〜4）・許可（5〜8）・終わった（9）・［端末］⇄［会話］（10）・記録（11）。
    * 足りない物の文（全部を測ってから、1 つでもあれば段を失敗にする）。0 で口に渡っていなければそこで止める
    */
@@ -7310,6 +7370,7 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
   }
   for (const { vp, theme, full } of NEW_SHELLS) await newShell(vp, theme, full);
   for (const { vp, theme } of GALLERY_SHOTS) await gallery(vp, theme);
+  await nextEntry();
   return { count, failed };
 }
 
