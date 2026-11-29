@@ -10,6 +10,9 @@ export type Route = Reply | ((path: string, body: any) => Reply | Promise<Reply>
 export type Mark = { n: number; under?: unknown } | null;
 /** 会話の箱（n-app.js の page.talkBox が返す形） */
 export type Box = { scrollTop: number; clientHeight: number; scrollHeight: number };
+/** 見えている所（n-app.js の page.view が返す形）と、根に書く物（page.fit が受ける形） */
+export type ViewPort = { height: number; width: number; scale: number };
+export type Fit = { h: number | null; kb: boolean };
 type Job = { id: number; fn: () => void; at: number; ms: number };
 
 // 素の JS で型が無いので、URL を変数にして型の解決を避ける（test/web-vendor.test.ts と同じ）
@@ -40,7 +43,8 @@ export const shellOf = (props: Obj): Tree[] => expand(Shell(props));
  * 会話の箱は page.box（検査が決める。関数なら測るたびに呼ぶ。null なら箱が無い）。page.talkTo は記録し（page.tos）、box が object なら scrollTop を書く（"end" は scrollHeight - clientHeight）。
  * 入力欄（§4.6 の N1b-2）: touch はタッチが主か（page.touching を書き換えられる）。page.draft は欄の字（page.field）と写し（page.mirror）を、page.grow は写しだけを書き、log には字数だけを残す（本文は書かない）。
  * http.calls の各要素の body は POST の本文を解いた物（GET は null）。
- * 焦点（§4.6 の N1b-3）: page.refocus は log に "refocus <to>" を残し、page.lost（焦点が失われているか。書き換えられる）が真なら行き先へ移す（lost を偽に、"input" なら page.inside を真に）。page.inInput は page.inside を返す
+ * 焦点（§4.6 の N1b-3）: page.refocus は log に "refocus <to>" を残し、page.lost（焦点が失われているか。書き換えられる）が真なら行き先へ移す（lost を偽に、"input" なら page.inside を真に）。page.inInput は page.inside を返す。
+ * 見えている高さ（§4.6 の N1b-4）: page.view は page.vv（検査が決める。null なら visualViewport が無い）の写しを返す。page.fit は log に "fit <h> <kb>" を残して page.fits に、page.pin は log に "pin" を残して page.pins を数える
  */
 export function fakeEnv(o: { hash?: string; mark?: Mark; kept?: Record<string, string>; visible?: boolean; touch?: boolean } = {}) {
   // ===== 通信 =====
@@ -131,7 +135,7 @@ export function fakeEnv(o: { hash?: string; mark?: Mark; kept?: Record<string, s
     },
   };
 
-  /** 画面と履歴の口が呼ばれた順（draw・paint・holdFocus・backFocus・focusPush・focusTitle・talkBox・talkTo・draft・grow・refocus・push・replace・back・POST の道） */
+  /** 画面と履歴の口が呼ばれた順（draw・paint・holdFocus・backFocus・focusPush・focusTitle・talkBox・talkTo・draft・grow・refocus・fit・pin・push・replace・back・POST の道） */
   const log: string[] = [];
 
   // ===== 履歴（積んだ物と今の位置。back は 1 つ前に戻して記録するだけで、routeChanged は検査が呼ぶ） =====
@@ -205,6 +209,21 @@ export function fakeEnv(o: { hash?: string; mark?: Mark; kept?: Record<string, s
     /** 焦点が失われているか・焦点が入力欄に在るか */
     lost: false,
     inside: false,
+    /** 見えている所（null なら visualViewport が無い）・根に書いた物・ページを戻した回数 */
+    vv: null as ViewPort | null,
+    fits: [] as Fit[],
+    pins: 0,
+    view(): ViewPort | null {
+      return page.vv === null ? null : { ...page.vv };
+    },
+    fit(f: Fit): void {
+      log.push(`fit ${String(f.h)} ${String(f.kb)}`);
+      page.fits.push({ ...f });
+    },
+    pin(): void {
+      log.push("pin");
+      page.pins++;
+    },
     visible: (): boolean => page.shown,
     touch: (): boolean => page.touching,
     draft(text: string): void {

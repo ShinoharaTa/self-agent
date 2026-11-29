@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { stripJsComments } from "./helpers/css.ts";
-import { fakeEnv, flush, shellOf, type Box, type Mark } from "./helpers/n-env.ts";
+import { fakeEnv, flush, shellOf, type Box, type Fit, type Mark } from "./helpers/n-env.ts";
 import { find, textOf, type El } from "./helpers/vnode.ts";
 
 // 新しい入口の配線（src/web/static/n-run.js の createApp。docs/plan/web-ui-home.md §4.6 の N1a-2）を、本物のデータ層と偽の通信・時計・履歴・保存・画面の上で動かす。
@@ -23,6 +23,7 @@ type App = {
   shown(): void;
   schemeChanged(): void;
   resized(): void;
+  viewport(): void;
 };
 // 素の JS で型が無いので、URL を変数にして型の解決を避ける（test/web-vendor.test.ts と同じ）
 const load = async (name: string): Promise<Obj> => (await import(new URL(`../src/web/static/${name}`, import.meta.url).href)) as Obj;
@@ -2819,4 +2820,205 @@ test("n-run: scroll で始まった読み足しの最中に［前の会話を読
   assert.equal(t.http.calls.filter((c) => c.path.includes("before=")).length, 1);
   assert.equal(t.last().talk.older, "none");
   assert.deepEqual(refocuses(t, from), ["refocus title"]);
+});
+
+// ===== ソフトキーボード（§4.6 の N1b-4。見えている高さ） =====
+
+/** 見えている所（幅 390・拡大なし） */
+const VV = (height: number, o: { width?: number; scale?: number } = {}) => ({ height, width: o.width ?? 390, scale: o.scale ?? 1 });
+/** log の fit・pin の行 */
+const fitsIn = (t: { log: string[] }, from: number): string[] => t.log.slice(from).filter((x) => x.startsWith("fit ") || x === "pin");
+/** 配線がピンチの見直しに掛けた予約のうち、まだ生きている物 */
+const pinchJobs = (t: ReturnType<typeof boot>) => t.clock.app.sets.filter((j) => j.ms === 250 && t.clock.pending(j.id));
+
+test("n-run: キーボードが出たら高さを書き、近ければ下端へ付け直す（同じ値の 2 回目は書かずにページだけ戻す）", async () => {
+  const t = boot({ hash: "#/ch/7", touch: true }, talkWorld().routes);
+  await flush();
+  const box = NEAR();
+  t.page.box = box;
+  t.last().on.scroll(NEAR());
+  // 根に書くと箱が縮む（scroll は来ない。縮んだ後に測ると下端から離れている）
+  const fit = t.page.fit;
+  t.page.fit = (f: Fit) => {
+    fit(f);
+    box.clientHeight = f.kb ? 300 : 600;
+  };
+  // キーボードが出ていない: 何も書かない
+  t.page.vv = VV(844);
+  let from = t.log.length;
+  t.app.viewport();
+  assert.deepEqual(t.log.slice(from), []);
+  // 出た: 測るのは書く前（替わる前の近さ）→ 書く → 下端へ → ページを戻す
+  t.page.vv = VV(500);
+  from = t.log.length;
+  t.app.viewport();
+  assert.deepEqual(t.log.slice(from), ["talkBox", "fit 500 true", "talkTo end", "pin"]);
+  // 同じ値（iOS が焦点でページを上へ送った scroll）: 書かず、ページだけ戻す
+  from = t.log.length;
+  t.app.viewport();
+  assert.deepEqual(t.log.slice(from), ["pin"]);
+  assert.equal(t.page.fits.length, 1);
+  // キーボードが動いて高さが替わった: 書き直す
+  t.page.vv = VV(480.4);
+  from = t.log.length;
+  t.app.viewport();
+  assert.deepEqual(fitsIn(t, from), ["fit 480 true", "pin"]);
+});
+
+test("n-run: 上を読んでいる時にキーボードが出ても、下端へ飛ばない", async () => {
+  const t = boot({ hash: "#/ch/7", touch: true }, talkWorld().routes);
+  await flush();
+  t.page.box = FAR();
+  t.last().on.scroll(FAR());
+  t.page.vv = VV(844);
+  t.app.viewport();
+  t.page.vv = VV(500);
+  const from = t.log.length;
+  t.app.viewport();
+  assert.deepEqual(fitsIn(t, from), ["fit 500 true", "pin"]);
+  assert.equal(ends(t, from), 0);
+});
+
+test("n-run: キーボードが引っ込んだら高さを外し、ページは戻さない", async () => {
+  const t = boot({ hash: "#/ch/7", touch: true }, talkWorld().routes);
+  await flush();
+  t.page.box = NEAR();
+  t.last().on.scroll(NEAR());
+  t.page.vv = VV(844);
+  t.app.viewport();
+  t.page.vv = VV(500);
+  t.app.viewport();
+  t.page.vv = VV(844);
+  let from = t.log.length;
+  t.app.viewport();
+  assert.deepEqual(fitsIn(t, from), ["fit null false"]);
+  assert.deepEqual(t.page.fits.at(-1), { h: null, kb: false });
+  assert.equal(ends(t, from), 1);
+  // 引っ込んだままの 2 回目は何もしない
+  from = t.log.length;
+  t.app.viewport();
+  assert.deepEqual(t.log.slice(from), []);
+});
+
+test("n-run: ピンチで広げている最中は書かず、最大にも入れず、少し後に 1 回だけ見直す", async () => {
+  const t = boot({ hash: "#/ch/7", touch: true }, talkWorld().routes);
+  await flush();
+  t.page.box = NEAR();
+  t.last().on.scroll(NEAR());
+  // 最初に来たのがピンチの最中の高い値（1000）: 書かず、最大にも入れない
+  t.page.vv = VV(1000, { scale: 2 });
+  let from = t.log.length;
+  t.app.viewport();
+  assert.deepEqual(t.log.slice(from), []);
+  assert.equal(pinchJobs(t).length, 1);
+  // 続けて来ても予約は 1 つ（前の予約は外す）
+  const first = pinchJobs(t)[0]!;
+  t.page.vv = VV(400, { scale: 1.5 });
+  t.app.viewport();
+  t.app.viewport();
+  assert.equal(pinchJobs(t).length, 1);
+  assert.equal(t.clock.pending(first.id), false);
+  assert.ok(t.clock.app.clears.includes(first.id), "前の予約の札で clear していない");
+  assert.deepEqual(t.page.fits, []);
+  // scale が 1 に戻って 844: 最大は 844（ピンチの 1000 を入れていれば、キーボードと見誤る）
+  t.page.vv = VV(844);
+  from = t.log.length;
+  await t.clock.ring(pinchJobs(t)[0]!.id);
+  assert.deepEqual(t.log.slice(from), []);
+  assert.equal(pinchJobs(t).length, 0);
+  // 鳴った見直しが今の値を見る: ピンチの後にキーボードが出ていれば書く
+  t.page.vv = VV(400, { scale: 1.5 });
+  t.app.viewport();
+  t.page.vv = VV(500);
+  from = t.log.length;
+  await t.clock.ring(pinchJobs(t)[0]!.id);
+  assert.deepEqual(fitsIn(t, from), ["fit 500 true", "pin"]);
+  // ピンチでない呼び出しは、生きている予約を外す
+  t.page.vv = VV(500, { scale: 1.2 });
+  t.app.viewport();
+  const live = pinchJobs(t)[0]!;
+  t.page.vv = VV(500);
+  t.app.viewport();
+  assert.equal(t.clock.pending(live.id), false);
+  assert.equal(pinchJobs(t).length, 0);
+});
+
+test("n-run: PC と visualViewport の無い端末では、見えている高さを何も書かない", async () => {
+  const t = boot({ hash: "#/ch/7" }, talkWorld().routes);
+  await flush();
+  t.page.box = NEAR();
+  t.last().on.scroll(NEAR());
+  const from = t.log.length;
+  const sets = t.clock.app.sets.length;
+  for (const vv of [VV(844), VV(500), VV(500, { scale: 2 })]) {
+    t.page.vv = vv;
+    t.app.viewport();
+  }
+  assert.deepEqual(t.log.slice(from), []);
+  assert.equal(t.clock.app.sets.length, sets, "ピンチの見直しを掛けた");
+  const u = boot({ hash: "#/ch/7", touch: true }, talkWorld().routes);
+  await flush();
+  const from2 = u.log.length;
+  u.page.vv = null;
+  u.app.viewport();
+  u.app.viewport();
+  assert.deepEqual(u.log.slice(from2), []);
+});
+
+test("n-run: 見えている高さの最大は幅ごと（向きを替えてもキーボードと見誤らない）", async () => {
+  const t = boot({ hash: "#/ch/7", touch: true }, talkWorld().routes);
+  await flush();
+  t.page.vv = VV(844);
+  t.app.viewport();
+  // 横向き（幅 844・高さ 390）: その幅の最大は 390 なので、キーボードではない
+  t.page.vv = VV(390, { width: 844 });
+  let from = t.log.length;
+  t.app.viewport();
+  assert.deepEqual(fitsIn(t, from), []);
+  // 縦に戻ってキーボード: 幅 390 の最大（844）と比べる
+  t.page.vv = VV(500);
+  from = t.log.length;
+  t.app.viewport();
+  assert.deepEqual(fitsIn(t, from), ["fit 500 true", "pin"]);
+  // 横向きでキーボード: 幅 844 の最大（390）と比べる
+  t.page.vv = VV(200, { width: 844 });
+  from = t.log.length;
+  t.app.viewport();
+  assert.deepEqual(fitsIn(t, from), ["fit 200 true", "pin"]);
+});
+
+test("n-run: 会話が出ていない時（起動の直後・ほかのタブ・面が替わった後に鳴った見直し）も、投げずに書く", async () => {
+  // 起動の直後（行が届く前）
+  const slow = held();
+  const t = boot({ hash: "#/ch/7", touch: true }, { ...talkWorld().routes, "/api/channels/7/turns": slow.route });
+  assert.equal(t.last().talk.state, "wait");
+  t.page.vv = VV(844);
+  t.app.viewport();
+  t.page.vv = VV(500);
+  let from = t.log.length;
+  t.app.viewport();
+  assert.deepEqual(t.log.slice(from), ["fit 500 true", "pin"]);
+  await slow.release({ status: 503, body: { error: "x" } });
+  // ほかのタブで鳴った見直し（予約を掛けたのは会話のタブ）
+  const u = boot({ hash: "#/ch/7", touch: true }, talkWorld().routes);
+  await flush();
+  u.page.box = NEAR();
+  u.last().on.scroll(NEAR());
+  u.page.vv = VV(844);
+  u.app.viewport();
+  u.page.vv = VV(500, { scale: 1.5 });
+  u.app.viewport();
+  u.last().on.tab("tasks");
+  u.page.vv = VV(500);
+  from = u.log.length;
+  await u.clock.ring(pinchJobs(u)[0]!.id);
+  assert.deepEqual(u.log.slice(from), ["fit 500 true", "pin"]);
+  // 起動より前に何も描いていない配線でも投げない（start の前に呼ばれた）
+  const f = fakeEnv({ touch: true });
+  const app = createApp(f.env);
+  f.page.vv = VV(844);
+  app.viewport();
+  f.page.vv = VV(500);
+  app.viewport();
+  assert.deepEqual(f.log, ["fit 500 true", "pin"]);
 });
