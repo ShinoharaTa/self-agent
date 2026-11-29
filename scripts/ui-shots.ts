@@ -6975,13 +6975,16 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
       page.evaluate(() => {
         const root = document.documentElement;
         let color: string | null = null;
+        let theme: string | null = null;
         try {
           color = localStorage.getItem("self-agent-web:color");
+          theme = localStorage.getItem("self-agent-web:theme");
         } catch {}
         return {
           theme: root.getAttribute("data-theme"),
           color: root.getAttribute("data-color"),
           stored: color,
+          storedTheme: theme,
           ground: getComputedStyle(root).getPropertyValue("--ground").trim(),
           metas: [...document.querySelectorAll('meta[name="theme-color"]')].map((m) => m.getAttribute("content")),
           scrollWidth: root.scrollWidth,
@@ -7032,8 +7035,20 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
       try {
         await step("next-home", ["phone-dark-next-home"], async () => {
           const from = logLines.length;
+          // データ層の要求に頭（X-Self-Agent）が付く（入口の http が init を渡している）。開いた間に来た /api/status の要求を拾う
+          const statusReqs: PageRequest[] = [];
+          const onRequest = (req: PageRequest): void => {
+            if (new URL(req.url()).pathname === "/api/status") statusReqs.push(req);
+          };
+          page.on("request", onRequest);
           await open(page);
+          page.off("request", onRequest);
           const problems: string[] = [];
+          if (statusReqs.length === 0) problems.push("/api/status を読んでいない");
+          for (const req of statusReqs.slice(0, 1)) {
+            const head = (await req.allHeaders())["x-self-agent"];
+            if (head !== "1") problems.push(`/api/status の要求の x-self-agent が ${String(head)}（1 のはず）`);
+          }
           const kinds = await page.evaluate(async () => {
             const out: Record<string, string> = {};
             for (const [file, key] of [["n-calc.js", "tabBadges"], ["n-text.js", "parseBlocks"], ["n-store.js", "createStore"]] as const) {
@@ -7141,6 +7156,44 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
           if (back.color !== null || back.stored !== "ai") problems.push(`藍: data-color ${String(back.color)}・localStorage ${String(back.stored)}`);
           problems.push(...metaProblems(back, "dark").map((p) => `藍: ${p}`));
           if (back.ground !== ai.ground) problems.push(`藍: --ground ${back.ground}（${ai.ground} のはず）`);
+          // ライトを選ぶ: 鍵と根の属性と theme-color（この組は読み込みのたびに鍵へ dark を入れるので、読み直しの確かめは色の組の方だけ）
+          await page.locator(".n-pick", { hasText: "ライト" }).click();
+          await settled(page);
+          const light = await lookOf(page);
+          if (light.storedTheme !== "light" || light.theme !== "light") problems.push(`ライト: data-theme ${String(light.theme)}・localStorage ${String(light.storedTheme)}`);
+          problems.push(...metaProblems(light, "light").map((p) => `ライト: ${p}`));
+          await page.locator(".n-pick", { hasText: "ダーク" }).click();
+          await settled(page);
+          const dark = await lookOf(page);
+          if (dark.storedTheme !== "dark" || dark.theme !== "dark") problems.push(`ダークに戻す: data-theme ${String(dark.theme)}・localStorage ${String(dark.storedTheme)}`);
+          // タブから hash を打って開いた設定: 下のタブは来た元（タスク）で、戻るとそのタブへ帰る
+          await page.keyboard.press("Escape");
+          await page.waitForSelector('[role="dialog"]', { state: "detached" });
+          await page.locator(".n-tab").nth(3).click();
+          await settled(page);
+          await page.evaluate(() => {
+            location.hash = "#/look";
+          });
+          await settled(page);
+          const typed = await lookOf(page);
+          if (typed.hash !== "#/look" || typed.dialogs !== 1) problems.push(`hash で開く: ${typed.hash}・dialog ${typed.dialogs}`);
+          if (typed.title !== "タスク" || typed.tabs[3]?.current !== "page") problems.push(`hash で開く: 下のタブが ${String(typed.title)}（タスクのはず）`);
+          if (typed.focus !== "n-back") problems.push(`hash で開く: 焦点が ${String(typed.focus)}（戻るのはず）`);
+          await page.locator(".n-back").click();
+          await page.waitForSelector('[role="dialog"]', { state: "detached" });
+          await settled(page);
+          const typedBack = await lookOf(page);
+          if (typedBack.hash !== "#/tasks" || typedBack.title !== "タスク") problems.push(`hash で開いて戻る: ${typedBack.hash}・${String(typedBack.title)}（#/tasks・タスクのはず）`);
+          // 閉じたのは戻る（履歴の 1 つ前のタスクへ）なので、進むでまた設定が開き、焦点は戻る・下のタブはタスク
+          await page.goForward();
+          await settled(page);
+          const forward = await lookOf(page);
+          if (forward.hash !== "#/look" || forward.dialogs !== 1) problems.push(`進む: ${forward.hash}・dialog ${forward.dialogs}（設定が開くはず = 閉じた時に置き換えていない）`);
+          if (forward.title !== "タスク" || forward.focus !== "n-back") problems.push(`進む: 下のタブ ${String(forward.title)}・焦点 ${String(forward.focus)}`);
+          await page.keyboard.press("Escape");
+          await page.waitForSelector('[role="dialog"]', { state: "detached" });
+          await settled(page);
+          if ((await lookOf(page)).hash !== "#/tasks") problems.push("進んだ後の Esc で #/tasks に戻らない");
           finish(label, from, problems);
         });
 
@@ -7212,6 +7265,8 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
           if (look.color !== "kaki") problems.push(`data-color が ${String(look.color)}`);
           problems.push(...metaProblems(look, "light"));
           if (look.dialogs !== 1) problems.push(`dialog が ${look.dialogs} 個`);
+          // 直に開いても、焦点は戻る
+          if (look.focus !== "n-back") problems.push(`焦点が ${String(look.focus)}（戻るのはず）`);
           if (!(await page.locator('input[name="n-color"][value="kaki"]').isChecked())) problems.push("柿の札が選ばれていない");
           if (look.scrollWidth > look.clientWidth) problems.push(`d 横にはみ出す（${look.scrollWidth} > ${look.clientWidth}）`);
           if (problems.length === 0) await shot(page, "phone-light-next-look-kaki");
@@ -7248,6 +7303,31 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
             if (Math.abs(box.left - box.right) > 1) problems.push(`.n-shell の左右の空きが ${box.left}・${box.right}`);
           }
           if (problems.length === 0) await shot(page, "pc-dark-next-home");
+          // 幅 1280 で設定を開く: 押して入る画面は柱の中（動きが終わった後に測る。動きの途中も外に描かれない事は overflow-x の計算値で見る）
+          await page.setViewportSize({ width: 1280, height: VIEWPORTS.pc.viewport.height });
+          await settled(page);
+          await page.locator(".n-soon-btn").click();
+          await settled(page);
+          const inside = await page.evaluate(() => {
+            const shell = document.querySelector(".n-shell");
+            const push = document.querySelector(".n-push");
+            if (!shell || !push) return null;
+            const a = shell.getBoundingClientRect();
+            const b = push.getBoundingClientRect();
+            return { shell: [a.left, a.top, a.right, a.bottom], push: [b.left, b.top, b.right, b.bottom], clip: getComputedStyle(shell).overflowX };
+          });
+          if (inside === null) problems.push("幅 1280: 設定が開かない");
+          else {
+            const [sl, st, sr, sb] = inside.shell;
+            const [pl, pt, pr, pb] = inside.push;
+            if ((pl ?? 0) < (sl ?? 0) - 1 || (pt ?? 0) < (st ?? 0) - 1 || (pr ?? 0) > (sr ?? 0) + 1 || (pb ?? 0) > (sb ?? 0) + 1) {
+              problems.push(`幅 1280: 押して入る画面 ${inside.push.map(Math.round).join(",")} が柱 ${inside.shell.map(Math.round).join(",")} の外`);
+            }
+            if (inside.clip === "visible") problems.push("幅 1280: .n-shell の overflow-x が visible（動きの途中に柱の外へ描かれる）");
+          }
+          await page.keyboard.press("Escape");
+          await page.waitForSelector('[role="dialog"]', { state: "detached" });
+          await page.setViewportSize(VIEWPORTS.pc.viewport);
           finish(label, from, problems);
         });
       } finally {
