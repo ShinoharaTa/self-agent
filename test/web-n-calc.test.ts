@@ -134,6 +134,31 @@ const VIEWS: Array<[string, Obj]> = [
   ["右腕に番が無く未読", view({ topics: sampleTopics({ rightHands: [{ id: "ch:100", turn: null, last: agent(20) }], turnIds: ["ch:2", "ch:1"] }), notices: [], tasks: [] })],
   ["全部見た", view({ topics: sampleTopics(), seen: { "6": 10, "7": 8, "10": 5, "100": 20 }, notices: NOTICES, github: null, reminders: [] })],
   ["右腕が無い", view({ topics: sampleTopics({ rightHands: [] }), notices: NOTICES, github: GITHUB, today: null, tasks: TASKS })],
+  // レビューの後に足した見本
+  [
+    "右腕が 2 つ",
+    view({
+      topics: sampleTopics({
+        rightHands: [
+          { id: "ch:100", turn: turnOf("question", 7), last: agent(20) },
+          { id: "ch:101", turn: turnOf("permission", 6), last: agent(2) },
+        ],
+        turnIds: ["ch:101", "ch:1", "ch:100"],
+      }),
+      notices: [],
+    }),
+  ],
+  [
+    "動いていて番も在る・動いていて完了",
+    view({
+      topics: sampleTopics({
+        topics: [...(sampleTopics().topics as Obj[]), topic("ch:30", { mark: "running", turn: turnOf("question", 2), activityAt: at(13) }), topic("ch:31", { mark: "running", state: "done", activityAt: at(14) })],
+      }),
+      notices: NOTICES,
+    }),
+  ],
+  ["全部見た（完了の話題も）", view({ topics: sampleTopics(), seen: { "6": 10, "7": 8, "8": 9, "10": 5, "100": 20 }, notices: NOTICES })],
+  ["数の pin", view({ topics: sampleTopics({ pins: ["7", 14] }), notices: [] })],
 ];
 
 // ===== 読み込み・字の見張り・配信 =====
@@ -333,6 +358,10 @@ test("n-calc: §2.4 canMarkRead の場合の表（0〜7）", () => {
     ["7 鍵が欠けている（covered）", { visible: true, main: "talk", surface: "talk", nearEnd: true }, false],
     ["7 鍵が欠けている（nearEnd）", { visible: true, main: "talk", surface: "talk", covered: false }, false],
     ["7 ほかの型", { ...base, visible: 1, covered: 0, nearEnd: "true" }, false],
+    ["7 ほかの型（visible だけ）", { ...base, visible: 1 }, false],
+    ["7 ほかの型（covered だけ）", { ...base, covered: 0 }, false],
+    ["7 ほかの型（nearEnd だけ）", { ...base, nearEnd: "true" }, false],
+    ["7 鍵が欠けている（visible）", { main: "talk", surface: "talk", covered: false, nearEnd: true }, false],
   ];
   for (const [name, input, want] of cases) assert.equal(calc.canMarkRead(input), want, name);
   assert.equal(calc.canMarkRead(), false);
@@ -454,7 +483,7 @@ test("n-calc: 古い c-list.js の rowMark と同じ", async () => {
   const list = (await import(listUrl)) as { rowMark: Calc["rowMark"] };
   const seen = { "6": 10 };
   const isUnread = (channelId: string, last: unknown): boolean => calc.isUnread(channelId, last, seen);
-  for (const t of (sampleTopics().topics as Obj[]).concat([topic("ch:20", { mark: "other" }), topic(5 as unknown as string)])) {
+  for (const t of (sampleTopics().topics as Obj[]).concat([topic("ch:20", { mark: "other" }), topic("ch:21", { mark: "other", last: agent(5) }), topic(5 as unknown as string)])) {
     assert.equal(calc.rowMark(t, isUnread), list.rowMark(t, isUnread), String(t.id));
   }
 });
@@ -702,11 +731,11 @@ test("n-calc: §2.5 noticesTab の場合の表（1〜10）", () => {
       replies: "notices",
       noticesSeenAt: at(8),
       github: [{ id: "g", url: "u", updatedAt: at(9) }],
-      notices: [{ at: at(10), text: "新" }, { at: at(7), text: "古" }, { text: "時刻なし" }],
+      notices: [{ at: at(10), text: "新" }, { at: at(7), text: "古" }, { text: "時刻なし" }, { at: at(8), text: "見た時刻とちょうど同じ" }],
     }),
   );
-  assert.equal(r10.items.length, 5);
-  assert.equal(r10.unseen, 2, "10");
+  assert.equal(r10.items.length, 6);
+  assert.equal(r10.unseen, 2, "10（見た時刻とちょうど同じ物は数えない）");
 });
 
 test("n-calc: §2.5 tabBadges の場合", () => {
@@ -782,6 +811,82 @@ test("n-calc: §2.6 pinStrip の場合の表（1〜7）", () => {
   }
   // 留めたが一覧に無い話題を開いていても仮の項目にしない
   assert.deepEqual(keys(calc.pinStrip(view({ topics: { ...d, pins: ["7", "404"] } }), "ch:404")), ["hand:ch:100", "pin:ch:7"]);
+});
+
+// ===== レビューの後に足した場合（実装を壊しても落ちなかった所。古いファイルを消す段 Z の後も残る決めた答え） =====
+test("n-calc: 鍵の欠けた view（{}）は落ちずに「まだ読めていない」", () => {
+  assert.deepEqual(calc.turnTab({}), { ready: false, count: 0, turns: [], replies: [] });
+  assert.deepEqual(calc.tasksTab({}), { ready: false, count: 0, overdue: [], today: [], later: [], done: [], reminders: [] });
+  assert.deepEqual(calc.noticesTab({}), { ready: false, items: [], unseen: 0 });
+  assert.deepEqual(calc.tabBadges({}), { talk: { dot: false }, topics: { dot: false }, turn: { count: 0 }, tasks: { count: 0 }, notices: { count: 0 } });
+  assert.deepEqual(calc.pinStrip({}, "ch:5"), []);
+});
+
+test("n-calc: turnTab の 7 の続き: 一覧に在るが turn が null の話題が turnIds に残っていても落ちず、項目に出ない", () => {
+  const d = data({ turnIds: ["ch:1", "ch:2"], topics: [topic("ch:1", { mark: "turn", turn: null }), topic("ch:2", { mark: "turn", turn: turnOf("question", 1) })] });
+  const r = calc.turnTab(view({ topics: d }));
+  assert.deepEqual(keys(r.turns), ["turn:ch:2"]);
+  assert.equal(r.count, 1);
+});
+
+test("n-calc: pinStrip の 5・4 の続き: 右腕と同じ channelId の話題が一覧に在っても 1 つだけ。turn は mark か turn のどちらかで立つ", () => {
+  const hand = { id: "ch:100", turn: null, last: agent(5) };
+  const markOnly = topic("ch:7", { mark: "turn", turn: null });
+  const turnOnly = topic("ch:8", { mark: null, turn: turnOf("question", 1) });
+  const d = data({ rightHands: [hand], topics: [topic("ch:100", { last: agent(5) }), markOnly, turnOnly], pins: ["100", "7", "8"] });
+  const r = calc.pinStrip(view({ topics: d }), "ch:100");
+  assert.deepEqual(keys(r), ["hand:ch:100", "pin:ch:7", "pin:ch:8"]);
+  assert.equal(r[0]!.src, hand);
+  assert.deepEqual(
+    r.slice(1).map((e) => [e.key, e.turn]),
+    [
+      ["pin:ch:7", true],
+      ["pin:ch:8", true],
+    ],
+  );
+});
+
+test("n-calc: 項目の id は、話題の id が文字列でなければ null", () => {
+  const d = data({ turnIds: [5], topics: [topic(5 as unknown as string, { mark: "turn", turn: turnOf("question", 1) }), topic(6 as unknown as string, { mark: "running" })] });
+  const v = view({ topics: d });
+  assert.deepEqual(
+    calc.turnEntries(v).items.map((e) => [e.key, e.id]),
+    [["turn:5", null]],
+  );
+  assert.deepEqual(
+    calc.runningEntries(v).map((e) => [e.key, e.id]),
+    [["run:6", null]],
+  );
+});
+
+test("n-calc: 決めた答えの続き: isUnread の lead は true だけ・handPinnable は pinMax 0 で false", () => {
+  for (const lead of ["yes", 1, "true", null]) assert.equal(calc.isUnread("1", { id: 9, kind: "notice", lead }, {}), false, String(lead));
+  assert.equal(calc.handPinnable(data({ handPins: [], pinMax: 0 })), false);
+  assert.equal(calc.handPinned(data({ rightHands: [{ id: "ch:5" }], handPins: ["5"], pinMax: 0 })), false);
+});
+
+test("n-calc: idleEntries は留めた話題を除き、新しい順（一覧の順でない）", () => {
+  const d = data({
+    topics: [topic("ch:1", { activityAt: at(3), last: agent(1) }), topic("ch:2", { activityAt: at(9), last: agent(2) }), topic("ch:3", { activityAt: at(6) }), topic("ch:4", { activityAt: at(12) })],
+    pins: ["4"],
+  });
+  assert.deepEqual(keys(calc.idleEntries(view({ topics: d, seen: { "1": 1, "2": 2 } }))), ["idle:ch:2", "idle:ch:3", "idle:ch:1"]);
+});
+
+test("n-calc: noticesTab の同じ時刻・同じ種類は渡された順", () => {
+  const r = calc.noticesTab(
+    view({
+      notices: [{ at: at(5), text: "a" }, { at: at(5), text: "b" }, { at: at(5), text: "c" }],
+      github: [
+        { id: "x", url: "u", updatedAt: at(5) },
+        { id: "y", url: "u", updatedAt: at(5) },
+      ],
+    }),
+  );
+  assert.deepEqual(keys(r.items), ["gh:x", "gh:y", `notice:${at(5)}:0`, `notice:${at(5)}:1`, `notice:${at(5)}:2`]);
+  // 時刻の無い物同士も渡された順
+  const r2 = calc.noticesTab(view({ notices: [{ text: "a" }, { text: "b" }], github: [{ id: "x", url: "u" }, { id: "y", url: "u" }] }));
+  assert.deepEqual(keys(r2.items), ["gh:x", "gh:y", "notice:undefined:0", "notice:undefined:1"]);
 });
 
 // ===== 関数の字の切り出し（test/web-static.test.ts の fnSource の写し。ほかの検査のファイルを import するとその検査が走るので写す） =====
