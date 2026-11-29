@@ -1,0 +1,72 @@
+/* 新しい入口（next.html）の土台（docs/plan/web-ui-home.md §4.5）: リセットと根の面。数と色は n-tokens.css のトークンだけ。セレクタはこの一覧だけ（test/web-next.test.ts） */
+html {
+  box-sizing: border-box;
+  height: 100%;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: 100%;
+  overscroll-behavior: none;
+}
+
+*, *::before, *::after {
+  box-sizing: inherit;
+}
+
+body {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  background: var(--ground);
+  color: var(--ink);
+  font: 400 var(--t-b)/1.7 var(--f-jp);
+  letter-spacing: var(--ls);
+  overscroll-behavior: none;
+}
+
+button, input, textarea {
+  font: inherit;
+  color: inherit;
+  letter-spacing: inherit;
+}
+
+button {
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+/* iOS が欄を拡大しない大きさ（--t-b） */
+input, textarea {
+  font-size: var(--t-b);
+}
+
+:focus-visible {
+  outline: var(--ol) solid var(--accent);
+  outline-offset: var(--ol-off);
+  border-radius: var(--r0);
+}
+
+[hidden] {
+  display: none !important;
+}
+
+/* 目に見えない字（読み上げだけ） */
+.n-vh {
+  position: absolute;
+  width: var(--px);
+  height: var(--px);
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* 数（桁を揃える） */
+.n-num {
+  font-family: var(--f-num);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+}

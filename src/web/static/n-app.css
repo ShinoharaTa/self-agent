@@ -1,0 +1,17 @@
+/* 新しい入口（next.html）の画面（docs/plan/web-ui-home.md §4.5 の N0a）。今は真ん中に題だけ（N0b で入れ替える） */
+.n-root {
+  height: 100%;
+}
+
+.n-app {
+  height: 100%;
+  display: grid;
+  place-items: center;
+  padding: var(--safe-t) var(--gr) var(--safe-b) var(--gl);
+}
+
+.n-app-title {
+  margin: 0;
+  font-size: var(--t-xl);
+  font-weight: 700;
+}
