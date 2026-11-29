@@ -261,6 +261,16 @@ export function createApp(env) {
   }
 
   /**
+   * 高さを替える前の下端の近さ（読めた会話が下に出ていれば、箱を測り直す。turnsChanged と同じ取り方。出ていなければ S.near）。
+   * 手順の <details> を開いた後などは scroll が来ないまま下端から離れているので、S.near をそのまま使わない
+   */
+  function nearBefore() {
+    const shown = shownTalk !== null && shownTalk.view.state === "ready" && talkBase() !== null;
+    const box = shown ? page.talkBox() : null;
+    return box ? nearEnd(box) : S.near;
+  }
+
+  /**
    * 箱の高さが scroll 無しに替わった後（§4.6 の N1b-3）。was は替わる前の下端の近さ（今 測り直した近さでは決めない。縮んだ箱は scroll が来ないまま下端から離れる）。
    * 近くに居たなら下端へ付け直す（描かない）。居なかったなら動かさずに測り直し、近さが替わった時だけ描く（箱が広がって下端に届いた → 既読・「↓ 新しい返事」）。会話のタブで読めた会話の時だけ
    */
@@ -295,9 +305,10 @@ export function createApp(env) {
     draw();
     store.older(id).finally(() => {
       S.olderBusy.delete(id);
-      draw();
-      // 終わった後の描きでボタンが消えなかった（まだ前が在る・失敗した）: 覚えを残さない（後の scroll の読み足しで題へ飛ばない）
+      // 終わった後: 覚えを残さない（後の scroll の読み足しで題へ飛ばない）。描きが投げても残らないよう、描く前に消す
+      // （前が尽きた時は、データ層が行を足した知らせの描きで既にボタンが消えている。読み込み中の字は前が在る間だけ出るので）
       if (olderPressed === id) olderPressed = null;
+      draw();
     });
     return true;
   }
@@ -487,10 +498,10 @@ export function createApp(env) {
     theme: (id) => setPref(THEME_KEY, id),
     color: (id) => setPref(COLOR_KEY, id),
     reopen: () => nav.reopen(),
-    /** ［前の会話を読む］を押した（始めたら、前が尽きてボタンが消えた時に題へ焦点を送るために覚える） */
+    /** ［前の会話を読む］を押した（始めた・その会話を読み足している最中なら、前が尽きてボタンが消えた時に題へ焦点を送るために覚える） */
     older() {
       const id = talkSub ? talkSub.id : null;
-      if (loadOlder()) olderPressed = id;
+      if (loadOlder() || (id !== null && S.olderBusy.has(id))) olderPressed = id;
     },
     /**
      * 「↓ 新しい返事」: すぐ下端へ。近いにして描き直すので、もう下端に居て scroll が来なくても既読が進み、ボタンが消える。
@@ -503,11 +514,11 @@ export function createApp(env) {
     },
     /**
      * 入力欄に打った: 画面に出ている会話の分だけ下書きを覚えて写しを書き、知らせを消す。描くのは入力欄の形（押せるか・字数・知らせ）が替わった時だけ。
-     * 欄が伸び縮みしたかは測らず、打つ前に下端の近くに居たなら毎回 下端へ付け直す（描かない）
+     * 欄が伸び縮みしたかは測らず、打つ前（写しを書く前に箱を測る）に下端の近くに居たなら毎回 下端へ付け直す（描かない）
      */
     input(id, text) {
       if (id === null || id !== shownCompose || typeof text !== "string") return;
-      const was = S.near;
+      const was = nearBefore();
       if (text === "") drafts.delete(id);
       else drafts.set(id, text);
       saveDraft(id);
@@ -548,7 +559,7 @@ export function createApp(env) {
           draw();
         },
         (err) => {
-          const was = S.near;
+          const was = nearBefore();
           S.sending.delete(id);
           if (key !== null) store.dropSend(id, key);
           // 送っている間に打った字は、戻した文の後ろに残す。開いていない会話へは欄に書かない（戻ると draw が書く）
@@ -567,7 +578,7 @@ export function createApp(env) {
     /** 入力欄に焦点が入った: タッチが主の端末でだけ、打っている間にして下のタブを隠す（箱が伸びるので、近ければ下端へ付け直す） */
     focus() {
       if (!page.touch() || S.typing) return;
-      const was = S.near;
+      const was = nearBefore();
       S.typing = true;
       draw();
       settle(was);
@@ -577,7 +588,7 @@ export function createApp(env) {
       if (!S.typing) return;
       clock.set(() => {
         if (!S.typing || page.inInput()) return;
-        const was = S.near;
+        const was = nearBefore();
         S.typing = false;
         draw();
         settle(was);
