@@ -52,6 +52,7 @@ const { Gate } = (await load("n-gate.js")) as { Gate: Fn };
 const { Band } = band as unknown as { Band: Fn };
 const { Shell, TAB_TITLE } = (await load("n-shell.js")) as { Shell: Fn; TAB_TITLE: Record<string, string> };
 const { Conv } = (await load("n-conv.js")) as { Conv: Fn };
+const { composeView } = (await load("n-send.js")) as { composeView: (o: unknown) => Record<string, unknown> | null };
 const MAIN = ((await load("n-calc.js")) as { MAIN: readonly string[] }).MAIN;
 
 const tab = (name: string, id: string | null = null): Route => ({ kind: "tab", tab: name, id });
@@ -445,9 +446,14 @@ test("web n-shell: 設定は 明るさ 3 つ・色 4 つで、並びと名前は
 /** Shell に渡す手（呼ばれた名前と引数を積む） */
 function shellOf(props: Record<string, unknown>): { tree: Tree[]; calls: string[] } {
   const calls: string[] = [];
-  const on = Object.fromEntries(
-    ["tab", "look", "back", "gone", "theme", "color", "reopen", "open", "hand", "older", "end", "scroll"].map((k) => [k, (...args: unknown[]) => calls.push([k, ...args.map((a) => (typeof a === "object" ? JSON.stringify(a) : a))].join(" "))]),
+  const on: Record<string, (...args: any[]) => unknown> = Object.fromEntries(
+    ["tab", "look", "back", "gone", "theme", "color", "reopen", "open", "hand", "older", "end", "scroll", "input", "send"].map((k) => [k, (...args: unknown[]) => calls.push([k, ...args.map((a) => (typeof a === "object" ? JSON.stringify(a) : a))].join(" "))]),
   );
+  // 鍵は Enter で送ったかを返す（Enter だけ真）
+  on.key = (id: unknown, k: { key?: unknown }) => {
+    calls.push(`key ${String(id)} ${String(k.key)}`);
+    return k.key === "Enter";
+  };
   const tree = expand(Shell({ route: tab("talk"), base: tab("talk"), leaving: false, band: null, gate: false, pref: { theme: "system", color: "ai" }, badges: null, on, ...props }));
   return { tree, calls };
 }
@@ -883,6 +889,60 @@ test("n-shell: 会話のタブは会話の面、ほかの 4 つは準備中の�
   assert.deepEqual(find(gate, "n-conv"), []);
   assert.equal(find(gate, "n-gate").length, 1);
 });
+test("Conv: 仮の行に「送っています」、入力欄は箱の外", () => {
+  const rows = [
+    { key: 1, kind: "me", text: "届いた" },
+    { key: "s:1", kind: "me", text: "送っている\n2 行目", pending: true },
+  ];
+  const compose = composeView({ view: ready({ chan: "session" }), draft: "", sending: true, note: null, touch: false });
+  const { tree, calls } = shellOf({ talk: ready({ rows, compose }) });
+  const items = find(tree, "n-conv-me");
+  // 仮の行: 「あなた」の後ろに「送っています」。文はそのまま（同じ class）。届いた行には無い
+  assert.deepEqual(items.map((e) => [classOf(e).join(" "), textOf(find(e, "n-conv-who")), textOf(find(e, "n-conv-mt"))]), [
+    ["n-conv-me", "あなた", "届いた"],
+    ["n-conv-me", "あなた送っています", "送っている\n2 行目"],
+  ]);
+  assert.deepEqual(find(items[1] as El, "n-conv-state").map((e) => [e.type, textOf(e)]), [["span", "送っています"]]);
+  assert.deepEqual(find(items[0] as El, "n-conv-state"), []);
+  // 入力欄は面（section）の子で、包み（箱と「↓」）の後ろ。箱の中には無い
+  const sec = find(tree, "n-view")[0] as El;
+  assert.deepEqual(sec.children.filter((c): c is El => typeof c !== "string").map((e) => classOf(e).join(" ")), ["n-view-head", "n-view-main", "n-compose"]);
+  assert.deepEqual(find(find(sec, "n-view-main"), "n-compose"), []);
+  // 送っている最中は［送る］が押せない（title「送っています」）
+  const btn = find(tree, "n-compose-send")[0] as El;
+  assert.deepEqual([btn.props["aria-disabled"], btn.props.title], ["true", "送っています"]);
+  // 打つ・押す・鍵は、会話の id を付けて Shell の口へ。鍵の戻り値（送った = 真）で改行を止める
+  const ta = find(tree, "n-compose-ta")[0] as El;
+  press(ta, "onInput", { currentTarget: { value: "打った" } });
+  press(btn);
+  const enter = { key: "Enter", shiftKey: false, ctrlKey: false, metaKey: false, isComposing: false, keyCode: 13, prevented: 0, preventDefault() { this.prevented++; } };
+  press(ta, "onKeyDown", enter);
+  const other = { ...enter, key: "a", prevented: 0, preventDefault() { this.prevented++; } };
+  press(ta, "onKeyDown", other);
+  assert.deepEqual(calls, ["input 5 打った", "send 5", "key 5 Enter", "key 5 a"]);
+  assert.deepEqual([enter.prevented, other.prevented], [1, 0]);
+  // Claude Code のチャンネルは入力欄の代わりに今の殻へのリンク
+  const cc = shellOf({ talk: ready({ id: "42", rows, compose: composeView({ view: ready({ id: "42", chan: "cc" }), draft: "x" }) }) }).tree;
+  assert.deepEqual(find(cc, "n-compose-ta"), []);
+  assert.deepEqual(find(cc, "n-compose-link").map((e) => [e.type, e.props.href, textOf(e)]), [["a", "/#/ch/42", "今までの画面で開く"]]);
+  assert.equal(textOf(find(cc, "n-compose-old")), "このセッションへは、今までの画面から送れます。今までの画面で開く");
+  // compose が無い（読み込み中・消えた話題・配線が足していない）は入力欄を出さない
+  for (const talk of [ready({ rows }), ready({ rows, compose: null }), { id: "5", state: "wait", title: "x", compose }, { id: "5", state: "missing", title: "会話", canHand: false, compose }]) {
+    assert.deepEqual(find(shellOf({ talk }).tree, "n-compose"), [], JSON.stringify(talk));
+  }
+  // 手が無くても投げない（鍵は偽を返し、改行を止めない）
+  const bare = expand(Conv({ view: ready({ rows, compose: composeView({ view: ready(), draft: "x" }) }) }));
+  press(find(bare, "n-compose-ta")[0], "onInput", { currentTarget: { value: "y" } });
+  press(find(bare, "n-compose-send")[0]);
+  const lone = { ...enter, prevented: 0, preventDefault() { this.prevented++; } };
+  press(find(bare, "n-compose-ta")[0], "onKeyDown", lone);
+  assert.equal(lone.prevented, 0);
+  const none = expand(Shell({ route: tab("talk"), base: tab("talk"), talk: ready({ rows, compose: composeView({ view: ready(), draft: "x" }) }) }));
+  const lone2 = { ...enter, prevented: 0, preventDefault() { this.prevented++; } };
+  press(find(none, "n-compose-ta")[0], "onKeyDown", lone2);
+  assert.equal(lone2.prevented, 0);
+});
+
 test("web n-shell: アイコンの id の表と n-icons.svg の symbol が同じ集まり", () => {
   const svg = read("n-icons.svg");
   const ids = [...svg.matchAll(/<symbol id="([^"]+)"/g)].map((m) => m[1] ?? "");

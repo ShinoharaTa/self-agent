@@ -111,6 +111,38 @@ test("n-talk: 面の形に種類（chan）が在り、below は無い", () => {
   assert.equal("below" in view({ turns: undefined }), false);
 });
 
+test("n-talk: 送っている最中の文を、行の末尾に仮の行で出す", () => {
+  const rows = [turn({ kind: "owner", text: "質問" }), turn({ text: "返事" })];
+  const sends = [
+    { key: "1", text: "送っている 1", at: "2026-11-28T02:00:00.000Z", state: "sending" },
+    { key: "2", text: "送れなかった", at: "2026-11-28T02:00:01.000Z", state: "failed", code: "bot_disconnected" },
+    { key: "3", text: "送っている 2\n2 行目", at: "2026-11-28T02:00:02.000Z", state: "sending" },
+  ];
+  const v = view({ turns: loaded(rows), sends });
+  // 全部の行の後ろに、送っている物だけ（送れなかった物は描かない）。鍵は "s:" + 送った鍵で、文は解析しない
+  assert.deepEqual(v.rows.slice(2), [
+    { key: "s:1", kind: "me", text: "送っている 1", pending: true },
+    { key: "s:3", kind: "me", text: "送っている 2\n2 行目", pending: true },
+  ]);
+  assert.deepEqual(v.rows.slice(0, 2).map((r: Obj) => [r.kind, "pending" in r]), [["me", false], ["ai", false]]);
+  // 空の会話に送った: 仮の行が在れば空の面ではない
+  const first = view({ turns: loaded([]), sends: [sends[0]] });
+  assert.deepEqual([first.rows.length, first.empty], [1, false]);
+  assert.equal(view({ turns: loaded([]), sends: [sends[1]] }).empty, true);
+  // 送れなかった物だけ・空・無い・形が変 は足さない
+  for (const s of [[sends[1]], [], undefined, null, "x", [null, 1, { key: "9", state: "sending" }, { key: null, text: "x", state: "sending" }, { key: "8", text: "x" }]]) {
+    assert.equal(view({ turns: loaded(rows), sends: s }).rows.length, 2, JSON.stringify(s));
+  }
+  // 読めていない・消えた話題の面には出さない
+  assert.deepEqual(view({ turns: undefined, sends }).rows, []);
+  assert.deepEqual(view({ turns: { channel: null, turns: [], hasMore: false, loaded: true, missing: true }, sends }).rows, []);
+  // 送っている最中の物があっても入力を書き換えない
+  const input = freeze({ id: "5", turns: loaded(rows), topics: topicsOf(), zone: ZONE, now: NOW, sends });
+  const before = JSON.stringify(input);
+  talkView(input);
+  assert.equal(JSON.stringify(input), before);
+});
+
 test("n-talk: 右腕の頭は名前と 1 文、話題の頭は 人格・場所・始めた日 と題", () => {
   const rows = [turn({ kind: "divider", text: "会話を新しくしました", at: "2026-11-20T01:00:00.000Z" }), turn({ kind: "owner", text: "はじめ", at: "2026-11-27T01:00:00.000Z" })];
   const h = view({ id: "100", turns: loaded(rows) });
