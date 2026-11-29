@@ -98,6 +98,21 @@ const app = createApp({
       const el = document.querySelector(".n-main .n-view-body");
       if (el) el.scrollTop = top === "end" ? el.scrollHeight : top;
     },
+    /** タッチが主の端末か（測るだけ。Enter を改行にするか・enterkeyhint を決めるのは配線） */
+    touch: () => matchMedia("(pointer: coarse) and (hover: none)").matches,
+    /** 入力欄の字と伸びの写し（親の data-v）を書く（会話が替わった・送った・戻した時だけ。無ければ何もしない） */
+    draft(text) {
+      const ta = document.querySelector(".n-main .n-compose-ta");
+      if (!ta) return;
+      ta.value = text;
+      const grow = ta.closest(".n-compose-grow");
+      if (grow) grow.setAttribute("data-v", text);
+    },
+    /** 伸びの写しだけを書く（打った時。value は触らない = 変換中の字と caret を壊さない） */
+    grow(text) {
+      const grow = document.querySelector(".n-main .n-compose-grow");
+      if (grow) grow.setAttribute("data-v", text);
+    },
   },
 });
 
@@ -105,7 +120,7 @@ if (app.start()) {
   addEventListener("popstate", app.routeChanged);
   addEventListener("hashchange", app.routeChanged);
   addEventListener("keydown", (event) => {
-    if (app.keyDown(event.key)) event.preventDefault();
+    if (app.keyDown(event.key, event.isComposing || event.keyCode === 229)) event.preventDefault();
   });
   addEventListener("storage", (event) => app.kept(event.key));
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", app.schemeChanged);

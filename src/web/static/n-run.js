@@ -6,10 +6,13 @@
 // 会話を読む（§4.6 の N1a-5）: 開いた時・会話が替わった時は下端へ。下端の近くに居れば新しい行で下端へ付き、上端の近くまで送るか［前の会話を読む］で前の 50 行を読み足して見ていた位置を保つ。
 // 既読は 表に出ていて・会話のタブで・押して入る画面とつなぎ直しの面が重ならず・下端の近くに居る時だけ送る（設計書 §3.2 の案 A。maybeRead）。上を読み返している間の返事は「↓ 新しい返事」。scroll のたびには描かない
 // 新しい入口は ?query を使わない。hash が空になる時（会話のタブを押す・会話へ閉じる）は道だけに置き換えるので落ちる（hash の在るタブ・押して入る画面では残る）。落ちて良いと決めた。保つ仕掛けは作らない
+// 送る（§4.6 の N1b-2）: 下書きは会話ごとに持ち、今の画面と同じ鍵で覚える。送る本文は画面から読まず、この下書きから取る。画面に出ている会話と今読んでいる会話が同じ時だけ、1 つの会話に同時に 1 つ送る。
+// 押した瞬間に欄を空にして仮の行を出し、下端へ送る。送れなかったら文を欄に戻し（送っている間に打った字はその後ろ）、その会話の知らせに理由を 1 行。textarea は制御せず、字を書くのは page.draft だけ
 import { BAND_HOLD_MS, bandOf } from "./n-band.js";
 import { OLDER_PX, canMarkRead, handChannel, keepTop, lastRowId, nearEnd, newBelow } from "./n-calc.js";
 import { COLOR_KEY, THEME_KEY, colorOf, rootAttrs, themeOf } from "./n-pref.js";
 import { baseOf, hashOf, parseRoute } from "./n-route.js";
+import { DRAFTS_KEY, composeView, readDrafts, restoreDraft, sendGate, sendKey, sendNote, writeDrafts } from "./n-send.js";
 import { talkView } from "./n-talk.js";
 import { zoned } from "./n-time.js";
 
@@ -18,8 +21,9 @@ export const PUSH_LEAVE_MS = 400;
 
 /**
  * env = { store, draw(props), nav: { hash, mark, push, replace, back, toOld, reopen }, keep: { get, set }, clock: { now, set, clear },
- * page: { visible, paint(attrs), holdFocus, backFocus, focusPush, focusTitle, talkBox, talkTo(top) } }（keep は投げない。読めなければ null。talkBox は会話の箱の { scrollTop, clientHeight, scrollHeight } か null、talkTo は "end" か数）。
- * 返す口は start・on・routeChanged・keyDown(key)・kept(key)・shown・schemeChanged（n-app.js がイベントにつなぐ）
+ * page: { visible, paint(attrs), holdFocus, backFocus, focusPush, focusTitle, talkBox, talkTo(top), touch, draft(text), grow(text) } }（keep は投げない。読めなければ null。talkBox は会話の箱の { scrollTop, clientHeight, scrollHeight } か null、talkTo は "end" か数。
+ * touch はタッチが主の端末か、draft は入力欄の字と伸びの写しを書く・grow は写しだけ書く（どちらも入力欄が無ければ何もしない））。
+ * 返す口は start・on・routeChanged・keyDown(key, composing)・kept(key)・shown・schemeChanged（n-app.js がイベントにつなぐ）
  */
 export function createApp(env) {
   const { store, nav, keep, clock, page } = env;
@@ -51,7 +55,17 @@ export function createApp(env) {
      * 離れている間に前の行が足されていたら（最初の行の id が替わった）、離れた時の top と高さから keepTop で直す。覚えるのは今の会話の 1 つだけ）
      */
     talkTop: null,
+    /** 送っている最中の会話の id の集まり（約束が返るまで。会話ごとに同時に 1 つ） */
+    sending: new Set(),
+    /** 送れなかった時の知らせ（会話の id → 字。次にその会話で打つか、送るまで出す） */
+    notes: new Map(),
   };
+  /** 会話ごとの下書き（会話の id → 字。空は持たない）。覚えるのは今の画面と同じ鍵 */
+  let drafts = readDrafts(keep.get(DRAFTS_KEY));
+  /** 今 画面に入力欄が出ている会話の id（出ていなければ null）。打つ・送るは、この会話から来た時だけ聞く */
+  let shownCompose = null;
+  /** 最後に描いた入力欄の形（打った時に、形が替わったかを比べる） */
+  let shownForm = null;
   let leaveTimer = null;
   let bandTimer = null;
   /** 今読んでいる会話（{ id, off: 購読を外す }。会話のタブが下に無い・会話が決まらない間は null） */
@@ -109,7 +123,12 @@ export function createApp(env) {
     const prev = talkSub ? talkSub.id : null;
     if (prev !== id) {
       if (talkSub) talkSub.off();
-      talkSub = id === null ? null : { id, off: store.subscribe("turns:" + id, () => turnsChanged(id)) };
+      // 行と、送っている最中の文（仮の行）の変化を、どちらも同じ口で受ける
+      if (id === null) talkSub = null;
+      else {
+        const offs = [store.subscribe("turns:" + id, () => turnsChanged(id)), store.subscribe("sends:" + id, () => turnsChanged(id))];
+        talkSub = { id, off: () => offs.forEach((off) => off()) };
+      }
       // 開いた会話は下端から。ほかのタブから帰った同じ会話だけ、離れた時のまま（覚えた位置はほかの会話では使わない）
       if (id !== null) {
         const back = prev === null && S.talkTop && S.talkTop.id === id ? S.talkTop : null;
@@ -134,8 +153,8 @@ export function createApp(env) {
   }
 
   /**
-   * 会話の面の形（talk の入力が前と同じ object・同じ id・同じゾーン・同じ日・同じ 読み足し中 なら、前の結果をそのまま返す）。
-   * 下端の近さ・見た行は鍵に入れない（既読や scroll で行の形を作り直さない。§4.6 の N1b-1）。「↓ 新しい返事」は描くたびに withBelow が足す
+   * 会話の面の形（talk の入力が前と同じ object・同じ id・同じゾーン・同じ日・同じ 読み足し中・同じ送っている最中の文 なら、前の結果をそのまま返す）。
+   * 下端の近さ・見た行は鍵に入れない（既読や scroll で行の形を作り直さない。§4.6 の N1b-1）。「↓ 新しい返事」は描くたびに withBelow が足す。入力欄（打つたびに替わる）も入れない
    */
   function talkOf(st) {
     const id = talkSub ? talkSub.id : null;
@@ -145,21 +164,41 @@ export function createApp(env) {
     const now = clock.now();
     const day = zoned(now, zone)?.date ?? "";
     const olderBusy = id !== null && S.olderBusy.has(id);
-    if (memo && memo.id === id && memo.turns === turns && memo.topics === topics && memo.zone === zone && memo.day === day && memo.olderBusy === olderBusy) return memo.view;
-    memo = { id, turns, topics, zone, day, olderBusy, view: talkView({ id, turns, topics, zone, now, olderBusy }) };
+    const sends = id === null ? undefined : st.sends[id];
+    if (memo && memo.id === id && memo.turns === turns && memo.topics === topics && memo.zone === zone && memo.day === day && memo.olderBusy === olderBusy && memo.sends === sends) return memo.view;
+    memo = { id, turns, topics, zone, day, olderBusy, sends, view: talkView({ id, turns, topics, zone, now, olderBusy, sends }) };
     return memo.view;
   }
 
   /**
-   * 描きに渡す会話の面（読めた会話だけ、行の形に below を足した新しい object。ほかはそのまま）。below は 下端の近くでない・最後の本物の行が返事・見た行より新しい が揃った時だけ。
+   * 描きに渡す会話の面（読めた会話だけ、行の形に below と入力欄の形 compose を足した新しい object。ほかは compose を null にした写し）。below は 下端の近くでない・最後の本物の行が返事・見た行より新しい が揃った時だけ。
    * 「行が替わったか」の見比べと shownTalk には、足す前の行の形を使う
    */
   function withBelow(view, st) {
-    if (view.state !== "ready") return view;
+    if (view.state !== "ready") return { ...view, compose: null };
     const t = st.turns[view.id];
     const turns = t && Array.isArray(t.turns) ? t.turns.filter((turn) => turn && typeof turn === "object") : [];
     const seenId = st.seen ? st.seen[view.id] : undefined;
-    return { ...view, below: newBelow({ nearEnd: S.near !== false, turns, seenId }) };
+    return { ...view, below: newBelow({ nearEnd: S.near !== false, turns, seenId }), compose: formOf(view) };
+  }
+
+  /** 会話の面の入力欄の形（n-send.js の composeView。読めていない会話は null） */
+  function formOf(view) {
+    const id = view ? view.id : null;
+    return composeView({ view, draft: drafts.get(id) || "", sending: S.sending.has(id), note: S.notes.get(id) || null, touch: page.touch() });
+  }
+
+  /** 入力欄の形が同じか（押せるか・字数・知らせ。打った時にだけ比べる） */
+  function sameForm(a, b) {
+    if (!a || !b || a.kind !== "input" || b.kind !== "input") return a === b;
+    const ca = a.count ? a.count.text + (a.count.over ? "+" : "") : "";
+    const cb = b.count ? b.count.text + (b.count.over ? "+" : "") : "";
+    return a.gate === b.gate && ca === cb && a.note === b.note;
+  }
+
+  /** 下書きを覚える（ほかの会話の分は、今覚えている物を読んでから保つ） */
+  function saveDraft(id) {
+    keep.set(DRAFTS_KEY, writeDrafts(keep.get(DRAFTS_KEY), id, drafts.get(id) || ""));
   }
 
   /** 今の会話の行（読めていなければ null） */
@@ -169,11 +208,15 @@ export function createApp(env) {
     return t && t.loaded && !t.missing ? t : null;
   }
 
-  /** 会話の面の最初と最後の行の id（描いた後に、上に足されたか・下に足されたかを比べる） */
+  /**
+   * 会話の面の最初の行の id と最後の行の鍵（描いた後に、上に足されたか・下に足されたかを比べる）。
+   * 最後は描く行の鍵なので、送っている最中の仮の行が足された時も「下に足された」（§4.6 の N1b-2。既読は turn だけを見る maybeRead のまま）
+   */
   function edgesOf(view) {
     const t = view.state === "ready" ? readyTurns() : null;
     const first = t && t.turns.length > 0 && t.turns[0] ? t.turns[0].id : null;
-    return { view, first, last: t ? lastRowId(t.turns) : null };
+    const rows = t && Array.isArray(view.rows) ? view.rows : [];
+    return { view, first, last: rows.length > 0 ? rows[rows.length - 1].key : null };
   }
 
   /**
@@ -242,7 +285,8 @@ export function createApp(env) {
 
   /**
    * 描く。会話の面が前と替わる時は、描く直前に箱を測り（同じ会話を続けて描く時だけ。measured は呼ぶ側が今測った箱）、描いた後に箱を送ってから既読を見る。
-   * 会話のタブを離れる時は、描く前に箱の位置を覚える
+   * 会話のタブを離れる時は、描く前に箱の位置を覚える。入力欄が出る会話が替わった（出た・消えた・別の会話）時は、描いた直後・箱を送る前に欄の字をその会話の下書きに書き替える
+   * （欄は制御しないので、前の会話の字が 1 描きも残らないように。字で欄の高さが替わってから下端へ送る）
    */
   function draw(measured = null) {
     const st = store.get();
@@ -257,6 +301,7 @@ export function createApp(env) {
     } else if (prev !== null && talk !== null && talk !== prev.view && prev.view.state === "ready" && talk.state === "ready" && talk.id === prev.view.id) {
       before = measured || page.talkBox();
     }
+    const shown = talk === null ? null : withBelow(talk, st);
     env.draw({
       route: S.route,
       base: baseOf(S.next || S.route, S.under),
@@ -265,9 +310,15 @@ export function createApp(env) {
       gate: st.conn === "auth",
       pref: S.pref,
       badges: null,
-      talk: talk === null ? null : withBelow(talk, st),
+      talk: shown,
       on,
     });
+    shownForm = shown === null ? null : shown.compose;
+    const next = shownForm !== null && shownForm.kind === "input" ? shownForm.id : null;
+    if (next !== shownCompose) {
+      shownCompose = next;
+      if (next !== null) page.draft(drafts.get(next) || "");
+    }
     if (talk === null) {
       shownTalk = null;
       return;
@@ -401,6 +452,59 @@ export function createApp(env) {
     end() {
       if (talkBase() && readyTurns()) toEnd();
     },
+    /** 入力欄に打った: 画面に出ている会話の分だけ下書きを覚えて写しを書き、知らせを消す。描くのは入力欄の形（押せるか・字数・知らせ）が替わった時だけ */
+    input(id, text) {
+      if (id === null || id !== shownCompose || typeof text !== "string") return;
+      if (text === "") drafts.delete(id);
+      else drafts.set(id, text);
+      saveDraft(id);
+      page.grow(text);
+      S.notes.delete(id);
+      const view = shownTalk === null ? null : shownTalk.view;
+      if (!sameForm(shownForm, formOf(view))) draw();
+    },
+    /** 入力欄で鍵を押した: Enter で送る鍵なら送りに行って true（送れなくても true。PC の Enter で空の改行を入れない） */
+    key(id, k) {
+      if (!sendKey({ ...(k && typeof k === "object" ? k : {}), touch: page.touch() })) return false;
+      on.send(id);
+      return true;
+    },
+    /**
+     * 送る（画面に出ている会話と今読んでいる会話が同じで、送れる下書きが在り、その会話へ送っている最中でない時だけ）。
+     * 押した瞬間に欄を空にし、データ層が仮の行を出したら下端へ送る（読み返している最中でも）。返ったら描き直し、送れなかったら文を欄に戻して知らせを出す
+     */
+    send(id) {
+      if (id === null || id !== shownCompose || talkSub === null || id !== talkSub.id) return;
+      const text = (drafts.get(id) || "").trim();
+      if (sendGate({ text, sending: S.sending.has(id) }) !== "ok") return;
+      S.sending.add(id);
+      drafts.delete(id);
+      saveDraft(id);
+      S.notes.delete(id);
+      page.draft("");
+      const p = store.send(id, text);
+      // データ層は同期で送っている行を足す（鍵は送るたびに違う。失敗の時にこの行を消す）
+      const list = store.get().sends[id];
+      const key = Array.isArray(list) && list.length > 0 ? list[list.length - 1].key : null;
+      toEnd();
+      p.then(
+        () => {
+          S.sending.delete(id);
+          draw();
+        },
+        (err) => {
+          S.sending.delete(id);
+          if (key !== null) store.dropSend(id, key);
+          // 送っている間に打った字は、戻した文の後ろに残す。開いていない会話へは欄に書かない（戻ると draw が書く）
+          drafts.set(id, restoreDraft(text, drafts.get(id) || ""));
+          saveDraft(id);
+          const note = sendNote(err);
+          if (note !== null) S.notes.set(id, note);
+          if (id === shownCompose) page.draft(drafts.get(id));
+          draw();
+        },
+      );
+    },
     /** 会話の箱が送られた: 下端の近さが替わった時だけ描き直し、上端の近くなら前を読み足す */
     scroll(box) {
       if (!talkBase() || !readyTurns()) return;
@@ -457,15 +561,28 @@ export function createApp(env) {
     return true;
   }
 
-  /** キーを押した。Esc で押して入る画面を閉じに行ったら true（つなぎ直しの面が出ている間は聞かない。裏の経路が押して入る画面のままでも、黙って戻らない） */
-  function keyDown(key) {
-    if (key !== "Escape" || !pushed() || store.get().conn === "auth") return false;
+  /**
+   * キーを押した。Esc で押して入る画面を閉じに行ったら true（つなぎ直しの面が出ている間は聞かない。裏の経路が押して入る画面のままでも、黙って戻らない）。
+   * composing は変換中か（変換を取り消す Esc で画面を閉じない）
+   */
+  function keyDown(key, composing) {
+    if (composing === true || key !== "Escape" || !pushed() || store.get().conn === "auth") return false;
     closePush();
     return true;
   }
 
-  /** ほかの窓が覚えた物を替えた（key が null = 全部消した） */
+  /**
+   * ほかの窓が覚えた物を替えた（key が null = 全部消した）。下書きは、今 入力欄が出ている会話のほかの分だけ取り込む（開いている欄の字は替えない。描かない）
+   */
   function kept(key) {
+    if (key === null || key === DRAFTS_KEY) {
+      const mine = shownCompose === null ? undefined : drafts.get(shownCompose);
+      drafts = readDrafts(keep.get(DRAFTS_KEY));
+      if (shownCompose !== null) {
+        if (mine === undefined) drafts.delete(shownCompose);
+        else drafts.set(shownCompose, mine);
+      }
+    }
     if (key !== null && key !== THEME_KEY && key !== COLOR_KEY) return;
     S.pref = readPref();
     applyPref();

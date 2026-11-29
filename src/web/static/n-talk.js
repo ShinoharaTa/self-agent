@@ -97,13 +97,22 @@ function rowOf(turn, topics, names, zone, now) {
   return null;
 }
 
+/** 送っている最中の文の仮の行（鍵は "s:" + 送った鍵。送れなかった物・形の変な物は描かない） */
+function pendingRows(sends) {
+  if (!Array.isArray(sends)) return [];
+  return sends
+    .filter((s) => s && typeof s === "object" && s.state === "sending" && (typeof s.key === "string" || typeof s.key === "number") && typeof s.text === "string")
+    .map((s) => ({ key: "s:" + s.key, kind: "me", text: s.text, pending: true }));
+}
+
 /**
  * 開いている会話 1 つ分の描く物の表。id は会話のチャンネル（null = まだ決まらない・開ける会話が無い）、turns はデータ層の turns[id]、
  * topics は話題の一覧、zone は表示のタイムゾーン、now は今の時刻（同じ日かを見るだけ）。同じ入力には同じ出力で、入力を書き換えない。
  * §4.6 の N1a-5: olderBusy は前の行を読み足している最中（真なら older が "busy"）。chan はチャンネルの種類（channel.kind。無ければ null）。
- * 下端の近さ・見た行には依らない（「↓ 新しい返事」の below は配線 n-run.js が描くたびに足す。既読や scroll で行の形を作り直さない。§4.6 の N1b-1）
+ * 下端の近さ・見た行には依らない（「↓ 新しい返事」の below は配線 n-run.js が描くたびに足す。既読や scroll で行の形を作り直さない。§4.6 の N1b-1）。
+ * §4.6 の N1b-2: sends はデータ層の sends[id]（送っている最中の文）。読めた会話だけ、state が sending の物を全部の行の後ろに仮の行（pending）で足す（failed は描かない）
  */
-export function talkView({ id, turns, topics, zone, now, olderBusy }) {
+export function talkView({ id, turns, topics, zone, now, olderBusy, sends }) {
   const channel = typeof id === "string" && id !== "" ? id : null;
   const handId = handChannel(topics);
   const isHand = channel !== null && channel === handId;
@@ -122,6 +131,7 @@ export function talkView({ id, turns, topics, zone, now, olderBusy }) {
   const view = { id: channel, state, title, hand: isHand, canHand: state === "missing" && handId !== null && !isHand, intro: null, older: "none", rows: [], names, empty: false, chan };
   if (state !== "ready") return view;
   const rows = listOf(t, "turns").map((turn) => rowOf(turn, topics, names, zone, now)).filter((row) => row !== null);
+  rows.push(...pendingRows(sends));
   view.rows = rows;
   view.empty = rows.length === 0;
   view.older = t.hasMore === true ? (olderBusy === true ? "busy" : "more") : "none";
