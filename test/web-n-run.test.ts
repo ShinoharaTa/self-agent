@@ -771,13 +771,13 @@ test("n-run: 同じ入力なら面の形を作り直さない", async () => {
   assert.equal(talk.state, "ready");
   const drawn = t.draws.length;
   await t.clock.advance(POLL.STATUS);
-  // status だけが変わった描き直し
+  // status だけが変わった描き直し（描きに渡す面は below を足した新しい object なので、行の形の配列で比べる）
   assert.ok(t.draws.length > drawn);
-  assert.equal(t.last().talk, talk);
+  assert.equal(t.last().talk.rows, talk.rows);
   // 行が変わると作り直す
   w.db["7"]?.push(row(12, "agent", "足しました。"));
   await t.clock.advance(POLL.TURNS_IDLE);
-  assert.notEqual(t.last().talk, talk);
+  assert.notEqual(t.last().talk.rows, talk.rows);
   assert.equal(t.last().talk.rows.length, 3);
 });
 
@@ -1228,13 +1228,14 @@ test("n-run: 読み足しの最中は会話ごと。ほかの会話へ移ると�
   await flush();
   assert.ok(t.http.calls.some((c) => c.path === "/api/channels/7/turns?before=110&limit=50"), t.http.calls.map((c) => c.path).join(","));
   assert.equal(t.last().talk.older, "none");
-  // 5 の応答が後から届いても、7 の面と箱は替わらない
+  // 5 の応答が後から届いても、7 の面（行の形）と箱は替わらない
   const view = t.last().talk;
   const tos = t.page.tos.length;
   release();
   await flush();
   assert.ok(t.http.calls.some((c) => c.path === "/api/channels/5/turns?before=11&limit=50"));
-  assert.equal(t.last().talk, view);
+  assert.equal(t.last().talk.id, "7");
+  assert.equal(t.last().talk.rows, view.rows);
   assert.equal(t.page.tos.length, tos);
 });
 
@@ -1392,7 +1393,7 @@ test("n-run: ほかのタブから帰ると、読み返していた位置に戻�
   assert.deepEqual(t.page.tos.slice(tos), [300, "end", "end"]);
 });
 
-test("n-run: 面の形は、読み足しの最中・下端の近さ・見た行が替わった時に作り直す", async () => {
+test("n-run: 面の形は読み足しの最中に作り直し、下端の近さ・見た行が替わると「↓ 新しい返事」が替わる", async () => {
   // 読み足しの最中（olderBusy）
   const t = boot({ hash: "#/ch/5" }, longWorld().routes);
   await flush();
@@ -1429,4 +1430,113 @@ test("n-run: 面の形は、読み足しの最中・下端の近さ・見た行�
   assert.equal(v.store.get().seen["7"], 12);
   assert.equal(v.last().talk.below, false);
   assert.equal(readPosts(v, "7"), 1);
+});
+
+test("n-run: 既読が進んでも・近さが替わっても、行の形を作り直さない", async () => {
+  const w = talkWorld();
+  const t = boot({ hash: "#/ch/7" }, w.routes);
+  await flush();
+  t.page.box = FAR();
+  t.last().on.scroll(FAR());
+  w.db["7"]?.push(row(12, "agent", "上に居る間に届いた。"));
+  await t.clock.advance(POLL.TURNS_IDLE);
+  const shown = t.last().talk;
+  assert.equal(shown.below, true);
+  // 下端へ戻った: 近さが替わって描き、既読が進んでもう一度描く（どちらも同じ時に。読み直しの前に見る）
+  const drawn = t.draws.length;
+  const from = t.log.length;
+  t.page.box = NEAR();
+  t.last().on.scroll(NEAR());
+  const after = t.draws.slice(drawn);
+  assert.equal(after.length, 2);
+  assert.equal(t.store.get().seen["7"], 12);
+  // 行の形は同じ配列のまま、below だけが替わる。描きに渡す面は新しい object
+  for (const p of after) assert.equal(p.talk.rows, shown.rows);
+  assert.deepEqual(after.map((p) => p.talk.below), [false, false]);
+  assert.notEqual(t.last().talk, shown);
+  // 行が替わっていないので、箱を測らず・送らない
+  assert.deepEqual(t.log.slice(from).filter((item) => item === "talkBox" || item.startsWith("talkTo")), []);
+  // 上へ戻っても同じ（もう見た行なので below は出ない）
+  const drawn2 = t.draws.length;
+  t.page.box = FAR();
+  t.last().on.scroll(FAR());
+  assert.equal(t.draws.length, drawn2 + 1);
+  assert.equal(t.last().talk.rows, shown.rows);
+  assert.equal(t.last().talk.below, false);
+  assert.deepEqual(t.log.slice(from).filter((item) => item === "talkBox" || item.startsWith("talkTo")), []);
+});
+
+/** #/ch/7 で起動し、最初の行の応答と同時に画面が隠れる（既読を送らない。隠れている間は読み直さない）。返す物は boot と同じ */
+function hiddenBoot(routes: Record<string, unknown>) {
+  const f = fakeEnv({ hash: "#/ch/7" });
+  for (const [path, r] of Object.entries(routes)) f.http.routes.set(path, r as never);
+  const ok = routes["/api/channels/7/turns"] as (path: string) => unknown;
+  f.http.routes.set("/api/channels/7/turns", ((path: string) => {
+    f.page.shown = false;
+    return ok(path);
+  }) as never);
+  const app = createApp(f.env);
+  const started = app.start();
+  const last = (): Obj => {
+    const p = f.draws.at(-1);
+    assert.ok(p !== undefined, "まだ描いていない");
+    return p;
+  };
+  return { ...f, app, started, last };
+}
+
+test("n-run: 「↓ 新しい返事」は 下端の近くでない・最後の本物の行が返事・見た行より新しい が揃った時だけ", async () => {
+  // 読んでいる最中に画面が隠れた（既読を送らないので、見た印が無い）: 近い間は出さず、遠いと出る
+  const w = talkWorld();
+  const t = hiddenBoot(w.routes);
+  await flush();
+  assert.equal(t.store.get().seen["7"], undefined);
+  assert.equal(t.last().talk.below, false, "下端の近く");
+  t.page.box = FAR();
+  t.last().on.scroll(FAR());
+  assert.equal(t.last().talk.below, true, "見た印が無い");
+  t.last().on.scroll(NEAR());
+  assert.equal(t.last().talk.below, false, "下端の近くへ戻った");
+  t.last().on.scroll(FAR());
+  assert.equal(t.last().talk.below, true);
+  // 最後の返事まで見た（ほかの口で既読が進んだ）
+  t.store.markSeen("7", 11);
+  assert.equal(t.last().talk.below, false, "もう見た");
+
+  // 仮の行（送った直後の自分の行）は数えない
+  const u = talkWorld();
+  const v = boot({ hash: "#/ch/7" }, { ...u.routes, "/api/channels/7/messages": { status: 202, body: { turnId: 50, link: null } } });
+  await flush();
+  v.page.box = FAR();
+  v.last().on.scroll(FAR());
+  u.db["7"]?.push(row(12, "agent", "返事です。"));
+  await v.clock.advance(POLL.TURNS_IDLE);
+  assert.equal(v.last().talk.below, true);
+  await v.store.send("7", "仮の行");
+  await flush();
+  assert.equal(v.store.get().turns["7"].turns.at(-1).optimistic, true);
+  assert.equal(v.last().talk.rows.at(-1).kind, "me");
+  assert.equal(v.last().talk.below, true, "仮の行");
+  // 本物の自分の行が最後なら出さない
+  u.db["7"]?.push(row(51, "owner", "ほかの窓から送った。"));
+  await v.clock.advance(POLL.TURNS_IDLE);
+  assert.equal(v.last().talk.below, false, "最後が自分の行");
+
+  // 壊れた行が混じっても投げない
+  const x = talkWorld();
+  x.db["7"] = [row(10, "owner", "質問"), null as unknown as Obj, row(11, "agent", "返事")];
+  const y = hiddenBoot(x.routes);
+  await flush();
+  assert.equal(y.last().talk.state, "ready");
+  y.page.box = FAR();
+  y.last().on.scroll(FAR());
+  assert.equal(y.last().talk.below, true, "壊れた行");
+
+  // 読み込み中・消えた話題の面には below を足さない
+  const z = boot({ hash: "#/ch/404" }, talkWorld().routes);
+  assert.equal(z.draws[0]?.talk.state, "wait");
+  assert.equal("below" in z.draws[0]?.talk, false);
+  await flush();
+  assert.equal(z.last().talk.state, "missing");
+  assert.equal("below" in z.last().talk, false);
 });

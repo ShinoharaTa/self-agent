@@ -715,34 +715,56 @@ function shapeOf(t: Tree | Tree[]): unknown {
   return [t.type, props, shapeOf(t.children)];
 }
 
-test("n-view: onScroll・over を渡さない時の木は N0b のまま。渡すと箱に onScroll、over は面の中・箱の後ろ", () => {
-  // 渡さない: 頭と箱だけ（箱の props は class だけ）
+test("n-view: onScroll・over を渡さない時の木は 頭と包みと箱だけ。渡すと箱に onScroll、over は包みの中・箱の後ろ", () => {
+  // 渡さない: 頭と、包み（.n-view-main）の中の箱だけ（箱の props は class だけ）
   const bare = expand(View({ title: "会話", children: "x" }));
   assert.deepEqual(shapeOf(bare), [
     ["section", { class: "n-view" }, [
       ["header", { class: "n-view-head" }, [["h1", { class: "n-view-title" }, ["会話"]]]],
-      ["div", { class: "n-view-body" }, [["div", { class: "n-view-in" }, ["x"]]]],
+      ["div", { class: "n-view-main" }, [["div", { class: "n-view-body" }, [["div", { class: "n-view-in" }, ["x"]]]]]],
     ]],
   ]);
-  // 関数でない onScroll・空の over は渡さないのと同じ
-  for (const extra of [{ onScroll: "x" }, { over: null }, { over: false }, { onScroll: undefined, over: undefined }]) {
+  // 関数でない onScroll・空の over・空の foot は渡さないのと同じ
+  for (const extra of [{ onScroll: "x" }, { over: null }, { over: false }, { foot: null }, { foot: false }, { onScroll: undefined, over: undefined, foot: undefined }]) {
     assert.deepEqual(shapeOf(expand(View({ title: "会話", children: "x", ...extra }))), shapeOf(bare), JSON.stringify(extra));
   }
-  // 渡す: 箱の scroll で onScroll（event をそのまま）、over は箱の後ろ
+  // 渡す: 箱の scroll で onScroll（event をそのまま）、over は包みの中・箱の後ろ
   const got: unknown[] = [];
   const over = { type: "button", props: { class: "o", children: "o" } };
   const sec = one(View({ title: "会話", onScroll: (e: unknown) => got.push(e), over, children: "x" }));
   const kids = sec.children.filter((c): c is El => typeof c !== "string");
-  assert.deepEqual(kids.map((e) => classOf(e).join(" ")), ["n-view-head", "n-view-body", "o"]);
-  const body = kids[1] as El;
+  assert.deepEqual(kids.map((e) => classOf(e).join(" ")), ["n-view-head", "n-view-main"]);
+  const main = kids[1] as El;
+  assert.deepEqual(main.children.filter((c): c is El => typeof c !== "string").map((e) => classOf(e).join(" ")), ["n-view-body", "o"]);
+  const body = find(main, "n-view-body")[0] as El;
   press(body, "onScroll", "ev");
   assert.deepEqual(got, ["ev"]);
-  // over だけ: 箱に onScroll は付かない（undefined）。onScroll だけ: 箱の後ろに何も無い
+  // over だけ: 箱に onScroll は付かない（undefined）。onScroll だけ: 包みの中に箱のほかは無い
   const onlyOver = one(View({ over, children: "x" }));
   assert.equal(find(onlyOver, "n-view-body")[0]?.props.onScroll, undefined);
   assert.equal(find(onlyOver, "o").length, 1);
   const onlyScroll = one(View({ onScroll: () => undefined, children: "x" }));
-  assert.deepEqual(onlyScroll.children.filter((c): c is El => typeof c !== "string").map((e) => classOf(e).join(" ")), ["n-view-body"]);
+  assert.deepEqual(onlyScroll.children.filter((c): c is El => typeof c !== "string").map((e) => classOf(e).join(" ")), ["n-view-main"]);
+  assert.deepEqual(find(onlyScroll, "n-view-main")[0]?.children.filter((c): c is El => typeof c !== "string").map((e) => classOf(e).join(" ")), ["n-view-body"]);
+});
+
+test("n-view: foot は箱の外、over は箱と同じ包みの中", () => {
+  const over = { type: "button", props: { class: "o", children: "o" } };
+  const foot = { type: "div", props: { class: "f", children: "f" } };
+  const sec = one(View({ title: "会話", onScroll: () => undefined, over, foot, children: "x" }));
+  const kids = sec.children.filter((c): c is El => typeof c !== "string");
+  // 頭・包み・foot の順。foot は包みの後ろ（箱の外・包みの外）
+  assert.deepEqual(kids.map((e) => classOf(e).join(" ")), ["n-view-head", "n-view-main", "f"]);
+  const main = kids[1] as El;
+  assert.deepEqual(main.children.filter((c): c is El => typeof c !== "string").map((e) => classOf(e).join(" ")), ["n-view-body", "o"]);
+  assert.deepEqual(find(main, "f"), []);
+  assert.deepEqual(find(find(sec, "n-view-body"), "o"), []);
+  // 頭が無くても foot は包みの後ろ
+  const bare = one(View({ foot, children: "x" }));
+  assert.deepEqual(bare.children.filter((c): c is El => typeof c !== "string").map((e) => classOf(e).join(" ")), ["n-view-main", "f"]);
+  // foot が無ければ包みのほかに何も無い（今と同じ）
+  const none = one(View({ title: "会話", over, children: "x" }));
+  assert.deepEqual(none.children.filter((c): c is El => typeof c !== "string").map((e) => classOf(e).join(" ")), ["n-view-head", "n-view-main"]);
 });
 
 test("n-conv: 上端の行は more でボタン・busy で読み込み中・none で出さない", () => {
@@ -799,10 +821,12 @@ test("n-conv: 「↓ 新しい返事」は below の時だけ箱の後ろに出�
   // 「↓」は字（アイコンを足さない）で、読み上げには出さない
   assert.deepEqual(byType(btn, "span").map((e) => [textOf(e), e.props["aria-hidden"]]), [["↓", "true"]]);
   assert.deepEqual(byType(btn, "svg"), []);
-  // 箱の後ろ・面（.n-view）の中（箱と一緒に送られない）
+  // 箱の後ろ・箱と同じ包み（.n-view-main）の中（箱と一緒に送られない）
   const sec = find(on.tree, "n-view")[0] as El;
   const kids = sec.children.filter((c): c is El => typeof c !== "string");
-  assert.deepEqual(kids.map((e) => classOf(e).join(" ")), ["n-view-head", "n-view-body", "n-conv-new"]);
+  assert.deepEqual(kids.map((e) => classOf(e).join(" ")), ["n-view-head", "n-view-main"]);
+  const main = kids[1] as El;
+  assert.deepEqual(main.children.filter((c): c is El => typeof c !== "string").map((e) => classOf(e).join(" ")), ["n-view-body", "n-conv-new"]);
   assert.deepEqual(find(find(sec, "n-view-body"), "n-conv-new"), []);
   press(btn[0]);
   assert.deepEqual(on.calls, ["end"]);
@@ -864,7 +888,7 @@ test("web n-shell: アイコンの id の表と n-icons.svg の symbol が同じ
   const ids = [...svg.matchAll(/<symbol id="([^"]+)"/g)].map((m) => m[1] ?? "");
   assert.deepEqual([...ids].sort(), [...ICON_NAMES].sort());
   assert.equal(new Set(ids).size, ids.length, "同じ id が 2 つ");
-  assert.deepEqual([...ICON_NAMES], ["conv", "list", "next", "task", "bell", "back", "check"]);
+  assert.deepEqual([...ICON_NAMES], ["conv", "list", "next", "task", "bell", "back", "check", "send"]);
   // 中身: symbol は 24 の格子で、色と太さを書かない。script・on…=・外を指す href が無い
   assert.equal(svg.match(/<symbol\b/g)?.length, ids.length);
   for (const m of svg.matchAll(/<symbol\b[^>]*>/g)) assert.match(m[0], /^<symbol id="[a-z]+" viewBox="0 0 24 24">$/, m[0]);

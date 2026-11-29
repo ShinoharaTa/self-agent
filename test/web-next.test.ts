@@ -370,7 +370,7 @@ test("web next: n-tokens.css は 8 通り（明暗 × 色の組 4 つ）で、�
     ["--live", ["--ground", "--surface", "--surface-2"]],
     ...["--sw-ai", "--sw-wakatake", "--sw-kaki", "--sw-nezumi"].map((sw): [string, string[]] => [sw, ["--surface"]]),
   ];
-  // 見張らない物: --mute・--accent／--surface-3（押した時の地だけ。その上に字を置かない決まり）、--sw-*／--ink（選んだ札の丸は飾り。選んだ事は札の地・太字・丸の中の印・checked が運ぶ）、
+  // 見張らない物: --mute・--accent／--surface-3（押した時の地と浮かせる小さい札の地。その上の字は --ink だけの決まり）、--sw-*／--ink（選んだ札の丸は飾り。選んだ事は札の地・太字・丸の中の印・checked が運ぶ）、
   // --line・--on-accent-2・--scrim・--shadow（字でも印でもない）。半分透ける --on-accent-3 は --accent に重ねてから比べる
   let count = 0;
   for (const theme of ["light", "dark"] as const) {
