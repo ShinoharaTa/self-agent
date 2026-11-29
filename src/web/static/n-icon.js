@@ -2,7 +2,7 @@
 import { html } from "./c-lib.js";
 
 /** n-icons.svg に在る id（n-icons.svg の symbol と同じ集まり。test/web-n-shell.test.ts が揃える） */
-export const ICON_NAMES = Object.freeze(["conv", "list", "next", "task", "bell", "back", "check"]);
+export const ICON_NAMES = Object.freeze(["conv", "list", "next", "task", "bell", "back", "check", "send"]);
 
 /** 大きさごとのクラス（無し = --i-m。字をつないで作らない） */
 const SIZES = {

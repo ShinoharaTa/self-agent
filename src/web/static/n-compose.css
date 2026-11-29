@@ -1,0 +1,129 @@
+/* 新しい入口の入力欄（n-compose.js。docs/plan/web-ui-home.md §4.6 の N1b-1）。数と色は n-tokens.css のトークンだけ */
+/* 帯（面の下・箱の外） */
+.n-compose {
+  padding: var(--s2) var(--gr) var(--s2) var(--gl);
+  background: var(--ground);
+}
+
+/* 幅は会話の中身（.n-view-in）と同じ決め方 */
+.n-compose-in {
+  max-width: var(--w-read);
+  margin: 0 auto;
+}
+
+.n-compose-box {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--s2);
+  padding: var(--s1) var(--s1) var(--s1) var(--s4);
+  background: var(--surface);
+  border-radius: var(--r2);
+}
+
+/* 焦点の輪は箱が出す（textarea の輪は消す） */
+.n-compose-box:focus-within {
+  box-shadow: 0 0 0 var(--ol-off) var(--accent);
+}
+
+/* 伸びる仕組み: 写し（::after）が高さを決め、textarea はその上に重なる。写しの字は data-v（n-app.js が書く。無い間は 1 行） */
+.n-compose-grow {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: var(--hit);
+  max-height: var(--h-in-max);
+  overflow: hidden;
+}
+
+/* 字の大きさ・行間・字体は .n-compose-ta と同じ宣言（末尾の改行の分の行も出す） */
+.n-compose-grow::after {
+  content: attr(data-v) " ";
+  display: block;
+  visibility: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: var(--py-in) 0;
+  font-family: var(--f-jp);
+  font-size: var(--t-b);
+  line-height: 1.5;
+}
+
+/* 16px（--t-b）で iOS の拡大を防ぐ */
+.n-compose-ta {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: var(--py-in) 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  caret-color: var(--accent);
+  resize: none;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--f-jp);
+  font-size: var(--t-b);
+  line-height: 1.5;
+}
+
+.n-compose-ta:focus-visible {
+  outline: none;
+}
+
+/* accent の塗りは 1 画面にこれだけ */
+.n-compose-send {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: var(--hit);
+  height: var(--hit);
+  border-radius: var(--r1);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+/* 押せない時（透かさない。暗い側でも形が見える） */
+.n-compose-send[aria-disabled="true"] {
+  background: var(--surface-2);
+  color: var(--mute);
+}
+
+.n-compose-count {
+  margin: var(--s1) 0 0;
+  text-align: right;
+  font-size: var(--t-xs);
+  color: var(--mute);
+}
+
+/* 超えた時（--stop は印だけなので字に使わない） */
+.n-compose-over {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.n-compose-note {
+  margin: 0 0 var(--s2);
+  padding: var(--s2) var(--s3);
+  font-size: var(--t-s);
+  color: var(--ink);
+  background: var(--surface-2);
+  border-radius: var(--r1);
+}
+
+.n-compose-old {
+  margin: 0;
+  font-size: var(--t-s);
+  color: var(--mute);
+}
+
+/* 当たりは --hit 以上 */
+.n-compose-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--hit);
+  color: var(--accent);
+  text-decoration: underline;
+}

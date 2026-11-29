@@ -7,7 +7,7 @@
 // 既読は 表に出ていて・会話のタブで・押して入る画面とつなぎ直しの面が重ならず・下端の近くに居る時だけ送る（設計書 §3.2 の案 A。maybeRead）。上を読み返している間の返事は「↓ 新しい返事」。scroll のたびには描かない
 // 新しい入口は ?query を使わない。hash が空になる時（会話のタブを押す・会話へ閉じる）は道だけに置き換えるので落ちる（hash の在るタブ・押して入る画面では残る）。落ちて良いと決めた。保つ仕掛けは作らない
 import { BAND_HOLD_MS, bandOf } from "./n-band.js";
-import { OLDER_PX, canMarkRead, handChannel, keepTop, lastRowId, nearEnd } from "./n-calc.js";
+import { OLDER_PX, canMarkRead, handChannel, keepTop, lastRowId, nearEnd, newBelow } from "./n-calc.js";
 import { COLOR_KEY, THEME_KEY, colorOf, rootAttrs, themeOf } from "./n-pref.js";
 import { baseOf, hashOf, parseRoute } from "./n-route.js";
 import { talkView } from "./n-talk.js";
@@ -56,7 +56,7 @@ export function createApp(env) {
   let bandTimer = null;
   /** 今読んでいる会話（{ id, off: 購読を外す }。会話のタブが下に無い・会話が決まらない間は null） */
   let talkSub = null;
-  /** 会話の面の形の使い回し（入力が同じなら前の結果） */
+  /** 会話の面の形（行の形）の使い回し（入力が同じなら前の結果。下端の近さ・見た行は入れない） */
   let memo = null;
   /** 最後に描いた会話の面（{ view, first, last }。会話のタブを描かなかった時は null）。描いた後に箱をどこへ送るかを決める */
   let shownTalk = null;
@@ -133,7 +133,10 @@ export function createApp(env) {
     draw(box);
   }
 
-  /** 会話の面の形（talk の入力が前と同じ object・同じ id・同じゾーン・同じ日・同じ 読み足し中・下端の近さ・見た行 なら、前の結果をそのまま返す） */
+  /**
+   * 会話の面の形（talk の入力が前と同じ object・同じ id・同じゾーン・同じ日・同じ 読み足し中 なら、前の結果をそのまま返す）。
+   * 下端の近さ・見た行は鍵に入れない（既読や scroll で行の形を作り直さない。§4.6 の N1b-1）。「↓ 新しい返事」は描くたびに withBelow が足す
+   */
   function talkOf(st) {
     const id = talkSub ? talkSub.id : null;
     const turns = id === null ? undefined : st.turns[id];
@@ -142,11 +145,21 @@ export function createApp(env) {
     const now = clock.now();
     const day = zoned(now, zone)?.date ?? "";
     const olderBusy = id !== null && S.olderBusy.has(id);
-    const near = S.near;
-    const seenId = id === null || !st.seen ? undefined : st.seen[id];
-    if (memo && memo.id === id && memo.turns === turns && memo.topics === topics && memo.zone === zone && memo.day === day && memo.olderBusy === olderBusy && memo.near === near && memo.seenId === seenId) return memo.view;
-    memo = { id, turns, topics, zone, day, olderBusy, near, seenId, view: talkView({ id, turns, topics, zone, now, olderBusy, near, seenId }) };
+    if (memo && memo.id === id && memo.turns === turns && memo.topics === topics && memo.zone === zone && memo.day === day && memo.olderBusy === olderBusy) return memo.view;
+    memo = { id, turns, topics, zone, day, olderBusy, view: talkView({ id, turns, topics, zone, now, olderBusy }) };
     return memo.view;
+  }
+
+  /**
+   * 描きに渡す会話の面（読めた会話だけ、行の形に below を足した新しい object。ほかはそのまま）。below は 下端の近くでない・最後の本物の行が返事・見た行より新しい が揃った時だけ。
+   * 「行が替わったか」の見比べと shownTalk には、足す前の行の形を使う
+   */
+  function withBelow(view, st) {
+    if (view.state !== "ready") return view;
+    const t = st.turns[view.id];
+    const turns = t && Array.isArray(t.turns) ? t.turns.filter((turn) => turn && typeof turn === "object") : [];
+    const seenId = st.seen ? st.seen[view.id] : undefined;
+    return { ...view, below: newBelow({ nearEnd: S.near !== false, turns, seenId }) };
   }
 
   /** 今の会話の行（読めていなければ null） */
@@ -252,7 +265,7 @@ export function createApp(env) {
       gate: st.conn === "auth",
       pref: S.pref,
       badges: null,
-      talk,
+      talk: talk === null ? null : withBelow(talk, st),
       on,
     });
     if (talk === null) {
