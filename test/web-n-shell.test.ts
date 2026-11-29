@@ -1,9 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import vm from "node:vm";
+import { stripJsComments } from "./helpers/css.ts";
+import { expand, find, one, textOf, type El, type Tree } from "./helpers/vnode.ts";
 
 // 新しい入口の骨（docs/plan/web-ui-home.md §4.5 の N0b）: 経路・明るさと色・状態の帯の字。部品は import して呼び、要素の木にして見る。
 // 入口（n-app.js）は画面に触るので Node では動かさない（動きは scripts/ui-shots.ts の新しい入口の段が見る）
@@ -36,6 +38,20 @@ const band = (await import(bandUrl)) as {
   BAND_HOLD_MS: number;
   bandOf: (o: unknown) => string | null;
 };
+
+// 部品（import して呼び、要素の木にして見る）
+type Fn = (props: Record<string, unknown>) => unknown;
+const load = async (name: string): Promise<Record<string, unknown>> => (await import(new URL(`../src/web/static/${name}`, import.meta.url).href)) as Record<string, unknown>;
+const { Icon, ICON_NAMES } = (await load("n-icon.js")) as { Icon: Fn; ICON_NAMES: readonly string[] };
+const { Tabs } = (await load("n-tabs.js")) as { Tabs: Fn };
+const { View, Push } = (await load("n-view.js")) as { View: Fn; Push: Fn };
+const { Picks } = (await load("n-pick.js")) as { Picks: Fn };
+const { Look } = (await load("n-look.js")) as { Look: Fn };
+const { Soon } = (await load("n-soon.js")) as { Soon: Fn };
+const { Gate } = (await load("n-gate.js")) as { Gate: Fn };
+const { Band } = band as unknown as { Band: Fn };
+const { Shell, TAB_TITLE } = (await load("n-shell.js")) as { Shell: Fn; TAB_TITLE: Record<string, string> };
+const MAIN = ((await load("n-calc.js")) as { MAIN: readonly string[] }).MAIN;
 
 const tab = (name: string, id: string | null = null): Route => ({ kind: "tab", tab: name, id });
 const push = (name: string, id: string | null = null): Route => ({ kind: "push", name, id });
@@ -198,4 +214,444 @@ test("web n-shell: 帯の字（表のとおり。auth と 5 秒未満の offline
     [{}, null],
   ];
   for (const [input, want] of cases) assert.equal(band.bandOf(input), want, JSON.stringify(input));
+  // 帯の部品: 字が在る時だけ、role=status の 1 本
+  const b = one(Band({ text: "再起動中です" }));
+  assert.equal(b.type, "div");
+  assert.deepEqual(classOf(b), ["n-band"]);
+  assert.equal(b.props.role, "status");
+  assert.equal(textOf(b), "再起動中です");
+  for (const text of [null, undefined, "", 1]) assert.deepEqual(expand(Band({ text })), [], String(text));
+});
+
+
+/** 要素の木を上から順に（自分も含む） */
+const walk = (t: Tree | Tree[]): El[] => (Array.isArray(t) ? t.flatMap(walk) : typeof t === "string" ? [] : [t, ...walk(t.children)]);
+const byType = (t: Tree | Tree[], type: string): El[] => walk(t).filter((e) => e.type === type);
+const classOf = (e: El): string[] => String(e.props.class ?? "").split(" ").filter((c) => c !== "");
+const useHref = (t: Tree | Tree[]): string[] => byType(t, "use").map((u) => String(u.props.href));
+const press = (e: El | undefined, name = "onClick", event: unknown = {}): void => {
+  assert.ok(e !== undefined, "押す物が無い");
+  const fn = e.props[name];
+  assert.equal(typeof fn, "function", `${e.type} に ${name} が無い`);
+  (fn as (ev: unknown) => void)(event);
+};
+const tabsOf = (props: Record<string, unknown>): El => one(Tabs(props));
+
+test("web n-shell: タブは 5 つで、今のタブに aria-current、名前とアイコンは表のとおり", () => {
+  assert.deepEqual([...MAIN], ["talk", "topics", "turn", "tasks", "notices"]);
+  for (const current of [...MAIN, "x", undefined]) {
+    const nav = tabsOf({ current, badges: null });
+    assert.equal(nav.type, "nav");
+    assert.deepEqual(classOf(nav), ["n-tabs"]);
+    assert.equal(nav.props["aria-label"], "画面の切り替え");
+    const buttons = nav.children as El[];
+    assert.equal(buttons.length, 5, String(current));
+    for (const b of buttons) {
+      assert.equal(b.type, "button");
+      assert.equal(b.props.type, "button");
+      assert.deepEqual(classOf(b), ["n-tab"]);
+    }
+    assert.deepEqual(buttons.map(textOf), ["会話", "話題", "次にやる事", "タスク", "通知"]);
+    assert.deepEqual(buttons.map((b) => useHref(b)), [["conv"], ["list"], ["next"], ["task"], ["bell"]].map((ids) => ids.map((id) => `/static/n-icons.svg#${id}`)));
+    for (const b of buttons) for (const svg of byType(b, "svg")) assert.deepEqual(classOf(svg), ["n-ic", "n-ic-tab"]);
+    assert.deepEqual(buttons.map((b) => b.props["aria-current"] ?? null), MAIN.map((id) => (id === current ? "page" : null)), String(current));
+    // 印が無い時は読み上げの名前を足さない（見える名前のまま）
+    for (const b of buttons) assert.equal(b.props["aria-label"], undefined);
+  }
+});
+
+test("web n-shell: タブの印: 番 0 件は「次にやる事」、1 件以上は数の札、タスクと通知は数と aria-label", () => {
+  const nav = tabsOf({ current: "talk", badges: { talk: { dot: true }, topics: { dot: true }, turn: { count: 3 }, tasks: { count: 2 }, notices: { count: 12 } } });
+  const [talk, topics, turn, tasks, notices] = nav.children as El[];
+  // 会話と話題の点は N0b では出さない
+  for (const b of [talk, topics]) {
+    assert.ok(b !== undefined);
+    assert.deepEqual([...find(b, "n-tab-pn"), ...find(b, "n-tab-c")], []);
+    assert.equal(b.props["aria-label"], undefined);
+  }
+  assert.ok(turn !== undefined && tasks !== undefined && notices !== undefined);
+  assert.equal(turn.props["aria-label"], "あなたの番 3 件");
+  assert.equal(textOf(turn), "3あなたの番");
+  assert.deepEqual(find(turn, "n-tab-pn").map((e) => [classOf(e), textOf(e)]), [[["n-tab-pn", "n-num"], "3"]]);
+  assert.deepEqual(useHref(turn), [], "数の札の時はアイコンを出さない");
+  assert.equal(tasks.props["aria-label"], "タスク 2 件");
+  assert.equal(textOf(tasks), "タスク2");
+  assert.deepEqual(find(tasks, "n-tab-c").map((e) => [classOf(e), textOf(e)]), [[["n-tab-c", "n-num"], "2"]]);
+  assert.equal(notices.props["aria-label"], "通知 12 件");
+  assert.deepEqual(find(notices, "n-tab-c").map(textOf), ["12"]);
+  assert.deepEqual(useHref(tasks), ["/static/n-icons.svg#task"]);
+  assert.deepEqual(useHref(notices), ["/static/n-icons.svg#bell"]);
+  // 1 件ちょうど
+  const single = tabsOf({ current: "talk", badges: { turn: { count: 1 }, tasks: { count: 1 }, notices: { count: 1 } } }).children as El[];
+  assert.deepEqual(single.map((b) => b.props["aria-label"] ?? null), [null, null, "あなたの番 1 件", "タスク 1 件", "通知 1 件"]);
+  // 0 件・形が違う・数でない: 印を 1 つも出さず、投げない
+  const BAD: unknown[] = [
+    null, undefined, {}, [], "x", 3,
+    { turn: { count: 0 }, tasks: { count: 0 }, notices: { count: 0 } },
+    { turn: { count: "3" }, tasks: { count: "2" }, notices: { count: "1" } },
+    { turn: { count: 1.5 }, tasks: { count: -1 }, notices: { count: Number.NaN } },
+    { turn: { count: Number.POSITIVE_INFINITY }, tasks: { count: null }, notices: {} },
+    { turn: 3, tasks: [2], notices: "1" },
+    { turn: null, tasks: undefined, notices: true },
+  ];
+  for (const badges of BAD) {
+    const buttons = tabsOf({ current: "turn", badges }).children as El[];
+    const label = JSON.stringify(badges) ?? String(badges);
+    assert.deepEqual(buttons.map(textOf), ["会話", "話題", "次にやる事", "タスク", "通知"], label);
+    assert.deepEqual(find(buttons, "n-tab-pn"), [], label);
+    assert.deepEqual(find(buttons, "n-tab-c"), [], label);
+    for (const b of buttons) assert.equal(b.props["aria-label"], undefined, label);
+    assert.deepEqual(useHref(buttons[2] ?? []), ["/static/n-icons.svg#next"], label);
+  }
+});
+
+test("web n-shell: タブを押すと onTab に id が渡る", () => {
+  for (const current of ["talk", "notices"]) {
+    const got: unknown[] = [];
+    const buttons = tabsOf({ current, badges: null, onTab: (id: unknown) => got.push(id) }).children as El[];
+    for (const b of buttons) press(b);
+    // 今のタブを押しても呼ぶ（どうするかは入口）
+    assert.deepEqual(got, [...MAIN], current);
+  }
+  // onTab が無くても投げない
+  for (const b of tabsOf({ current: "talk" }).children as El[]) press(b);
+  // inert は真のときだけ
+  assert.equal(tabsOf({ current: "talk", inert: true }).props.inert, true);
+  for (const inert of [false, undefined, 1, "true"]) assert.equal(tabsOf({ current: "talk", inert }).props.inert, false, String(inert));
+});
+
+test("web n-shell: 押して入る画面は dialog で、戻るに名前が在り、題と aria-labelledby がつながる", () => {
+  const calls: string[] = [];
+  const make = (leaving: unknown): El => one(Push({ title: "設定", leaving, onBack: () => calls.push("back"), onGone: () => calls.push("gone"), children: "中身" }));
+  const sec = make(false);
+  assert.equal(sec.type, "section");
+  assert.deepEqual(classOf(sec), ["n-push"]);
+  assert.equal(sec.props.role, "dialog");
+  assert.equal(sec.props["aria-modal"], "true");
+  assert.equal(sec.props["aria-labelledby"], "n-push-title");
+  const titles = byType(sec, "h1");
+  assert.equal(titles.length, 1);
+  assert.equal(titles[0]?.props.id, "n-push-title");
+  assert.deepEqual(classOf(titles[0] as El), ["n-view-title"]);
+  assert.equal(textOf(titles[0] as El), "設定");
+  // 戻るはアイコンだけ（字は出さず、名前は aria-label）
+  const back = find(sec, "n-back");
+  assert.equal(back.length, 1);
+  assert.equal(back[0]?.type, "button");
+  assert.equal(back[0]?.props.type, "button");
+  assert.equal(back[0]?.props["aria-label"], "戻る");
+  assert.equal(textOf(back[0] as El), "");
+  assert.deepEqual(useHref(back[0] as El), ["/static/n-icons.svg#back"]);
+  assert.deepEqual(byType(back[0] as El, "svg").map(classOf), [["n-ic", "n-ic-back"]]);
+  assert.equal(textOf(find(sec, "n-view-in")), "中身");
+  press(back[0]);
+  assert.deepEqual(calls, ["back"]);
+  // 入りの動きの終わりでは onGone を呼ばない
+  const self = { id: "self" };
+  press(sec, "onAnimationEnd", { target: self, currentTarget: self });
+  assert.deepEqual(calls, ["back"]);
+  // 出: クラスが付き、自分の動きの終わりで 1 回だけ onGone（中の要素の動きの終わりでは呼ばない）
+  const out = make(true);
+  assert.deepEqual(classOf(out), ["n-push", "n-push-out"]);
+  press(out, "onAnimationEnd", { target: { id: "child" }, currentTarget: self });
+  assert.deepEqual(calls, ["back"]);
+  press(out, "onAnimationEnd", { target: self, currentTarget: self });
+  assert.deepEqual(calls, ["back", "gone"]);
+  // 真でない leaving は入り
+  for (const leaving of [undefined, 1, "true"]) assert.deepEqual(classOf(make(leaving)), ["n-push"], String(leaving));
+  // 手が無くても投げない
+  const bare = one(Push({ title: "x", leaving: true }));
+  press(find(bare, "n-back")[0]);
+  press(bare, "onAnimationEnd", { target: self, currentTarget: self });
+  // View: 題が在れば頭、無ければ頭を出さない
+  const view = one(View({ title: "会話", children: "x" }));
+  assert.equal(view.type, "section");
+  assert.deepEqual(classOf(view), ["n-view"]);
+  assert.deepEqual(find(view, "n-view-title").map((e) => [e.type, textOf(e)]), [["h1", "会話"]]);
+  assert.equal(find(view, "n-view-head").length, 1);
+  assert.equal(textOf(find(view, "n-view-in")), "x");
+  for (const title of [undefined, null, ""]) assert.equal(find(one(View({ title, children: "x" })), "n-view-head").length, 0, String(title));
+});
+
+test("web n-shell: 選ぶ札はラジオで、選んだ物だけ checked、押すと id が渡る", () => {
+  const options = [{ id: "ai", label: "藍" }, { id: "wakatake", label: "若竹" }, { id: "kaki", label: "柿" }, { id: "nezumi", label: "鼠" }];
+  const got: unknown[] = [];
+  const set = one(Picks({ legend: "色", name: "n-color", value: "kaki", options, columns: 2, swatch: true, onPick: (id: unknown) => got.push(id) }));
+  assert.equal(set.type, "fieldset");
+  assert.deepEqual(classOf(set), ["n-picks"]);
+  assert.deepEqual(byType(set, "legend").map((e) => [classOf(e), textOf(e)]), [[["n-picks-legend"], "色"]]);
+  assert.deepEqual(find(set, "n-picks-in").map(classOf), [["n-picks-in", "n-picks-2"]]);
+  const labels = find(set, "n-pick");
+  assert.deepEqual(labels.map((e) => e.type), ["label", "label", "label", "label"]);
+  assert.deepEqual(labels.map(textOf), ["藍", "若竹", "柿", "鼠"]);
+  const inputs = byType(set, "input");
+  assert.deepEqual(inputs.map((e) => [e.props.type, e.props.name, e.props.value]), options.map((o) => ["radio", "n-color", o.id]));
+  assert.deepEqual(inputs.map((e) => e.props.checked), [false, false, true, false]);
+  // 札の字の面は input のすぐ後ろ（CSS の input:checked + .n-pick-face）
+  for (const l of labels) assert.deepEqual(l.children.map((c) => (typeof c === "string" ? c : classOf(c).join(" "))), ["n-pick-input", "n-pick-face"]);
+  assert.deepEqual(labels.map((l) => find(l, "n-pick-sw").map(classOf)), options.map((o) => [["n-pick-sw", `n-pick-sw-${o.id}`]]));
+  // 丸の中の印は check のアイコン（小さい方）
+  for (const l of labels) {
+    assert.deepEqual(useHref(find(l, "n-pick-sw")), ["/static/n-icons.svg#check"]);
+    assert.deepEqual(byType(find(l, "n-pick-sw"), "svg").map(classOf), [["n-ic", "n-ic-xs"]]);
+  }
+  for (const input of inputs) press(input, "onChange");
+  assert.deepEqual(got, ["ai", "wakatake", "kaki", "nezumi"]);
+  // 知らない id は丸を出さない。投げない
+  const odd = one(Picks({ legend: "x", name: "x", value: "q", options: [{ id: "q", label: "Q" }, null, { label: "id 無し" }, { id: 1, label: "数" }], swatch: true }));
+  assert.deepEqual(find(odd, "n-pick").map(textOf), ["Q"]);
+  assert.deepEqual(find(odd, "n-pick-sw"), []);
+  assert.deepEqual(byType(odd, "input").map((e) => e.props.checked), [true]);
+  press(byType(odd, "input")[0], "onChange");
+  // swatch が真でなければ丸を出さない。列は 2 のときだけ 2 列
+  assert.deepEqual(find(one(Picks({ legend: "x", name: "x", value: "ai", options, swatch: 1 })), "n-pick-sw"), []);
+  for (const columns of [1, undefined, 3, "2"]) assert.deepEqual(find(one(Picks({ legend: "x", name: "x", options, columns })), "n-picks-in").map(classOf), [["n-picks-in", "n-picks-1"]], String(columns));
+  for (const bad of [null, undefined, "x", {}]) assert.deepEqual(find(one(Picks({ legend: "x", name: "x", options: bad })), "n-pick"), [], String(bad));
+  // 値に合う札が無ければ、どれも checked でない
+  assert.deepEqual(byType(one(Picks({ legend: "x", name: "x", value: "none", options })), "input").map((e) => e.props.checked), [false, false, false, false]);
+});
+
+test("web n-shell: 設定は 明るさ 3 つ・色 4 つで、並びと名前は表のとおり", () => {
+  assert.deepEqual(pref.THEMES.map((t) => [t.id, t.label]), [["system", "OS に合わせる"], ["light", "ライト"], ["dark", "ダーク"]]);
+  assert.deepEqual(pref.COLORS.map((c) => [c.id, c.label]), [["ai", "藍"], ["wakatake", "若竹"], ["kaki", "柿"], ["nezumi", "鼠"]]);
+  const got: string[] = [];
+  const look = one(Look({ theme: "light", color: "nezumi", onTheme: (id: string) => got.push(`theme ${id}`), onColor: (id: string) => got.push(`color ${id}`) }));
+  assert.deepEqual(classOf(look), ["n-look"]);
+  const sets = byType(look, "fieldset");
+  assert.deepEqual(sets.map((s) => textOf(byType(s, "legend"))), ["明るさ", "色"]);
+  const [theme, color] = sets as [El, El];
+  assert.deepEqual(find(theme, "n-pick").map(textOf), ["OS に合わせる", "ライト", "ダーク"]);
+  assert.deepEqual(find(color, "n-pick").map(textOf), ["藍", "若竹", "柿", "鼠"]);
+  assert.deepEqual(find(theme, "n-picks-in").map(classOf), [["n-picks-in", "n-picks-1"]]);
+  assert.deepEqual(find(color, "n-picks-in").map(classOf), [["n-picks-in", "n-picks-2"]]);
+  assert.deepEqual(find(theme, "n-pick-sw"), []);
+  assert.equal(find(color, "n-pick-sw").length, 4);
+  // 2 つの組は別の名前（ラジオの組が混ざらない）
+  const names = sets.map((s) => [...new Set(byType(s, "input").map((e) => e.props.name))]);
+  assert.equal(names[0]?.length, 1);
+  assert.equal(names[1]?.length, 1);
+  assert.notEqual(names[0]?.[0], names[1]?.[0]);
+  assert.deepEqual(byType(theme, "input").map((e) => e.props.checked), [false, true, false]);
+  assert.deepEqual(byType(color, "input").map((e) => e.props.checked), [false, false, false, true]);
+  for (const input of byType(look, "input")) press(input, "onChange");
+  assert.deepEqual(got, ["theme system", "theme light", "theme dark", "color ai", "color wakatake", "color kaki", "color nezumi"]);
+  // 説明の文は足さない（札と見出しのほかに字が無い）
+  assert.equal(textOf(look), "明るさOS に合わせるライトダーク色藍若竹柿鼠");
+});
+
+/** Shell に渡す手（呼ばれた名前と引数を積む） */
+function shellOf(props: Record<string, unknown>): { tree: Tree[]; calls: string[] } {
+  const calls: string[] = [];
+  const on = Object.fromEntries(["tab", "look", "back", "gone", "theme", "color", "reopen"].map((k) => [k, (...args: unknown[]) => calls.push([k, ...args].join(" "))]));
+  const tree = expand(Shell({ route: tab("talk"), base: tab("talk"), leaving: false, band: null, gate: false, pref: { theme: "system", color: "ai" }, badges: null, on, ...props }));
+  return { tree, calls };
+}
+
+test("web n-shell: つなぎ直しの面は、タブも帯も出さない", () => {
+  for (const r of [tab("talk"), push("look")]) {
+    const { tree, calls } = shellOf({ gate: true, band: "再起動中です", route: r });
+    assert.equal(tree.length, 1);
+    const gate = tree[0] as El;
+    assert.equal(gate.type, "main");
+    assert.deepEqual(classOf(gate), ["n-gate"]);
+    for (const cls of ["n-shell", "n-tabs", "n-tab", "n-band", "n-push", "n-main", "n-view"]) assert.deepEqual(find(tree, cls), [], cls);
+    assert.deepEqual(find(gate, "n-gate-title").map((e) => [e.type, textOf(e)]), [["h1", "つなぎ直してください"]]);
+    assert.equal(textOf(find(gate, "n-gate-text")), "この端末の確認が切れました。開き直すと戻ります。");
+    const btn = find(gate, "n-gate-btn");
+    assert.deepEqual(btn.map((e) => [e.type, e.props.type, textOf(e)]), [["button", "button", "開き直す"]]);
+    press(btn[0]);
+    assert.deepEqual(calls, ["reopen"]);
+  }
+  // 真のときだけ
+  assert.equal(find(shellOf({ gate: 1 }).tree, "n-gate").length, 0);
+  // 手が無くても投げない
+  press(find(expand(Gate({})), "n-gate-btn")[0]);
+});
+
+test("web n-shell: 押して入る画面が出ている間、下の面とタブは inert", () => {
+  // タブ: 帯（在れば）→ 面 → タブ。押して入る画面は無い
+  const plain = shellOf({ band: "再起動中です", route: tab("tasks"), base: tab("tasks") });
+  const root = one(plain.tree as unknown);
+  assert.deepEqual(classOf(root), ["n-shell"]);
+  assert.deepEqual(root.children.map((c) => (typeof c === "string" ? c : classOf(c)[0])), ["n-band", "n-main", "n-tabs"]);
+  const main = find(root, "n-main")[0] as El;
+  assert.equal(main.type, "main");
+  assert.equal(main.props.inert, false);
+  assert.equal(find(root, "n-tabs")[0]?.props.inert, false);
+  assert.deepEqual(byType(root, "section").filter((s) => s.props.role === "dialog"), []);
+  // 面の題は下のタブの名前、中身は仮の面
+  assert.equal(textOf(find(main, "n-view-title")), "タスク");
+  assert.deepEqual(find(root, "n-tab").map((b) => b.props["aria-current"] ?? null), [null, null, null, "page", null]);
+  assert.equal(textOf(find(main, "n-soon-text")), "この画面は準備中です。");
+  assert.deepEqual(find(main, "n-soon-link").map((a) => [a.type, a.props.href, textOf(a)]), [["a", "/", "今までの画面を開く"]]);
+  assert.deepEqual(find(main, "n-soon-btn").map((b) => [b.type, b.props.type, textOf(b)]), [["button", "button", "設定"]]);
+  press(find(main, "n-soon-btn")[0]);
+  press(find(root, "n-tab")[1]);
+  assert.deepEqual(plain.calls, ["look", "tab topics"]);
+  // 仮の面の手が無くても投げない
+  press(find(expand(Soon({})), "n-soon-btn")[0]);
+  // 帯が無ければ出さない
+  assert.deepEqual(one(shellOf({}).tree as unknown).children.map((c) => (typeof c === "string" ? c : classOf(c)[0])), ["n-main", "n-tabs"]);
+  // 題は 5 つのタブで違う（あなたの番は 0 件でも「あなたの番」）
+  assert.deepEqual(TAB_TITLE, { talk: "会話", topics: "話題", turn: "あなたの番", tasks: "タスク", notices: "通知" });
+  const titles: Record<string, string> = TAB_TITLE;
+  for (const id of MAIN) assert.equal(textOf(find(shellOf({ route: tab(id), base: tab(id) }).tree, "n-view-title")), titles[id], id);
+  // 知らない base は会話
+  assert.equal(textOf(find(shellOf({ base: { kind: "tab", tab: "x", id: null } }).tree, "n-view-title")), "会話");
+  // 押して入る画面（設定）: 裏の面とタブが inert、下のタブは base のまま
+  const look = shellOf({ route: push("look"), base: tab("notices"), pref: { theme: "dark", color: "kaki" } });
+  const lroot = one(look.tree as unknown);
+  assert.equal(find(lroot, "n-main")[0]?.props.inert, true);
+  assert.equal(find(lroot, "n-tabs")[0]?.props.inert, true);
+  assert.equal(textOf(find(find(lroot, "n-main"), "n-view-title")), "通知");
+  assert.deepEqual(find(lroot, "n-tab").map((b) => b.props["aria-current"] ?? null), [null, null, null, null, "page"]);
+  const dialog = find(lroot, "n-push");
+  assert.equal(dialog.length, 1);
+  assert.equal(dialog[0]?.props.role, "dialog");
+  assert.deepEqual(classOf(dialog[0] as El), ["n-push"]);
+  assert.equal(textOf(byType(dialog, "h1")), "設定");
+  assert.deepEqual(byType(dialog, "input").filter((e) => e.props.checked === true).map((e) => e.props.value), ["dark", "kaki"]);
+  press(find(dialog, "n-back")[0]);
+  for (const input of byType(dialog, "input")) press(input, "onChange");
+  assert.deepEqual(look.calls, ["back", "theme system", "theme light", "theme dark", "color ai", "color wakatake", "color kaki", "color nezumi"]);
+  // 出の最中はクラスが付き、出の動きが終わると on.gone
+  const leaving = shellOf({ route: push("look"), leaving: true });
+  const out = find(leaving.tree, "n-push");
+  assert.deepEqual(out.map(classOf), [["n-push", "n-push-out"]]);
+  const self = {};
+  press(out[0], "onAnimationEnd", { target: self, currentTarget: self });
+  assert.deepEqual(leaving.calls, ["gone"]);
+  // 話題を始める・場所を替える: 題と「準備中」の文だけ
+  for (const [r, title] of [[push("new"), "話題を始める"], [push("place", "3"), "場所を替える"]] as const) {
+    const s = one(shellOf({ route: r, base: tab("talk") }).tree as unknown);
+    const d = find(s, "n-push");
+    assert.equal(textOf(byType(d, "h1")), title);
+    assert.equal(textOf(find(d, "n-view-in")), "この画面は準備中です。");
+    assert.deepEqual(byType(d, "input"), []);
+    assert.equal(find(s, "n-main")[0]?.props.inert, true);
+    assert.equal(find(s, "n-tabs")[0]?.props.inert, true);
+  }
+  // 知らない押して入る画面・legacy は出さない
+  for (const r of [push("x"), LEGACY]) {
+    const s = one(shellOf({ route: r }).tree as unknown);
+    assert.deepEqual(find(s, "n-push"), [], JSON.stringify(r));
+    assert.equal(find(s, "n-main")[0]?.props.inert, false);
+  }
+});
+
+test("web n-shell: アイコンの id の表と n-icons.svg の symbol が同じ集まり", () => {
+  const svg = read("n-icons.svg");
+  const ids = [...svg.matchAll(/<symbol id="([^"]+)"/g)].map((m) => m[1] ?? "");
+  assert.deepEqual([...ids].sort(), [...ICON_NAMES].sort());
+  assert.equal(new Set(ids).size, ids.length, "同じ id が 2 つ");
+  assert.deepEqual([...ICON_NAMES], ["conv", "list", "next", "task", "bell", "back", "check"]);
+  // 中身: symbol は 24 の格子で、色と太さを書かない。script・on…=・外を指す href が無い
+  assert.equal(svg.match(/<symbol\b/g)?.length, ids.length);
+  for (const m of svg.matchAll(/<symbol\b[^>]*>/g)) assert.match(m[0], /^<symbol id="[a-z]+" viewBox="0 0 24 24">$/, m[0]);
+  assert.doesNotMatch(svg, /<script|\son[a-z]+=|href="http|xlink:href|\b(?:fill|stroke|stroke-width|style)=/i);
+  assert.match(svg, /<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg">/);
+  // Icon: 表に無い名前は描かない。大きさは決まったクラスだけ（知らない字は無しと同じ）
+  for (const name of [...ICON_NAMES]) {
+    const el = one(Icon({ name }));
+    assert.equal(el.type, "svg");
+    assert.equal(el.props["aria-hidden"], "true");
+    assert.equal(el.props.focusable, "false");
+    assert.deepEqual(classOf(el), ["n-ic"]);
+    assert.deepEqual(useHref(el), [`/static/n-icons.svg#${name}`]);
+  }
+  for (const name of ["x", "", undefined, "toString", "constructor"]) assert.deepEqual(expand(Icon({ name })), [], String(name));
+  const sizes: Array<[unknown, string[]]> = [
+    [undefined, ["n-ic"]], ["tab", ["n-ic", "n-ic-tab"]], ["back", ["n-ic", "n-ic-back"]], ["s", ["n-ic", "n-ic-s"]], ["xs", ["n-ic", "n-ic-xs"]],
+    ["m", ["n-ic"]], ["xl", ["n-ic"]], ["toString", ["n-ic"]], [1, ["n-ic"]],
+  ];
+  for (const [size, want] of sizes) assert.deepEqual(classOf(one(Icon({ name: "bell", size }))), want, String(size));
+});
+
+/** JS の字の部分（"…"・'…'・テンプレートの ${…} の外の字）。${…} の中は JS として読み直す（入れ子のテンプレートも）。コメントは先に剥がす */
+function literalTexts(js: string): string[] {
+  const src = stripJsComments(js);
+  const out: string[] = [];
+  /** ${ に入った時の、波括弧の深さ */
+  const holes: number[] = [];
+  let depth = 0;
+  /** テンプレートの字を、閉じの ` か ${ まで読む。返すのは続きの位置 */
+  const template = (from: number): number => {
+    let buf = "";
+    for (let j = from; j < src.length; j++) {
+      const ch = src[j];
+      if (ch === "\\") {
+        buf += src[j + 1] ?? "";
+        j++;
+      } else if (ch === "`") {
+        out.push(buf);
+        return j + 1;
+      } else if (ch === "$" && src[j + 1] === "{") {
+        out.push(buf);
+        holes.push(depth);
+        depth++;
+        return j + 2;
+      } else buf += ch;
+    }
+    out.push(buf);
+    return src.length;
+  };
+  let i = 0;
+  while (i < src.length) {
+    const ch = src[i];
+    if (ch === '"' || ch === "'") {
+      let buf = "";
+      let j = i + 1;
+      for (; j < src.length && src[j] !== ch; j++) {
+        if (src[j] === "\\") {
+          buf += src[j + 1] ?? "";
+          j++;
+        } else buf += src[j];
+      }
+      out.push(buf);
+      i = j + 1;
+    } else if (ch === "`") i = template(i + 1);
+    else if (ch === "{") {
+      depth++;
+      i++;
+    } else if (ch === "}") {
+      depth--;
+      if (holes.length > 0 && holes[holes.length - 1] === depth) {
+        holes.pop();
+        i = template(i + 1);
+      } else i++;
+    } else i++;
+  }
+  return out;
+}
+
+test("web n-shell: 部品は hook を使わず、画面の語に「！」と英語の決まり文句が無い", () => {
+  const N_JS = readdirSync(STATIC_DIR).filter((n) => /^n-.*\.js$/.test(n)).sort();
+  const HOOK = /\buse(?:State|Effect|LayoutEffect|Ref|Memo|Callback|Reducer|Context|Id|ImperativeHandle|DebugValue|ErrorBoundary)\b/;
+  // test/web-static.test.ts の画面の言葉の見張り（二重引用符だけを見る）と同じ語を、一重引用符・テンプレートの字にも当てる
+  const TOOL_NAME = /\b[a-z]+_(add|list|complete|update|report|open|save|search|get|delete|forget|files|set|cancel)\b/;
+  const HTTP_STATUS = /^[1-5]\d\d\s*[:：]|[（(][1-5]\d\d[）)]|\bHTTP\b/;
+  const AVOID = /送信|キャンセル|クローズ|\bOK\b|--json|SELF_AGENT_|settings\.json/;
+  for (const name of N_JS) assert.doesNotMatch(stripJsComments(read(name)), HOOK, name);
+  // 字を見るのは画面を描く物（c-lib.js を読む n-*.js = 部品と入口）。計算とデータ層（n-calc・n-text・n-store）は画面の語を持たない（正規表現の ` も読み違える）
+  const DRAW = N_JS.filter((name) => /from "\.\/c-lib\.js"/.test(read(name)));
+  assert.deepEqual(DRAW.filter((name) => ["n-calc.js", "n-text.js", "n-store.js", "n-boot.js", "n-route.js", "n-pref.js"].includes(name)), []);
+  for (const name of ["n-app.js", "n-tabs.js", "n-view.js", "n-pick.js", "n-look.js", "n-band.js", "n-gate.js", "n-soon.js", "n-shell.js", "n-icon.js"]) assert.ok(DRAW.includes(name), name);
+  for (const name of DRAW) {
+    const js = read(name);
+    for (const text of literalTexts(js)) {
+      assert.doesNotMatch(text, /[！!]/, `${name}: ${text}`);
+      assert.doesNotMatch(text, TOOL_NAME, `${name}: ${text}`);
+      assert.doesNotMatch(text, HTTP_STATUS, `${name}: ${text}`);
+      assert.doesNotMatch(text, AVOID, `${name}: ${text}`);
+    }
+  }
+  // 部品の画面の語は literalTexts が拾う（拾えていなければ見張りが空回りする）
+  const texts = (name: string): string => literalTexts(read(name)).join("\n");
+  assert.match(texts("n-soon.js"), /この画面は準備中です。/);
+  assert.match(texts("n-view.js"), /aria-label="戻る"/);
+  assert.match(texts("n-band.js"), /再起動中です/);
+  // 見張りが効く事: 一重引用符・テンプレートの字・入れ子のテンプレートを拾い、${…} の中の JS とコメントは拾わない
+  const sample = "// 'コメント！'\nconst a = 'はい！';\nconst b = html`<p>${x ? \"OK\" : html`<i>あ!</i>`}</p>${!y && { k: 1 }}末尾`;\nif (!z) {}";
+  assert.deepEqual(literalTexts(sample), ["はい！", "<p>", "OK", "<i>あ!</i>", "</p>", "末尾"]);
+  assert.match("useState(0)", HOOK);
 });

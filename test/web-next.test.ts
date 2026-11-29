@@ -380,6 +380,7 @@ test("web next: n-base.css のセレクタは決めた一覧だけ。ほかの n
   const base = parseCss(read("n-base.css"));
   assert.deepEqual(base.map((r) => r.selectors.join(", ")), [
     "html", "*, *::before, *::after", "body", "button, input, textarea", "button", "input, textarea", ":focus-visible", "[hidden]", ".n-vh", ".n-num",
+    ".n-ic", ".n-ic-tab", ".n-ic-back", ".n-ic-s", ".n-ic-xs",
   ]);
   for (const r of base) assert.deepEqual(r.at, [], r.selectors.join(", "));
   for (const name of PART_CSS.filter((n) => n !== "n-base.css")) assert.deepEqual(selectorProblems(name, read(name)), [], name);
@@ -547,6 +548,14 @@ test("web next: test/helpers/css.ts の写しは、test/web-components.test.ts �
     "COLOR_VALUE", "CssRule", "FINE", "UNIT_NUMBER", "classesInJs", "classesInSelector", "contrast", "importsOf", "luminance", "nestSelectors", "parseCss", "squash",
     "stripCssComments", "stripJsComments", "varsIn",
   ]);
+  for (const name of names) assert.equal(declText(copy, name), declText(original, name), `${name}: 元と違う。test/web-components.test.ts から写し直す`);
+});
+
+test("web next: test/helpers/vnode.ts の写しは、test/web-components.test.ts の同じ名前の物と同じ字", () => {
+  const copy = readFileSync(join(ROOT, "test/helpers/vnode.ts"), "utf8");
+  const original = readFileSync(join(ROOT, "test/web-components.test.ts"), "utf8");
+  const names = [...copy.matchAll(/^export (?:const|function|type) (\w+)/gm)].map((m) => m[1] ?? "");
+  assert.deepEqual([...names].sort(), ["El", "Fn", "Tree", "VNode", "expand", "find", "one", "textOf"]);
   for (const name of names) assert.equal(declText(copy, name), declText(original, name), `${name}: 元と違う。test/web-components.test.ts から写し直す`);
 });
 

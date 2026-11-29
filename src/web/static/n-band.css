@@ -1,0 +1,13 @@
+/* 新しい入口の状態の帯（n-band.js。docs/plan/web-ui-home.md §4.5 の N0b）。数と色は n-tokens.css のトークンだけ */
+.n-band {
+  height: var(--h-band);
+  padding: 0 var(--gr) 0 var(--gl);
+  background: var(--ink);
+  color: var(--ground);
+  font-size: var(--t-s);
+  line-height: var(--h-band);
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

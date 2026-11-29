@@ -1,0 +1,6 @@
+/* 新しい入口の設定の中身（n-look.js。docs/plan/web-ui-home.md §4.5 の N0b）。札は n-pick.css */
+.n-look {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s5);
+}
