@@ -773,3 +773,95 @@ test("n-run: 同じ入力なら面の形を作り直さない", async () => {
   assert.notEqual(t.last().talk, talk);
   assert.equal(t.last().talk.rows.length, 3);
 });
+
+test("n-run: 面の形は、ゾーンが届いた・日付が替わった・会話が替わった時に作り直す", async () => {
+  // 知らせの時刻はゾーンと今の日付で字が替わる
+  const w = talkWorld();
+  w.db["7"] = [row(10, "notice", "記録を読み直しました", { at: "2026-11-29T00:00:00.000Z" })];
+  let zone: string | null = null;
+  w.routes["/api/status"] = () => ({ status: 200, body: { stopping: false, github: { enabled: false }, ...(zone === null ? {} : { timeZone: zone }) } });
+  const t = boot({ hash: "#/ch/7" }, w.routes);
+  await flush();
+  const first = t.last().talk;
+  assert.equal(first.state, "ready");
+  // ゾーンが後から届いた（届く前のブラウザの既定と同じ日付でも、時刻の字が替わるので作り直す）
+  zone = "Asia/Tokyo";
+  await t.clock.advance(POLL.STATUS);
+  const zoned = t.last().talk;
+  assert.notEqual(zoned, first);
+  assert.equal(zoned.rows[0].time, "09:00");
+  // 日付が替わった（予約は鳴らさずに時刻だけ進め、ほかの理由で描き直す）
+  t.clock.late(24 * 3600 * 1000);
+  t.app.kept(null);
+  const later = t.last().talk;
+  assert.notEqual(later, zoned);
+  assert.equal(later.rows[0].time, "11/29(日) 09:00");
+
+  // 会話が替わった: どちらも読めていない 2 つを続けて開くと、前の題が残らない
+  const u = talkWorld();
+  u.routes["/api/channels/5/turns"] = { status: 503, body: { error: "x" } };
+  u.routes["/api/channels/7/turns"] = { status: 503, body: { error: "x" } };
+  const v = boot({ hash: "#/ch/5" }, u.routes);
+  await flush();
+  assert.deepEqual([v.last().talk.state, v.last().talk.title], ["wait", "月ごとの集計"]);
+  v.nav.type("#/ch/7");
+  v.app.routeChanged();
+  assert.deepEqual([v.last().talk.id, v.last().talk.state, v.last().talk.title], ["7", "wait", "庭の水やり"]);
+});
+
+test("n-run: 設定を閉じながら別の会話へ移る時は、題へ焦点を動かさない", async () => {
+  const t = boot({ hash: "#/ch/5" }, talkWorld().routes);
+  await flush();
+  t.last().on.look();
+  // 設定が出ている間に hash で別の会話へ: 出の動きを挟み、終わったら焦点は戻る（題へは動かさない）
+  t.nav.type("#/ch/7");
+  t.app.routeChanged();
+  assert.equal(t.last().leaving, true);
+  assert.equal(t.last().talk.id, "7");
+  t.last().on.gone();
+  assert.deepEqual(t.last().route, tab("talk", "7"));
+  assert.equal(t.page.focusTitles, 0);
+  assert.equal(t.page.backFocuses, 1);
+});
+
+test("n-run: 消えた話題は最後に開いていた話題として覚えない", async () => {
+  // 開いた後に消えた話題と分かった: そのままほかのタブへ行って帰ると右腕
+  const u = boot({ hash: "#/ch/404" }, talkWorld().routes);
+  await flush();
+  assert.equal(u.last().talk.state, "missing");
+  u.last().on.tab("tasks");
+  u.last().on.tab("talk");
+  assert.deepEqual(u.nav.replaces.at(-1), { mark: null, hash: "" });
+  await flush();
+  assert.deepEqual([u.last().talk.id, u.last().talk.state], [HAND, "ready"]);
+  const t = boot({ hash: "#/ch/404" }, talkWorld().routes);
+  await flush();
+  assert.equal(t.last().talk.state, "missing");
+  // 設定を開いて閉じても（経路が #/ch/404 のまま読み直されても）覚えない
+  t.last().on.look();
+  t.last().on.back();
+  t.app.routeChanged();
+  t.last().on.gone();
+  assert.deepEqual(t.last().route, tab("talk", "404"));
+  t.last().on.tab("tasks");
+  t.last().on.tab("talk");
+  assert.deepEqual(t.nav.replaces.at(-1), { mark: null, hash: "" });
+  await flush();
+  assert.deepEqual([t.last().talk.id, t.last().talk.state], [HAND, "ready"]);
+});
+
+test("n-run: 空の経路の右腕へ戻った後は、ほかのタブから帰っても右腕", async () => {
+  const t = boot({}, talkWorld().routes);
+  await flush();
+  // 札で話題へ → 戻るで空の経路（右腕）→ ほかのタブ → 会話のタブ: 最後に開いていたのは右腕
+  pressIn(t, "n-ref");
+  await flush();
+  t.nav.back();
+  t.app.routeChanged();
+  await flush();
+  assert.equal(t.last().talk.id, HAND);
+  t.last().on.tab("tasks");
+  t.last().on.tab("talk");
+  assert.deepEqual(t.nav.replaces.at(-1), { mark: null, hash: "" });
+  assert.equal(t.last().talk.id, HAND);
+});

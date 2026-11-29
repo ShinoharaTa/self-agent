@@ -38,10 +38,8 @@ export function createApp(env) {
     offlineAt: null,
     /** offline のまま BAND_HOLD_MS のタイマーが鳴った（時計の進み方によらず、鳴ったら帯を出す） */
     offlineHeld: false,
-    /** 会話のタブの経路の id（最後に決まった物。空の経路 = 右腕は null）。ほかのタブから会話のタブへ戻る時に開く */
+    /** 会話のタブの経路の id（最後に決まった物。空の経路 = 右腕と、消えた話題の面を描いた会話は null）。ほかのタブから会話のタブへ戻る時に開く */
     talkId: null,
-    /** 前の sync で会話のタブが下に在ったか */
-    onTalk: false,
   };
   let leaveTimer = null;
   let bandTimer = null;
@@ -80,23 +78,34 @@ export function createApp(env) {
     return base.tab === "talk" ? base : null;
   }
 
+  /** 会話のタブの経路の id を、最後に開いていた会話として覚える（消えた話題の面を描いた会話は覚えず null。消えた話題に貼り付かない） */
+  function remember(id) {
+    const t = id === null ? null : store.get().turns[id];
+    S.talkId = t && t.missing ? null : id;
+  }
+
   /**
-   * 開いている会話を経路と一覧から決め直し、購読と読む種類を合わせる（経路が変わった・一覧が届いた・つながりが変わった時に呼ぶ）。
-   * 前の会話の購読を外してから need を入れ替える。会話のタブに居たまま、タブの上で会話が替わったら true（呼ぶ側が描いた後に題へ焦点）
+   * 開いている会話を経路と一覧から決め直し、購読と読む種類を合わせる（経路が変わった・一覧が届いた時に呼ぶ）。
+   * 前の会話の購読を外してから need を入れ替える。会話のタブに居たまま、タブの上で会話が替わったら true（呼ぶ側が描いた後に題へ焦点）。
+   * 前の会話（prev）が在るのは会話のタブが下に在った時だけなので、ほかのタブから戻った時は false
    */
   function sync() {
     const base = talkBase();
-    if (base) S.talkId = base.id;
+    if (base) remember(base.id);
     const id = base ? (base.id !== null ? base.id : handChannel(store.get().topics)) : null;
     const prev = talkSub ? talkSub.id : null;
     if (prev !== id) {
       if (talkSub) talkSub.off();
-      talkSub = id === null ? null : { id, off: store.subscribe("turns:" + id, draw) };
+      talkSub = id === null ? null : { id, off: store.subscribe("turns:" + id, () => turnsChanged(id)) };
     }
     store.need(id === null ? ["status", "topics"] : ["status", "topics", "turns:" + id]);
-    const was = S.onTalk;
-    S.onTalk = base !== null;
-    return was && base !== null && prev !== null && prev !== id && S.route.kind === "tab" && S.next === null;
+    return base !== null && prev !== null && prev !== id && S.route.kind === "tab" && S.next === null;
+  }
+
+  /** 今の会話の行が変わった: 消えた話題になったら覚えた会話から外し、描く */
+  function turnsChanged(id) {
+    if (S.talkId === id) remember(id);
+    draw();
   }
 
   /** 会話の面の形（talk の入力が前と同じ object・同じ id・同じゾーン・同じ日なら、前の結果をそのまま返す） */
@@ -287,7 +296,6 @@ export function createApp(env) {
         clock.clear(bandTimer);
         bandTimer = null;
       }
-      sync();
       draw();
     });
     store.subscribe("status", draw);

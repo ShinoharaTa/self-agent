@@ -77,7 +77,7 @@ function declsFor(selector: string, wide: boolean): Map<string, string> {
   return out;
 }
 
-test("n-md.css: 改行・表の見出しの字・行の積み・見出しの行の隠し方・揃え・字下げの宣言", () => {
+test("n-md.css: 改行・表の見出しの字・行の積み・見出しの行の隠し方・揃え・字下げ・箇条書きの印の宣言", () => {
   // 段落は改行を保つ
   assert.equal(declsFor(".n-md-p", false).get("white-space"), "pre-wrap");
   // 狭い幅のセルの前の字は、JS がセルに付ける属性から取る
@@ -105,6 +105,10 @@ test("n-md.css: 改行・表の見出しの字・行の積み・見出しの行�
   ]);
   // 箇条書きの字下げはトークン（入れ子も同じクラスなので同じ値）
   for (const sel of [".n-md-ul", ".n-md-ol"]) assert.equal(declsFor(sel, false).get("padding-inline-start"), "var(--s5)", sel);
+  // 箇条書きの印は置き場によらず 1 段目が黒丸・入れ子が白丸（会話の行の ol の中でも同じ）。番号付きは既定のまま
+  assert.equal(declsFor(".n-md-ul", false).get("list-style-type"), "disc");
+  assert.equal(declsFor(".n-md-ul .n-md-ul", false).get("list-style-type"), "circle");
+  assert.equal(declsFor(".n-md-ol", false).get("list-style-type"), undefined);
 });
 
 // ===== n-md =====

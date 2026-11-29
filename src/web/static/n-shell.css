@@ -5,6 +5,7 @@
   height: 100%;
   overflow-x: clip;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr) auto;
   padding-top: var(--safe-t);
 }

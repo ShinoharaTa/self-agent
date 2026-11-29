@@ -6,6 +6,8 @@ import { dayText, stamp } from "./n-time.js";
 
 /** 終わり方の文（src/app/progress.ts の progressEndText と同じ。chat.js の OUTCOME_LABEL の写し） */
 const OUTCOME_LABEL = Object.freeze({ done: "完了", max_turns: "手順の上限で止まりました", aborted: "中断しました", failed: "止まりました" });
+/** 知らない終わり方の文（chat.js の endText と同じ） */
+const OTHER_LABEL = "終わりました";
 /** 止まった印を付ける終わり方 */
 const STOP = Object.freeze(["max_turns", "failed"]);
 /** 話題の状態の語（chat.js の STATE_LABEL の写し） */
@@ -49,13 +51,16 @@ function elapsed(ms) {
   return Math.floor(sec / 60) + " 分 " + (sec % 60) + " 秒";
 }
 
-/** 終わり方の 1 行（{ tone, text, steps }）。outcome が無い・知らない・done で手順 0 なら null */
+/**
+ * 終わり方の 1 行（{ tone, text, steps }）。outcome が無い・done で手順 0 なら null。
+ * 知らない outcome は今の画面と同じ「終わりました」（印なし）で、手順も出す（サーバーが終わり方を足しても、手順ごと黙って消えない）
+ */
 function endOf(turn) {
   const outcome = turn.outcome;
-  if (typeof outcome !== "string" || !Object.hasOwn(OUTCOME_LABEL, outcome)) return null;
+  if (outcome === undefined || outcome === null) return null;
   const steps = Array.isArray(turn.steps) ? turn.steps.filter((s) => typeof s === "string") : [];
   if (outcome === "done" && steps.length === 0) return null;
-  const label = OUTCOME_LABEL[outcome];
+  const label = typeof outcome === "string" && Object.hasOwn(OUTCOME_LABEL, outcome) ? OUTCOME_LABEL[outcome] : OTHER_LABEL;
   const text = typeof turn.durationMs === "number" && typeof turn.toolCalls === "number" ? label + "（" + elapsed(turn.durationMs) + "・ツール " + turn.toolCalls + " 回）" : label;
   return { tone: STOP.includes(outcome) ? "stop" : "plain", text, steps };
 }
