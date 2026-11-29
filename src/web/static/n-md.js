@@ -45,8 +45,8 @@ function list(block, names, nested) {
     item && typeof item === "object" ? html`<li>${inline(item.text, names)}${nested ? null : list(item.children, names, true)}</li>` : null,
   );
   if (block.ordered !== true) return html`<ul class="n-md-ul">${items}</ul>`;
-  // 1 から始まる番号は属性を付けない
-  const start = Number.isInteger(block.start) && block.start !== 1 ? block.start : undefined;
+  // 番号は 1 の時もそのまま渡す（同じ位置の ol の start を外すと、Preact が空の字を書いて 0 から数える）。整数でなければ属性なし
+  const start = Number.isInteger(block.start) ? block.start : undefined;
   return html`<ol class="n-md-ol" start=${start}>${items}</ol>`;
 }
 
