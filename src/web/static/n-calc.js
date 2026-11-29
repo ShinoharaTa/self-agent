@@ -135,16 +135,15 @@ export const PINCH_SLACK = 0.01;
 export const PINCH_RECHECK_MS = 250;
 
 /**
- * 見えている高さ（visualViewport の height）・その幅で見た最大の高さ full・scale から、根に書く物。
- * ピンチで広げている最中か、数でない・有限でない値が在れば null（何も書かない）。キーボードの分 縮んでいれば { h: 丸めた高さ, kb: true }、ほかは { h: null, kb: false }
+ * 見えている所（visualViewport の height・offsetTop の top）・その幅で見た最大の高さ full・scale から、根に書く物。
+ * ピンチで広げている最中か、数でない・有限でない値が在れば null（何も書かない）。ほかは { h: 丸めた高さ, top: 丸めた上のずれ, kb: キーボードの分 縮んでいるか }
  */
 export function viewFit(o) {
   if (o === null || typeof o !== "object") return null;
-  const { height, full, scale } = o;
-  if (![height, full, scale].every((v) => typeof v === "number" && Number.isFinite(v))) return null;
+  const { height, top, full, scale } = o;
+  if (![height, top, full, scale].every((v) => typeof v === "number" && Number.isFinite(v))) return null;
   if (Math.abs(scale - 1) > PINCH_SLACK) return null;
-  if (height < full - KEYBOARD_MIN_PX) return { h: Math.round(height), kb: true };
-  return { h: null, kb: false };
+  return { h: Math.round(height), top: Math.round(top), kb: height < full - KEYBOARD_MIN_PX };
 }
 
 /** 「↓ 新しい返事」を出すか: 最後の行の近くに居ない時、最後の本物の行が owner でなく、seenId より新しい */

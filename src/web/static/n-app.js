@@ -132,17 +132,23 @@ const app = createApp({
       const el = document.activeElement;
       return !!el && el.classList.contains("n-compose-ta");
     },
-    /** 見えている所の大きさと拡大（測るだけ。visualViewport が無ければ null） */
+    /** 見えている所の大きさ・上のずれ・拡大（測るだけ。visualViewport が無ければ null） */
     view() {
       const vv = window.visualViewport;
-      return vv ? { height: vv.height, width: vv.width, scale: vv.scale } : null;
+      return vv ? { height: vv.height, width: vv.width, top: vv.offsetTop, scale: vv.scale } : null;
     },
-    /** 見えている高さを根に書く（h が null なら外す）。kb の間は根に data-kb（n-tokens.css が下の安全域を足さない） */
+    /** 見えている高さと上のずれを根に書く（null なら全部 外す）。kb の間は箱（#n-root）に data-kb（n-app.css が見えている所に置き、n-tokens.css が下の安全域を足さない） */
     fit(f) {
-      if (f.h === null) root.style.removeProperty("--vvh");
-      else root.style.setProperty("--vvh", f.h + "px");
-      if (f.kb) root.setAttribute("data-kb", "");
-      else root.removeAttribute("data-kb");
+      if (f === null) {
+        root.style.removeProperty("--vvh");
+        root.style.removeProperty("--vvt");
+        box.removeAttribute("data-kb");
+        return;
+      }
+      root.style.setProperty("--vvh", f.h + "px");
+      root.style.setProperty("--vvt", f.top + "px");
+      if (f.kb) box.setAttribute("data-kb", "");
+      else box.removeAttribute("data-kb");
     },
     /** ずらされたページを上へ戻す（ずれていなければ何もしない） */
     pin() {

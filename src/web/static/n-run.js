@@ -10,8 +10,9 @@
 // 押した瞬間に欄を空にして仮の行を出し、下端へ送る。送れなかったら文を欄に戻し（送っている間に打った字はその後ろ）、その会話の知らせに理由を 1 行。textarea は制御せず、字を書くのは page.draft だけ
 // 枠の高さと焦点（§4.6 の N1b-3）: 箱の高さが scroll 無しに替わる時（打つ・知らせ・下のタブ・窓の大きさ）は、替わる前に下端の近くに居たなら下端へ付け直し、居なかったなら測り直すだけ（settle）。
 // タッチが主の端末で入力欄に焦点が在る間は下のタブを隠す（PC は隠さない）。焦点が失われた時だけ行き先を決める（page.refocus）。タッチが主の端末では、配線から入力欄へ焦点を送らない（キーボードを勝手に出さない）
-// ソフトキーボード（§4.6 の N1b-4。今の画面の fitViewport と同じ見方）: タッチが主の端末で、見えている高さが幅ごとの最大よりキーボードの分 低い間だけ、根をその高さにして（page.fit）、ずらされたページを毎回 戻す（page.pin）。
-// ピンチで広げている最中は書かず、最大にも入れず、少し後に 1 回 見直す。PC・キーボードが出ていない時は何も書かない
+// ソフトキーボード（§4.6 の N1b-4。今の画面の fitViewport と同じ形）: タッチが主の端末では、いつも根を見えている高さと上のずれにして（page.fit）、ずらされたページを毎回 戻す（page.pin）。
+// 見えている高さが幅ごとの最大よりキーボードの分 低い間はキーボードの印（kb）。ピンチで広げている最中は書かず、最大にも入れず、広げている間は 250ms ごとに見直す。
+// タッチが主でなくなった・visualViewport が無い時は、書いた物を全部 外す
 import { BAND_HOLD_MS, bandOf } from "./n-band.js";
 import { OLDER_PX, PINCH_RECHECK_MS, PINCH_SLACK, canMarkRead, handChannel, keepTop, lastRowId, nearEnd, newBelow, viewFit } from "./n-calc.js";
 import { COLOR_KEY, THEME_KEY, colorOf, rootAttrs, themeOf } from "./n-pref.js";
@@ -28,7 +29,7 @@ export const PUSH_LEAVE_MS = 400;
  * page: { visible, paint(attrs), holdFocus, backFocus, focusPush, focusTitle, talkBox, talkTo(top), touch, draft(text), grow(text), refocus(to), inInput, view, fit(f), pin } }（keep は投げない。読めなければ null。talkBox は会話の箱の { scrollTop, clientHeight, scrollHeight } か null、talkTo は "end" か数。
  * touch はタッチが主の端末か、draft は入力欄の字と伸びの写しを書く・grow は写しだけ書く（どちらも入力欄が無ければ何もしない）。
  * refocus は焦点が失われている時だけ、"input" なら入力欄（無ければ題）・ほかは題へ送る。inInput は今 焦点が入力欄に在るか。
- * view は見えている所の { height, width, scale }（無ければ null）、fit は viewFit の答えを根に書く、pin はずらされたページを上へ戻す）。
+ * view は見えている所の { height, width, top, scale }（無ければ null）、fit は viewFit の答えを根に書く（null なら全部 外す）、pin はずらされたページを上へ戻す）。
  * 返す口は start・on・routeChanged・keyDown(key, composing)・kept(key)・shown・schemeChanged・resized・viewport（n-app.js がイベントにつなぐ）
  */
 export function createApp(env) {
@@ -89,8 +90,8 @@ export function createApp(env) {
   let olderPressed = null;
   /** 幅（px）ごとの最大の見えている高さ（ピンチの最中の高さは入れない） */
   const fullHeights = new Map();
-  /** 最後に根に書いた見えている高さ（{ h, kb }。何も書いていない間は h が null） */
-  let shownFit = { h: null, kb: false };
+  /** 最後に根に書いた見えている所（{ h, top, kb }。何も書いていない間は null） */
+  let shownFit = null;
   /** ピンチの後に見直す予約（生きているのは 1 つだけ） */
   let pinchTimer = null;
 
@@ -699,34 +700,39 @@ export function createApp(env) {
     settle(S.near);
   }
 
+  /** 根に書いた見えている所を替える（替わる前の下端の近さを測ってから書き、近かったなら下端へ付け直す。f が null なら全部 外す） */
+  function refit(f) {
+    const was = nearBefore();
+    shownFit = f;
+    page.fit(f);
+    settle(was);
+  }
+
   /**
    * 見えている所の大きさ・位置が替わった（visualViewport の resize・scroll と起動の時）。生きている見直しの予約は外す。
-   * 書く物が替わった時だけ、替わる前の下端の近さを測ってから根に書き、近かったなら下端へ付け直す。キーボードが出ている間は、同じ値でも毎回ページを戻す（iOS は焦点でページを上へ送る）
+   * タッチが主の端末では、書く物が替わった時だけ根に書き、同じ値でも毎回ページを戻す（iOS は焦点でページを上へ送る）。タッチが主でない・測れない時は、書いた物が在れば外す
    */
   function viewport() {
     if (pinchTimer !== null) {
       clock.clear(pinchTimer);
       pinchTimer = null;
     }
-    if (!page.touch()) return;
-    const v = page.view();
-    if (v === null || typeof v !== "object") return;
+    const v = page.touch() ? page.view() : null;
+    if (v === null || typeof v !== "object") {
+      if (shownFit !== null) refit(null);
+      return;
+    }
     const width = Math.round(v.width);
     const full = Math.max(fullHeights.get(width) || 0, v.height);
-    const f = viewFit({ height: v.height, full, scale: v.scale });
+    const f = viewFit({ height: v.height, top: v.top, full, scale: v.scale });
     if (f === null) {
-      // ピンチの最中: 高さを最大に入れず、scale が 1 に戻った後の状態を拾い直す
-      if (Number.isFinite(v.scale) && Math.abs(v.scale - 1) > PINCH_SLACK) pinchTimer = clock.set(viewport, PINCH_RECHECK_MS);
+      // ピンチの最中: 書かず、高さを最大に入れず、書いた物もそのまま。広げている間は 250ms ごとに拾い直す（scale が 1 に戻った後の状態を取る）
+      if (Math.abs(v.scale - 1) > PINCH_SLACK) pinchTimer = clock.set(viewport, PINCH_RECHECK_MS);
       return;
     }
     fullHeights.set(width, full);
-    if (f.h !== shownFit.h || f.kb !== shownFit.kb) {
-      const was = nearBefore();
-      shownFit = f;
-      page.fit(f);
-      settle(was);
-    }
-    if (f.kb) page.pin();
+    if (shownFit === null || f.h !== shownFit.h || f.top !== shownFit.top || f.kb !== shownFit.kb) refit(f);
+    page.pin();
   }
 
   /** OS の明暗が変わった（theme-color を付け直す。描き直さない） */
