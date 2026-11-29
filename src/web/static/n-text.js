@@ -5,6 +5,8 @@
 
 /** 本文から拾う札の数（shell.js の cardIds と同じ数） */
 export const REF_MAX = 5;
+/** 表にする列の数の上限（各行を見出しの列の数まで埋めるので、列が多いと木が入力の 2 乗に膨らむ。超えたら段落の行） */
+export const TABLE_MAX_COLS = 20;
 
 // ===== 返事の最小限の Markdown（c-talk.js と同じ。足したのは引用・表） =====
 // 見出し（# 〜 ###）・太字 **x**・箇条書き（- * と 1.。入れ子は 1 段まで）・フェンス ```（情報文字列は使わない）・
@@ -74,7 +76,8 @@ function parseLines(lines, quoted) {
       } else {
         // 中身が無い（> だけの行）なら段落の行にする（字を落とさない）
         flushList();
-        para.push(...lines.slice(i, end));
+        // 1 行ずつ足す（行がとても多いと、引数に広げる形は呼び出しの深さを超える）
+        for (let k = i; k < end; k++) para.push(lines[k]);
       }
       i = end - 1;
       continue;
@@ -122,25 +125,31 @@ function parseLines(lines, quoted) {
 }
 
 /**
- * i 行目から始まる表。見出しの行（逆斜線の付かない縦棒を含む）と次の区切りの行（縦棒を含み、セルが全部 :?-+:?）のセルの数が同じなら
- * { block, end }（end は表の次の行）。そうでなければ null
+ * i 行目から始まる表。見出しの行（逆斜線の付かない縦棒を含む）と次の区切りの行（縦棒を含み、セルが全部 :?-+:?）のセルの数が同じで、
+ * TABLE_MAX_COLS 以下なら { block, end }（end は表の次の行）。そうでなければ null
  */
 function tableAt(lines, i) {
   const delimLine = lines[i + 1];
   if (delimLine === undefined || !PIPE_RE.test(lines[i]) || !delimLine.includes("|")) return null;
   const head = splitCells(lines[i]);
+  if (head.length > TABLE_MAX_COLS) return null;
   const delims = splitCells(delimLine);
   // セルに分けると必ず 1 つ以上になる
   if (head.length !== delims.length || !delims.every((c) => DELIM_RE.test(c))) return null;
   const rows = [];
   let end = i + 2;
-  // 本体は縦棒を含みフェンスの始まりでない行が続く間（空の行は縦棒を含まないのでここで終わる）
-  while (end < lines.length && PIPE_RE.test(lines[end]) && !FENCE_RE.test(lines[end])) {
+  // 本体は縦棒を含み、フェンス・引用・見出し・箇条書きの形でない行が続く間（空の行は縦棒を含まないのでここで終わる。終えた行は次のブロックになる）
+  while (end < lines.length && PIPE_RE.test(lines[end]) && !startsBlock(lines[end])) {
     const cells = splitCells(lines[end]);
     rows.push(head.map((_, k) => (k < cells.length ? cells[k] : "")));
     end++;
   }
   return { block: { type: "table", head, align: delims.map(alignOf), rows }, end };
+}
+
+/** フェンス・引用・見出し・箇条書きの形の行（ブロックの判定と同じ正規表現） */
+function startsBlock(line) {
+  return FENCE_RE.test(line) || QUOTE_RE.test(line) || HEADING_RE.test(line) || ITEM_RE.test(line);
 }
 
 /** 表の 1 行をセルの字に分ける（前後の空白・頭の縦棒 1 つ・末尾の逆斜線の付かない縦棒 1 つを外し、逆斜線の付かない縦棒で分け、\| を | に戻す） */
@@ -199,12 +208,16 @@ export function splitLinks(text) {
 
 // ===== 札（shell.js の cardIds） =====
 
-/** 本文の <#番号> の番号（文字列）。出た順・同じ番号は 1 つ・先頭 max 個（<#012> は拾わない） */
+/**
+ * 本文の <#番号> の番号（文字列）。出た順・同じ番号は 1 つ・先頭 max 個（<#012> は拾わない）。
+ * max が 1 以上の整数でない（0・負・小数・文字列・null）ときは、渡さないときと同じ REF_MAX
+ */
 export function refIds(text, max = REF_MAX) {
+  const limit = Number.isInteger(max) && max >= 1 ? max : REF_MAX;
   const ids = [];
   for (const m of String(text || "").matchAll(/<#([1-9]\d*)>/g)) {
     if (!ids.includes(m[1])) ids.push(m[1]);
-    if (ids.length === max) break;
+    if (ids.length === limit) break;
   }
   return ids;
 }
