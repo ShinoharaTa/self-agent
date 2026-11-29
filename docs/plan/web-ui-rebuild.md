@@ -31,7 +31,7 @@
 | できる事 | 要る状態 | 口 | 決めた所 | main |
 |---|---|---|---|---|
 | 読む。古い方を読み足す・新しい分だけ取る | turns | `GET /api/channels/<id>/turns` | W §3.4 | 済（新しい入口: 読む・新しい分だけ取るは N1a-4、古い方の読み足し・下端への付き方・既読・「↓ 新しい返事」は N1a-5 で済） |
-| 送る（文字だけ・1,900 字。Discord にも写る） | — | `POST /api/channels/<id>/messages` | W §2 | 済 |
+| 送る（文字だけ・1,900 字。Discord にも写る） | — | `POST /api/channels/<id>/messages` | W §2 | 済（新しい入口: 下書き・仮の行・失敗で文を戻すまで N1b-2 で済。Claude Code のチャンネルには送らない） |
 | 動いているターンを見る（経過・道具の様子）・止める | running | `GET /api/running`・`POST …/turns/<seq>/abort` | W | 済 |
 | 続ける・待ちにする・締める（確認つき）・作り直す | channel の `closeDraft` | `POST /api/channels/<id>/continue`・`/renew`、`/api/sessions/<id>/wait`・`/continue`・`/close`・`/close/confirm` | W | 済（長い物は 202） |
 | 許可・質問に答える（プロジェクトのセッション） | channel の `permission`（id と `requestHash`。`/api/channels` と `…/turns` の `channel` に在る。`/api/topics` には無い） | `POST /api/cc/permissions/<id>/allow`・`/always`・`/deny`・`/answer`（body に `requestHash`。`SELF_AGENT_CC` が切なら 404） | U・TH | 済 |
