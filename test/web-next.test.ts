@@ -152,6 +152,45 @@ function jsProblems(name: string, text: string): string[] {
   return problems;
 }
 
+/** 読む先（from 付き・from の無い import "…"）と動的な import の有無。コメントを剥がして見る（importsOf は写しなので from 付きしか見ない） */
+function moduleRefs(text: string): { refs: string[]; dynamic: boolean } {
+  const js = stripJsComments(text);
+  return { refs: [...js.matchAll(/\b(?:from|import)\s*(["'])([^"']+)\1/g)].map((m) => m[2] ?? ""), dynamic: /\bimport\s*\(/.test(js) };
+}
+
+/** 読む先の決まり: ./n-*.js と ./c-lib.js だけ（from の無い import も）。動的な import は無い。n-boot.js（classic script）は何も読まない */
+function importProblems(name: string, text: string): string[] {
+  const { refs, dynamic } = moduleRefs(text);
+  const problems: string[] = [];
+  for (const ref of refs) {
+    if (name === "n-boot.js") problems.push(`${name}: import ${ref}`);
+    else if (ref !== "./c-lib.js" && !/^\.\/n-[a-z0-9-]+\.js$/.test(ref)) problems.push(`${name}: import ${ref}`);
+  }
+  if (dynamic) problems.push(`${name}: 動的な import`);
+  return problems;
+}
+
+/** テーマの仕組みを n-tokens.css の外で迂回しない: prefers-color-scheme・-- 始まりの宣言（トークンの定義・上書き）が無い。どの n-*.css も !important が無い */
+function themeProblems(name: string, text: string): string[] {
+  const problems: string[] = [];
+  const src = stripCssComments(text);
+  if (/!\s*important/i.test(src)) problems.push(`${name}: !important`);
+  if (name === "n-tokens.css") return problems;
+  if (/prefers-color-scheme/i.test(src)) problems.push(`${name}: prefers-color-scheme`);
+  for (const r of parseCss(text)) for (const name2 of declsOf(r).keys()) if (name2.startsWith("--")) problems.push(`${name}: トークンの宣言 ${name2}（${r.selectors.join(",")}）`);
+  return problems;
+}
+
+/** n-tokens.css の外で直に書けない単位（画面の大きさ・印刷の単位。% は見ない）。画面の高さなどのトークンは n-tokens.css に置く */
+const OTHER_UNIT = /(?<![\w.])-?(\d*\.?\d+)(dvh|svh|lvh|vh|vw|vmin|vmax|pt|cm|mm|in|pc)\b/gi;
+function unitProblems(name: string, text: string): string[] {
+  if (name === "n-tokens.css") return [];
+  return parseCss(text).flatMap((r) => [...r.body.matchAll(OTHER_UNIT)].map((m) => `${name}: 単位 ${m[0]}（${r.selectors.join(",")}）`));
+}
+
+/** CSS にだけ在って良いクラス（土台の道具。使う部品が出るまで JS に無くて良い）。足すなら、この表に名前で足す */
+const CSS_ONLY_CLASSES: ReadonlySet<string> = new Set(["n-vh", "n-num"]);
+
 // ===== next.html =====
 test("web next: next.html に inline の script・style・style= と on…= が無く、指すファイルは配れて実在する", () => {
   for (const m of HTML.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
@@ -228,6 +267,19 @@ test("web next: next.html の meta（viewport・color-scheme・theme-color 2 つ
   // theme-color の既定は、藍の明・暗の地（n-boot.js が読めない端末でも合う）
   assert.match(HEAD, new RegExp(`media="\\(prefers-color-scheme: light\\)" content="${rule(1).get("--ground")}"`));
   assert.match(HEAD, new RegExp(`media="\\(prefers-color-scheme: dark\\)" content="${rule(3).get("--ground")}"`));
+});
+
+test("web next: next.html は <!doctype html> で始まり、script・link・style は head の中だけで、base は無い", () => {
+  assert.match(HTML, /^<!doctype html>\n/i);
+  const open = HTML.indexOf("<head>");
+  const close = HTML.indexOf("</head>");
+  assert.ok(open > 0 && close > open, "head が無い");
+  const OUTSIDE = /<(?:script|link|style|base)\b/gi;
+  assert.deepEqual([...HTML.slice(0, open).matchAll(OUTSIDE)].map((m) => m[0]), [], "head の前");
+  assert.deepEqual([...HTML.slice(close).matchAll(OUTSIDE)].map((m) => m[0]), [], "head の後ろ（body の中・</body> の後ろ）");
+  assert.doesNotMatch(HTML, /<base\b/i);
+  assert.equal(HTML.match(/<head>/g)?.length, 1);
+  assert.equal(HTML.match(/<\/head>/g)?.length, 1);
 });
 
 // ===== n-tokens.css =====
@@ -337,12 +389,26 @@ test("web next: n-*.css のクラスと、n-*.js・next.html が書くクラス�
   const classesOf = (name: string): string[] => parseCss(read(name)).filter((r) => !r.keyframe).flatMap((r) => r.selectors.flatMap(classesInSelector));
   const inCss = new Set(PART_CSS.flatMap(classesOf));
   const inJs = new Set([...N_JS.flatMap((name) => classesInJs(stripJsComments(read(name)))), ...classesInJs(HTML)]);
-  // 土台の道具のクラス（.n-vh・.n-num）は、使う部品が出るまで JS に無くて良い
-  const tools = new Set(classesOf("n-base.css"));
-  assert.deepEqual([...tools].sort(), ["n-num", "n-vh"]);
-  assert.deepEqual([...inCss].filter((c) => !inJs.has(c) && !tools.has(c)).sort(), [], "CSS にだけ在るクラス");
+  // CSS にだけ在って良いのは名前の表（CSS_ONLY_CLASSES）の物だけ。表の物は n-base.css に在る
+  const base = new Set(classesOf("n-base.css"));
+  for (const c of CSS_ONLY_CLASSES) assert.ok(base.has(c), `${c} が n-base.css に無い`);
+  assert.deepEqual([...inCss].filter((c) => !inJs.has(c) && !CSS_ONLY_CLASSES.has(c)).sort(), [], "CSS にだけ在るクラス");
   assert.deepEqual([...inJs].filter((c) => !inCss.has(c)).sort(), [], "JS・html にだけ在るクラス");
   assert.ok(inJs.has("n-root") && inJs.has("n-app"));
+});
+
+test("web next: n-*.css は n-tokens.css の外でテーマの仕組みを迂回しない（prefers-color-scheme・トークンの宣言・!important）", () => {
+  for (const name of N_CSS) {
+    const problems = themeProblems(name, read(name));
+    // n-base.css の [hidden] { display: none !important } だけは §2.5 の決まりの物（扱いは統括に戻してある）
+    const known = name === "n-base.css" ? [`${name}: !important`] : [];
+    assert.deepEqual(problems, known, name);
+  }
+  assert.deepEqual(parseCss(read("n-base.css")).filter((r) => /!\s*important/.test(r.body)).map((r) => `${r.selectors.join(",")} { ${r.body} }`), ["[hidden] { display: none !important; }"]);
+});
+
+test("web next: n-*.css は n-tokens.css の外で、画面の大きさ・印刷の単位の数を直に書かない", () => {
+  for (const name of N_CSS) assert.deepEqual(unitProblems(name, read(name)), [], name);
 });
 
 // ===== n-*.js =====
@@ -354,9 +420,20 @@ test("web next: n-*.js は、入口（n-app.js・n-boot.js）のほかは画面�
   assert.deepEqual(importsOf(read("n-app.js")).from, ["./c-lib.js"]);
 });
 
-// n-boot.js を偽の localStorage・document・getComputedStyle の上で動かす
+test("web next: n-*.js が読むのは ./n-*.js と ./c-lib.js だけ（from の無い import・動的な import も見る。n-boot.js は何も読まない）", () => {
+  for (const name of N_JS) assert.deepEqual(importProblems(name, read(name)), [], name);
+  assert.deepEqual(moduleRefs(read("n-app.js")).refs, ["./c-lib.js"]);
+  assert.deepEqual(moduleRefs(read("n-boot.js")), { refs: [], dynamic: false });
+});
+
+/** 根の属性の組で決まる --ground（OS はライトとみなす。n-tokens.css の値を重ねて引く） */
+const groundOf = (attrs: Record<string, string>): string =>
+  valuesFor(attrs["data-theme"] === "dark" ? "dark" : "light", attrs["data-color"] ?? "ai").get("--ground") ?? "";
+
+// n-boot.js を偽の localStorage・document・getComputedStyle の上で動かす。getComputedStyle は「その時に根に付いている属性」から --ground を返す
+// （属性を付ける前に読むと、付けた後と違う値になって分かる）。ground を渡すと、属性によらずその字を返す
 type BootRun = { attrs: Record<string, string>; metas: string[]; calls: string[]; error: unknown };
-function runBoot(items: Record<string, unknown> | "throw" | "throw-color", ground = "#10132A"): BootRun {
+function runBoot(items: Record<string, unknown> | "throw" | "throw-color", ground?: string): BootRun {
   const attrs: Record<string, string> = {};
   const metas = ["#E9ECF2", "#10132A"];
   const calls: string[] = [];
@@ -386,7 +463,7 @@ function runBoot(items: Record<string, unknown> | "throw" | "throw-color", groun
   const getComputedStyle = (el: unknown) => {
     calls.push("getComputedStyle");
     assert.equal(el, root);
-    return { getPropertyValue: (name: string) => (name === "--ground" ? ground : "") };
+    return { getPropertyValue: (name: string) => (name !== "--ground" ? "" : ground ?? groundOf(attrs)) };
   };
   let error: unknown = null;
   try {
@@ -400,7 +477,7 @@ function runBoot(items: Record<string, unknown> | "throw" | "throw-color", groun
 test("web next: n-boot.js は知らない値を捨て、読めなければ何も付けない", () => {
   const THEME = "self-agent-web:theme";
   const COLOR = "self-agent-web:color";
-  const ODD = ["", "DARK", "auto", "x", 1];
+  const ODD = ["", "DARK", "auto", "x", 1, " dark", "dark ", " kaki", "kaki "];
   const cases: Array<[Record<string, unknown>, Record<string, string>]> = [
     [{ [THEME]: "dark" }, { "data-theme": "dark" }],
     [{ [THEME]: "light" }, { "data-theme": "light" }],
@@ -420,7 +497,10 @@ test("web next: n-boot.js は知らない値を捨て、読めなければ何も
     const label = JSON.stringify(items);
     assert.equal(run.error, null, label);
     assert.deepEqual(run.attrs, want, label);
-    assert.deepEqual(run.metas, ["#10132A", "#10132A"], label);
+    // meta は属性を付けた後の --ground（付ける前に読むと、属性の無い時の値になる）
+    const after = groundOf(want);
+    assert.notEqual(after, "", label);
+    assert.deepEqual(run.metas, [after, after], label);
     for (const call of ["setItem", "removeItem", "clear", "removeAttribute", "toggleAttribute"]) assert.equal(run.calls.includes(call), false, `${label}: ${call}`);
     assert.ok(run.calls.includes('querySelectorAll meta[name="theme-color"]'), label);
   }
@@ -511,4 +591,24 @@ test("web next: 見張りが効く事（悪い CSS・JS を渡すと問題を拾
   assert.deepEqual(jsProblems(part, 'const m = import("./n-x.js");'), [`${part}: 動的な import`]);
   assert.deepEqual(jsProblems(part, '// document #fff\nimport { html } from "./c-lib.js";\nimport { a } from "./n-calc.js";'), []);
   assert.deepEqual(jsProblems("n-app.js", "render(x, document.getElementById(id));"), []);
+  // from の無い import・動的な import・n-boot.js の import
+  assert.deepEqual(importProblems("n-app.js", 'import "./c-talk.js";'), ["n-app.js: import ./c-talk.js"]);
+  assert.deepEqual(importProblems("n-app.js", "import './shell.js';"), ["n-app.js: import ./shell.js"]);
+  assert.deepEqual(importProblems("n-app.js", 'export { a } from "./vendor-htm.js";'), ["n-app.js: import ./vendor-htm.js"]);
+  assert.deepEqual(importProblems("n-app.js", 'await import("./n-x.js");'), ["n-app.js: 動的な import"]);
+  assert.deepEqual(importProblems("n-boot.js", 'import "./n-x.js";'), ["n-boot.js: import ./n-x.js"]);
+  assert.deepEqual(importProblems("n-app.js", '// import "./shell.js"\nimport "./n-x.js";\nimport { html } from "./c-lib.js";'), []);
+  // テーマの迂回（n-tokens.css の外）と !important（どこでも）
+  assert.deepEqual(themeProblems("n-x.css", "@media (prefers-color-scheme: dark) { .n-x { color: var(--ink); } }"), ["n-x.css: prefers-color-scheme"]);
+  assert.deepEqual(themeProblems("n-x.css", ".n-x { --ground: var(--surface); }"), ["n-x.css: トークンの宣言 --ground（.n-x）"]);
+  assert.deepEqual(themeProblems("n-x.css", ".n-x { color: var(--ink) !important; }"), ["n-x.css: !important"]);
+  assert.deepEqual(themeProblems("n-tokens.css", ":root { --x: 1px !important; }"), ["n-tokens.css: !important"]);
+  assert.deepEqual(themeProblems("n-tokens.css", "@media (prefers-color-scheme: dark) { :root { --x: 1px; } }"), []);
+  assert.deepEqual(themeProblems("n-x.css", "/* prefers-color-scheme !important */ .n-x { width: var(--x); }"), []);
+  // 画面の大きさ・印刷の単位（n-tokens.css の中は可。% と media の条件は見ない）
+  for (const unit of ["100vh", "100dvh", "50svh", "1lvh", "4vw", "2vmin", "3vmax", "1pt", "1cm", "1mm", "1in", "1pc", "-.5VH"]) {
+    assert.equal(unitProblems("n-x.css", `.n-x { height: ${unit}; }`).length, 1, unit);
+  }
+  assert.deepEqual(unitProblems("n-tokens.css", ":root { --h: 100dvh; }"), []);
+  assert.deepEqual(unitProblems("n-x.css", "@media (min-width: 40vw) { .n-x { width: 100%; } } /* 100vh */"), []);
 });
