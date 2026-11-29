@@ -225,6 +225,7 @@ const NEXT_SHOTS: readonly string[] = [
   ...(["dark", "light"] as const).flatMap((theme) => (["ai", "wakatake", "kaki", "nezumi"] as const).map((color) => `phone-${theme}-next-talk-${color}`)),
   "phone-dark-next-talk-text", "phone-dark-next-look", "phone-light-next-look-kaki", "phone-dark-next-band", "pc-dark-next-home",
   "phone-dark-next-talk-top", "phone-dark-next-talk-new",
+  "phone-dark-next-compose", "phone-dark-next-sending", "phone-light-next-send-fail",
 ];
 
 /** 押せる物の当たりの下限（px。指の端末 44・PC 36。docs/plan/web-ui-components.md §9 の K2） */
@@ -6981,12 +6982,15 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
     const talkRow = (id: number, kind: string, text: string, o: Record<string, unknown> = {}): Record<string, unknown> => ({
       id, at: TALK_AT, kind, source: null, persona: null, text, outcome: null, steps: null, toolCalls: null, durationMs: null, messageId: null, link: null, ...o,
     });
-    /** 8 通りの右腕の会話（入れ替える）: 自分の行 → 返事（リンク・行の中のコード・2 行のコード・止まった）→ まとめの知らせ（2 行・札 1 つ）→ 返事（札 1 つ）。札は合わせて 2 つ（3 つでは 1 画面に収まらない） */
+    /**
+     * 8 通りの右腕の会話（入れ替える）: 自分の行 → 返事（リンク・行の中のコード・2 行のコード・止まった）→ まとめの知らせ（2 行・札 1 つ）→ 返事（札 1 つ）。札は合わせて 2 つ（3 つでは 1 画面に収まらない）。
+     * 入力欄の分（§4.6 の N1b-2）箱が縮んだので、返事の文は短い（行の種類は減らさない）
+     */
     const HAND_ROWS = [
       talkRow(900001, "owner", "家計簿と庭の話はどうなった？"),
-      talkRow(900002, "agent", "集計の直しは `sumByMonth` に入れました。庭の記録は https://example.com/garden/notes にあります。\n\n```\nnpm test\nError: data/watering.csv が読めません\n```", { outcome: "failed", toolCalls: 3, durationMs: 52_000 }),
+      talkRow(900002, "agent", "直しは `sumBy` に。https://example.com\n\n```\nnpm test\nError: data/watering.csv が読めません\n```", { outcome: "failed", toolCalls: 3, durationMs: 52_000 }),
       talkRow(900003, "notice", `終わりました: <#${T.open}>（4 分）\n残り: 動いている 1・あなたの番 2`, { source: "system" }),
-      talkRow(900004, "agent", `あなたの番は <#${T.perm}> です。`),
+      talkRow(900004, "agent", `<#${T.perm}>`),
     ];
     /** 文の種類の返事（話題の会話の最後に足す）: 見出し・入れ子の箇条書き・番号・引用・3 列の表・幅の広いコード・長い URL */
     const TEXT_ROW = talkRow(
@@ -7094,6 +7098,67 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
       const rest = logLines.slice(from).filter((line) => !expected.includes(line));
       logLines.splice(from, logLines.length - from, ...rest);
     }
+    /** 決まった送りの失敗（作り物の 503 を返した POST の、要求の記録と console に出る物）だけを、その段の記録から外す。外せた数を返す */
+    function dropSendFail(label: string, from: number, path: string): number {
+      const expected = [`[${label}] HTTP 503 POST ${path}`, `[${label}] console.error: Failed to load resource: the server responded with a status of 503 (Service Unavailable)`];
+      const rest = logLines.slice(from).filter((line) => !expected.includes(line));
+      const dropped = logLines.length - from - rest.length;
+      logLines.splice(from, logLines.length - from, ...rest);
+      return dropped;
+    }
+    /** 送る POST の道（作り物のサーバーに届かせない。どの段も page.route で答える） */
+    const SEND_POST = "**/api/channels/*/messages";
+    /** 入力欄の今（帯・箱・写し・欄・字数・［送る］・知らせ。下のタブと会話の箱の位置。寸法のトークン） */
+    const composeOf = (page: Page) =>
+      page.evaluate(() => {
+        const rect = (sel: string) => {
+          const r = document.querySelector(sel)?.getBoundingClientRect();
+          return r ? { top: r.top, bottom: r.bottom, height: r.height } : null;
+        };
+        const ta = document.querySelector<HTMLTextAreaElement>(".n-main .n-compose-ta");
+        const send = document.querySelector(".n-main .n-compose-send");
+        const root = getComputedStyle(document.documentElement);
+        const body = document.querySelector(".n-main .n-view-body");
+        return {
+          band: rect(".n-main .n-compose"),
+          grow: rect(".n-main .n-compose-grow"),
+          tabs: rect(".n-tabs"),
+          body: rect(".n-main .n-view-body"),
+          lastRow: rect(".n-main .n-conv-rows > li:last-child"),
+          atEnd: body ? body.scrollHeight - body.scrollTop - body.clientHeight : null,
+          mirror: document.querySelector(".n-main .n-compose-grow")?.getAttribute("data-v") ?? null,
+          value: ta ? ta.value : null,
+          ta: ta ? { scrollHeight: ta.scrollHeight, clientHeight: ta.clientHeight } : null,
+          count: document.querySelector(".n-main .n-compose-count")?.textContent ?? null,
+          send: send ? { disabled: send.getAttribute("aria-disabled"), title: send.getAttribute("title") } : null,
+          note: document.querySelector(".n-main .n-compose-note")?.textContent ?? null,
+          noteRole: document.querySelector(".n-main .n-compose-note")?.getAttribute("role") ?? null,
+          pending: [...document.querySelectorAll(".n-main .n-conv-state")].map((e) => e.textContent),
+          lastState: document.querySelector(".n-main .n-conv-rows > li:last-child .n-conv-state")?.textContent ?? null,
+          focus: document.activeElement?.getAttribute("class") ?? null,
+          hit: parseFloat(root.getPropertyValue("--hit")),
+          max: parseFloat(root.getPropertyValue("--h-in-max")),
+        };
+      });
+    type Compose = Awaited<ReturnType<typeof composeOf>>;
+    /** 入力欄が 下のタブ・会話の箱（最後の行）に重ならない（入力欄は箱の下・タブの上） */
+    const composeProblems = (c: Compose, where: string): string[] => {
+      if (c.band === null) return [`${where}: 入力欄が無い`];
+      return [
+        ...(c.tabs !== null && c.band.bottom > c.tabs.top + 0.5 ? [`${where}: 入力欄が下のタブに重なる（${Math.round(c.band.bottom)} > ${Math.round(c.tabs.top)}）`] : []),
+        ...(c.body !== null && c.body.bottom > c.band.top + 0.5 ? [`${where}: 会話の箱が入力欄に重なる（${Math.round(c.body.bottom)} > ${Math.round(c.band.top)}）`] : []),
+      ];
+    };
+    /** 焦点を外す（入力欄の輪を絵に入れない） */
+    const blurAll = (page: Page) => page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    /** 1,880 字（改行を含む。前後に空白が無いので、数える字数も 1,880） */
+    const LONG_DRAFT = (() => {
+      const line = "南の窓の鉢は三日おき、東の鉢は四日おきに水をやります。";
+      let text = "";
+      while (text.length < 1880) text += (text === "" ? "" : "\n") + line;
+      return text.slice(0, 1879) + "。";
+    })();
+
     /** 画面の今（settled の後に 1 回読む） */
     const lookOf = (page: Page) =>
       page.evaluate(() => {
@@ -7159,7 +7224,7 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
       talkRow(900203, "agent", "東の 2 つは日の当たる時間が短いので、間隔を 1 日延ばしています。"),
       talkRow(900204, "agent", "置き場所を替えた後の様子は、来週また見ます。"),
     ];
-    const darkNames = ["phone-dark-next-talk-ai", "phone-dark-next-talk-text", "phone-dark-next-look", "phone-dark-next-band", "phone-dark-next-talk-top", "phone-dark-next-talk-new"];
+    const darkNames = ["phone-dark-next-talk-ai", "phone-dark-next-talk-text", "phone-dark-next-look", "phone-dark-next-band", "phone-dark-next-talk-top", "phone-dark-next-talk-new", "phone-dark-next-compose", "phone-dark-next-sending"];
     if (darkNames.some(wanted)) {
       const label = "next-phone-dark";
       const { ctx, page } = await contextFor("phone", "dark", label);
@@ -7510,17 +7575,19 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
             if (reads.length !== 3) problems.push(`読み返し: 上に居る間に ${reads.length} 回（3 のはず）`);
             const jump = await page.evaluate(() => {
               const btn = document.querySelector(".n-main .n-conv-new");
-              const tabs = document.querySelector(".n-tabs");
+              const compose = document.querySelector(".n-main .n-compose");
               const body = document.querySelector(".n-main .n-view-body");
               if (!btn) return null;
               const r = btn.getBoundingClientRect();
               const b = body?.getBoundingClientRect();
-              return { text: btn.textContent, height: r.height, bottom: r.bottom, tabsTop: tabs?.getBoundingClientRect().top ?? null, left: r.left - (b?.left ?? 0), right: (b?.right ?? 0) - r.right };
+              return { text: btn.textContent, height: r.height, bottom: r.bottom, composeTop: compose?.getBoundingClientRect().top ?? null, left: r.left - (b?.left ?? 0), right: (b?.right ?? 0) - r.right };
             });
             if (jump === null || jump.text !== "↓ 新しい返事") problems.push(`「↓ 新しい返事」が ${JSON.stringify(jump)}`);
             else {
               if (jump.height < HIT_MIN.phone) problems.push(`「↓ 新しい返事」の当たりが ${Math.round(jump.height)}`);
-              if (jump.tabsTop !== null && jump.bottom > jump.tabsTop) problems.push(`「↓ 新しい返事」が下のタブに重なる（${Math.round(jump.bottom)} > ${Math.round(jump.tabsTop)}）`);
+              // 入力欄（箱の外・面の下）の上端より上（入力欄に重ならない。入力欄は下のタブの上に在る）
+              if (jump.composeTop === null) problems.push("「↓ 新しい返事」: 入力欄が無い");
+              else if (jump.bottom > jump.composeTop) problems.push(`「↓ 新しい返事」が入力欄に重なる（${Math.round(jump.bottom)} > ${Math.round(jump.composeTop)}）`);
               if (Math.abs(jump.left - jump.right) > 1) problems.push(`「↓ 新しい返事」が真ん中でない（左 ${Math.round(jump.left)}・右 ${Math.round(jump.right)}）`);
             }
             if (problems.length === 0) await shot(page, "phone-dark-next-talk-new");
@@ -7658,6 +7725,94 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
           }
           finish(label, from, problems);
         });
+
+        // 送る（§4.6 の N1b-2）: 写しで伸びた下書き。POST はしない（送る段だけ page.route で答える）
+        await step("next-compose", ["phone-dark-next-compose"], async () => {
+          const from = logLines.length;
+          const problems: string[] = [];
+          const off = await handRows(page);
+          const ta = page.locator(".n-main .n-compose-ta");
+          try {
+            await open(page);
+            // 何も打っていない: 1 行（当たりの高さ）で、押せない
+            const empty = await composeOf(page);
+            problems.push(...composeProblems(empty, "空"));
+            if (empty.grow === null || Math.abs(empty.grow.height - empty.hit) > 0.5) problems.push(`空: 欄の高さが ${String(empty.grow?.height)}（${empty.hit} のはず）`);
+            if (empty.send?.disabled !== "true") problems.push(`空: ［送る］の aria-disabled が ${String(empty.send?.disabled)}`);
+            // 3 行: 写しで 1 行より高く伸び、上限に届かず、欄の中で字が縦に送られない（写しと欄の行間が合っている）
+            await ta.fill("1 行目\n2 行目\n3 行目");
+            await settled(page);
+            const three = await composeOf(page);
+            if (three.mirror !== "1 行目\n2 行目\n3 行目") problems.push(`3 行: 写しが ${JSON.stringify(three.mirror)}`);
+            if (three.grow === null || three.grow.height <= three.hit || three.grow.height >= three.max) problems.push(`3 行: 欄の高さが ${String(three.grow?.height)}（${three.hit} より高く ${three.max} 未満のはず）`);
+            if (three.ta === null || three.ta.scrollHeight > three.ta.clientHeight) problems.push(`3 行: 欄の中で字が縦に送られる（${JSON.stringify(three.ta)}）`);
+            if (three.send?.disabled !== "false") problems.push(`3 行: ［送る］の aria-disabled が ${String(three.send?.disabled)}`);
+            // 1,880 字: 上限で止まり、字数が出て、まだ押せる。入力欄は下のタブ・会話の箱に重ならない
+            await ta.fill(LONG_DRAFT);
+            await settled(page);
+            const long = await composeOf(page);
+            problems.push(...composeProblems(long, "1,880 字"));
+            if (long.mirror?.length !== LONG_DRAFT.length) problems.push(`1,880 字: 写しが ${String(long.mirror?.length)} 字`);
+            if (long.grow === null || long.grow.height <= long.hit || long.grow.height > long.max + 0.5) problems.push(`1,880 字: 欄の高さが ${String(long.grow?.height)}（${long.hit} より高く ${long.max} 以下のはず）`);
+            if (long.count !== "1,880 / 1,900") problems.push(`1,880 字: 字数が ${String(long.count)}`);
+            if (long.send?.disabled !== "false" || (long.send?.title ?? "") !== "") problems.push(`1,880 字: ［送る］が ${JSON.stringify(long.send)}（押せるはず）`);
+            // 焦点の輪（打っている時の箱の輪）は絵に入れない
+            await blurAll(page);
+            if (problems.length === 0) await shot(page, "phone-dark-next-compose");
+          } finally {
+            // 下書きを残さない（同じ文脈の後の段に出さない）
+            await ta.fill("").catch(() => undefined);
+            await off();
+          }
+          finish(label, from, problems);
+        });
+
+        // 送っている最中: 応答を返さないまま撮る（撮った後に 202 を返して route を外す）
+        await step("next-sending", ["phone-dark-next-sending"], async () => {
+          const from = logLines.length;
+          const problems: string[] = [];
+          const off = await handRows(page);
+          const posts: string[] = [];
+          let release: () => void = () => undefined;
+          const answer = new Promise<void>((done) => {
+            release = done;
+          });
+          const handler = async (route: Route): Promise<void> => {
+            posts.push(route.request().postData() ?? "");
+            await answer;
+            await route.fulfill({ status: 202, contentType: "application/json", body: JSON.stringify({ turnId: 999901, link: null }) });
+          };
+          try {
+            await open(page);
+            await page.route(SEND_POST, handler);
+            const text = "鉢の配置を、窓ごとの表にしてください。";
+            await page.locator(".n-main .n-compose-ta").fill(text);
+            await page.locator(".n-main .n-compose-send").click();
+            await page.waitForSelector(".n-main .n-conv-rows > li:last-child .n-conv-state", { timeout: 5000 }).catch(() => undefined);
+            const c = await composeOf(page);
+            problems.push(...composeProblems(c, "送っている"));
+            if (c.lastState !== "送っています") problems.push(`送っている: 末尾の行の印が ${String(c.lastState)}`);
+            if (c.value !== "" || c.mirror !== "") problems.push(`送っている: 欄が ${JSON.stringify(c.value)}・写しが ${JSON.stringify(c.mirror)}（空のはず）`);
+            if (c.send?.disabled !== "true" || c.send?.title !== "送っています") problems.push(`送っている: ［送る］が ${JSON.stringify(c.send)}`);
+            if (c.atEnd === null || c.atEnd > 1) problems.push(`送っている: 箱が下端でない（残り ${String(c.atEnd)}）`);
+            // ［送る］を押しても焦点は欄に残る（mousedown の止め）
+            if (c.focus !== "n-compose-ta") problems.push(`送っている: 焦点が ${String(c.focus)}（欄のはず）`);
+            if (posts.length !== 1 || posts[0] !== JSON.stringify({ text })) problems.push(`送っている: POST が ${JSON.stringify(posts)}`);
+            await blurAll(page);
+            if (problems.length === 0) await shot(page, "phone-dark-next-sending", false, true);
+            release();
+            await page.waitForSelector(".n-main .n-conv-state", { state: "detached", timeout: 5000 }).catch(() => undefined);
+            await settled(page);
+            const done = await composeOf(page);
+            if (done.pending.length !== 0) problems.push(`202 の後: 仮の印が残る（${done.pending.join("・")}）`);
+            if (done.send?.disabled !== "true" || done.send?.title !== "本文を入れると送れます") problems.push(`202 の後: ［送る］が ${JSON.stringify(done.send)}`);
+          } finally {
+            release();
+            await page.unroute(SEND_POST, handler);
+            await off();
+          }
+          finish(label, from, problems);
+        });
       } finally {
         await ctx.close();
       }
@@ -7737,6 +7892,51 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
           if (after.hash !== "" || after.history !== look.history) problems.push(`戻る: hash ${after.hash}・履歴 ${look.history} → ${after.history}（会話・増えないはず）`);
           if (after.title !== "右腕") problems.push(`戻る: 面の題が ${String(after.title)}（右腕のはず）`);
           if (after.focus !== "n-tab") problems.push(`戻る: 焦点が ${String(after.focus)}（今のタブのはず）`);
+          finish(label, from, problems);
+        });
+      } finally {
+        await ctx.close();
+      }
+    }
+
+    // 送れなかった（§4.6 の N1b-2）: 作り物の 503（Bot が切れている）を返す。明るい側の知らせの字
+    if (wanted("phone-light-next-send-fail")) {
+      const label = "next-phone-light-fail";
+      const { ctx, page } = await contextFor("phone", "light", label);
+      try {
+        await step("next-send-fail", ["phone-light-next-send-fail"], async () => {
+          const from = logLines.length;
+          const problems: string[] = [];
+          const off = await handRows(page);
+          const paths: string[] = [];
+          const handler = async (route: Route): Promise<void> => {
+            paths.push(new URL(route.request().url()).pathname);
+            await route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "bot_disconnected" }) });
+          };
+          try {
+            await open(page);
+            await page.route(SEND_POST, handler);
+            const text = "鉢の配置を、窓ごとの表にしてください。";
+            await page.locator(".n-main .n-compose-ta").fill(text);
+            await page.locator(".n-main .n-compose-send").click();
+            await page.waitForSelector(".n-main .n-compose-note", { timeout: 5000 }).catch(() => undefined);
+            await settled(page);
+            const c = await composeOf(page);
+            problems.push(...composeProblems(c, "送れなかった"));
+            if (c.note !== "送れませんでした。Bot が Discord につながっていません" || c.noteRole !== "alert") problems.push(`送れなかった: 知らせが ${JSON.stringify([c.note, c.noteRole])}`);
+            if (c.value !== text || c.mirror !== text) problems.push(`送れなかった: 欄が ${JSON.stringify(c.value)}・写しが ${JSON.stringify(c.mirror)}（戻した文のはず）`);
+            if (c.pending.length !== 0) problems.push(`送れなかった: 仮の行が残る（${c.pending.join("・")}）`);
+            if (c.send?.disabled !== "false") problems.push(`送れなかった: ［送る］の aria-disabled が ${String(c.send?.disabled)}`);
+            if (paths.length !== 1) problems.push(`送れなかった: POST が ${paths.length} 回`);
+            await blurAll(page);
+            if (problems.length === 0) await shot(page, "phone-light-next-send-fail");
+          } finally {
+            await page.unroute(SEND_POST, handler);
+            await off();
+          }
+          // わざと起こした失敗（503 の要求とその console.error）の 2 行だけを外す。数が違えば残して知らせる
+          const dropped = paths[0] === undefined ? 0 : dropSendFail(label, from, paths[0]);
+          if (dropped !== 2) problems.push(`送れなかった: 失敗の行が ${dropped} 行（2 行のはず）`);
           finish(label, from, problems);
         });
       } finally {
