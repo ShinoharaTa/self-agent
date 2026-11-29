@@ -50,7 +50,7 @@ test("n-talk: 読む前は wait、404 は missing、読めたら ready", () => {
   assert.equal(view({ id: null, topics: null }).state, "wait");
   const none = view({ id: null, topics: { topics: [], rightHands: [] } });
   assert.deepEqual([none.state, none.id, none.canHand, none.title], ["missing", null, false, "会話"]);
-  // N1a-4 の印は常に false
+  // 行が無ければ「↓ 新しい返事」は出ない
   assert.equal(empty.below, false);
 });
 
@@ -76,6 +76,39 @@ test("n-talk: 頭は前の行が残っていない時だけ出る", () => {
   // 読めていない・消えた話題は頭を出さない
   assert.equal(view({ turns: undefined }).intro, null);
   assert.equal(view({ turns: { channel: null, turns: [], hasMore: false, loaded: true, missing: true } }).intro, null);
+});
+
+test("n-talk: 前の行を読み足している間は older が busy（前が無ければ none のまま）", () => {
+  const rows = [turn({ text: "あ" })];
+  assert.equal(view({ turns: loaded(rows, { hasMore: true }), olderBusy: true }).older, "busy");
+  assert.equal(view({ turns: loaded(rows, { hasMore: true }), olderBusy: false }).older, "more");
+  assert.equal(view({ turns: loaded(rows, { hasMore: true }) }).older, "more");
+  // 真のほかは busy にしない
+  assert.equal(view({ turns: loaded(rows, { hasMore: true }), olderBusy: 1 }).older, "more");
+  // 前が無い会話は読み足しの最中でも none で、頭を出す
+  const all = view({ turns: loaded(rows, { hasMore: false }), olderBusy: true });
+  assert.deepEqual([all.older, all.intro?.kind], ["none", "topic"]);
+  // 読めていない会話は none
+  assert.equal(view({ turns: undefined, olderBusy: true }).older, "none");
+});
+
+test("n-talk: below は 下端の近くでない・最後の本物の行が返事・seenId より新しい の 3 つが揃った時だけ", () => {
+  const me = turn({ kind: "owner", text: "質問" });
+  const ai = turn({ text: "返事" });
+  const rows = [me, ai];
+  assert.equal(view({ turns: loaded(rows), near: false, seenId: me.id }).below, true);
+  assert.equal(view({ turns: loaded(rows), near: true, seenId: me.id }).below, false, "下端の近く");
+  assert.equal(view({ turns: loaded(rows), near: false, seenId: ai.id }).below, false, "もう見た");
+  assert.equal(view({ turns: loaded([ai, turn({ kind: "owner", text: "次" })]), near: false, seenId: 0 }).below, false, "最後が自分の行");
+  // 仮の行（送った直後の自分の行）は数えない
+  assert.equal(view({ turns: loaded([me, ai, { ...turn({ kind: "owner", text: "仮" }), optimistic: true }]), near: false, seenId: me.id }).below, true);
+  // 見た印が無い会話も新しい。near を渡さない時は近いとみる（出さない）
+  assert.equal(view({ turns: loaded(rows), near: false }).below, true);
+  assert.equal(view({ turns: loaded(rows), seenId: 0 }).below, false);
+  // 壊れた行が混じっても投げない。読めていない・消えた話題は出さない
+  assert.equal(view({ turns: loaded([me, null, ai]), near: false, seenId: 0 }).below, true);
+  assert.equal(view({ turns: undefined, near: false, seenId: 0 }).below, false);
+  assert.equal(view({ turns: { channel: null, turns: [ai], hasMore: false, loaded: true, missing: true }, near: false, seenId: 0 }).below, false);
 });
 
 test("n-talk: 右腕の頭は名前と 1 文、話題の頭は 人格・場所・始めた日 と題", () => {

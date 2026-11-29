@@ -19,6 +19,7 @@ type Calc = {
   FEED_MAX: number;
   NEAR_END_PX: number;
   TURNS_KEEP: number;
+  OLDER_PX: number;
   MAIN: readonly string[];
   turnsPath(channelId: string, query: string): string;
   mergeTurns(current: Obj[], incoming: Obj[]): Obj[];
@@ -33,6 +34,7 @@ type Calc = {
   nearEnd(box: unknown, slack?: unknown): boolean;
   canMarkRead(o?: unknown): boolean;
   newBelow(o?: unknown): boolean;
+  keepTop(before: unknown, after: unknown): number;
   counts(data: unknown): { turns: number; running: number };
   stoppedTurns(data: unknown): number;
   topicsBusy(data: unknown): boolean;
@@ -399,6 +401,27 @@ test("n-calc: §2.4 nearEnd・lastRowId・newBelow", () => {
   assert.equal(calc.newBelow({ nearEnd: false, turns: [], seenId: 0 }), false, "行が無い");
   assert.equal(calc.newBelow({ nearEnd: false, turns, seenId: null }), true, "見た印が無い");
   assert.equal(calc.newBelow(), false);
+});
+
+test("n-calc: §4.6 の N1a-5 OLDER_PX・keepTop（読み足した後も、見ていた行の位置を保つ）", () => {
+  // 上端からこの px 未満で読み足す（今の画面の chat.js の OLDER_THRESHOLD と同じ数）
+  assert.equal(calc.OLDER_PX, 64);
+  // 上に足された高さの分だけ下がる
+  assert.equal(calc.keepTop({ scrollTop: 10, scrollHeight: 2000 }, { scrollTop: 10, scrollHeight: 3500 }), 1510);
+  assert.equal(calc.keepTop({ scrollTop: 0, scrollHeight: 600 }, { scrollTop: 0, scrollHeight: 1800 }), 1200);
+  // 高さが変わらなければ同じ所（after の scrollTop ではなく前の位置）
+  assert.equal(calc.keepTop({ scrollTop: 40, scrollHeight: 2000 }, { scrollTop: 0, scrollHeight: 2000 }), 40);
+  // 高さが減っても 0 より上にしない
+  assert.equal(calc.keepTop({ scrollTop: 10, scrollHeight: 2000 }, { scrollTop: 0, scrollHeight: 1000 }), 0);
+  // 壊れた入力で投げない: after の scrollTop か 0
+  assert.equal(calc.keepTop(null, { scrollTop: 30, scrollHeight: 3500 }), 30);
+  assert.equal(calc.keepTop({ scrollTop: -1, scrollHeight: 2000 }, { scrollTop: 30, scrollHeight: 3500 }), 30);
+  assert.equal(calc.keepTop({ scrollTop: "10", scrollHeight: 2000 }, { scrollTop: 30, scrollHeight: 3500 }), 30);
+  assert.equal(calc.keepTop({ scrollTop: 10, scrollHeight: Number.NaN }, { scrollTop: 30, scrollHeight: 3500 }), 30);
+  assert.equal(calc.keepTop({ scrollTop: 10, scrollHeight: 2000 }, { scrollTop: 30, scrollHeight: Number.POSITIVE_INFINITY }), 30);
+  assert.equal(calc.keepTop({ scrollTop: 10, scrollHeight: 2000 }, null), 0);
+  assert.equal(calc.keepTop(undefined, undefined), 0);
+  assert.equal(calc.keepTop({ scrollTop: 10, scrollHeight: 2000 }, { scrollTop: -5, scrollHeight: "x" }), 0);
 });
 
 // ===== 数え方・ピン・右腕（§2.1 の 10〜13） =====

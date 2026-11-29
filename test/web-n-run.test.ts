@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { stripJsComments } from "./helpers/css.ts";
-import { fakeEnv, flush, shellOf, type Mark } from "./helpers/n-env.ts";
+import { fakeEnv, flush, shellOf, type Box, type Mark } from "./helpers/n-env.ts";
 import { find, textOf, type El } from "./helpers/vnode.ts";
 
 // 新しい入口の配線（src/web/static/n-run.js の createApp。docs/plan/web-ui-home.md §4.6 の N1a-2）を、本物のデータ層と偽の通信・時計・履歴・保存・画面の上で動かす。
@@ -520,11 +520,18 @@ function talkWorld() {
     const q = new URLSearchParams(path.split("?")[1] ?? "");
     const all = db[id] ?? [];
     const after = q.get("after");
-    const turns = after !== null ? all.filter((r) => r.id > Number(after)) : all.slice(-50);
-    return { status: 200, body: { channel: { id, kind: "session", name: `ch-${id}`, title: "" }, turns, hasMore: false } };
+    const before = q.get("before");
+    // before= は前の 50 件と、まだ前が在るか（サーバーの hasMore は before の時だけ意味が在る）
+    const older = before !== null ? all.filter((r) => r.id < Number(before)) : [];
+    const turns = before !== null ? older.slice(-50) : after !== null ? all.filter((r) => r.id > Number(after)) : all.slice(-50);
+    return { status: 200, body: { channel: { id, kind: "session", name: `ch-${id}`, title: "" }, turns, hasMore: before !== null && older.length > 50 } };
   };
   const routes: Record<string, unknown> = { "/api/topics": { status: 200, body: topicsBody() } };
-  for (const id of [HAND, "5", "7", "404"]) routes[`/api/channels/${id}/turns`] = turnsOf(id);
+  for (const id of [HAND, "5", "7", "404"]) {
+    routes[`/api/channels/${id}/turns`] = turnsOf(id);
+    // 既読（§4.6 の N1a-5）: 送った値はサーバーの応答に入れない（手元の見た行は進んだまま）
+    routes[`/api/topics/ch:${id}/read`] = { status: 200, body: { ok: true } };
+  }
   return { db, routes };
 }
 /** その会話の行の GET の数 */
@@ -864,4 +871,397 @@ test("n-run: 空の経路の右腕へ戻った後は、ほかのタブから帰�
   t.last().on.tab("talk");
   assert.deepEqual(t.nav.replaces.at(-1), { mark: null, hash: "" });
   assert.equal(t.last().talk.id, HAND);
+});
+
+// ===== 会話を読む（§4.6 の N1a-5）: 下端への付き方・読み足し・既読・「↓ 新しい返事」。箱は page.box（検査が決める）、送った先は page.tos =====
+/** 下端の近くの箱（中身が枠に収まる）・上を読み返している箱・上端の近くの箱 */
+const NEAR = (): Box => ({ scrollTop: 1400, clientHeight: 600, scrollHeight: 2000 });
+const FAR = (): Box => ({ scrollTop: 300, clientHeight: 600, scrollHeight: 2000 });
+/** その会話の既読の POST の数 */
+const readPosts = (t: { http: { calls: Array<{ method: string; path: string }> } }, id: string): number => t.http.calls.filter((c) => c.method === "POST" && c.path === `/api/topics/ch:${id}/read`).length;
+/** "5" を 60 行の会話にした作り物（最初に読むのは後ろの 50 行で、前の 10 行が残る） */
+function longWorld() {
+  const w = talkWorld();
+  w.db["5"] = Array.from({ length: 60 }, (_, i) => row(i + 1, i % 2 === 0 ? "owner" : "agent", `${i + 1} 番目`));
+  return w;
+}
+/** log の中に items がこの順で現れるか（間に別の物が在っても良い） */
+function inOrder(log: string[], items: string[]): boolean {
+  let at = 0;
+  for (const item of items) {
+    const i = log.indexOf(item, at);
+    if (i < 0) return false;
+    at = i + 1;
+  }
+  return true;
+}
+
+test("n-run: 開いて行が出たら下端へ送る", async () => {
+  const w = talkWorld();
+  const t = boot({ hash: "#/ch/7" }, w.routes);
+  // 読み込み中の間は送らない
+  assert.equal(t.last().talk.state, "wait");
+  assert.deepEqual(t.page.tos, []);
+  await flush();
+  assert.equal(t.last().talk.state, "ready");
+  assert.deepEqual(t.page.tos, ["end"]);
+  // 行の変わらない描き直し（status・一覧）では送らない
+  await t.clock.advance(POLL.STATUS);
+  assert.deepEqual(t.page.tos, ["end"]);
+  // 会話が替わった: 読めたら下端。前に読んだ会話（残っている）へ戻っても、最初の描きの後に下端
+  t.nav.type("#/ch/5");
+  t.app.routeChanged();
+  assert.deepEqual(t.page.tos, ["end"]);
+  await flush();
+  assert.deepEqual(t.page.tos, ["end", "end"]);
+  t.nav.back();
+  t.app.routeChanged();
+  assert.equal(t.last().talk.state, "ready");
+  assert.deepEqual(t.page.tos, ["end", "end", "end"]);
+});
+
+test("n-run: 下端の近くに居る時だけ、新しい行で下端へ付く", async () => {
+  const w = talkWorld();
+  const t = boot({ hash: "#/ch/7" }, w.routes);
+  await flush();
+  t.page.box = NEAR();
+  const tos = t.page.tos.length;
+  const from = t.log.length;
+  w.db["7"]?.push(row(12, "agent", "もう 1 つ。"));
+  await t.clock.advance(POLL.TURNS_IDLE);
+  assert.equal(t.last().talk.rows.length, 3);
+  assert.deepEqual(t.page.tos.slice(tos), ["end"]);
+  // 描く直前に測り、描いた後に送り、既読を送る
+  assert.ok(inOrder(t.log.slice(from), ["talkBox", "draw", "talkTo end", "POST /api/topics/ch:7/read"]), t.log.slice(from).join(","));
+  // 上を読み返している箱: 届いても動かさない
+  t.page.box = FAR();
+  t.last().on.scroll(FAR());
+  w.db["7"]?.push(row(13, "agent", "さらに 1 つ。"));
+  await t.clock.advance(POLL.TURNS_IDLE);
+  assert.equal(t.last().talk.rows.length, 4);
+  assert.deepEqual(t.page.tos.slice(tos), ["end"]);
+});
+
+test("n-run: 上まで送ると前の 50 行を読み、見ていた位置を保つ", async () => {
+  const w = longWorld();
+  const t = boot({ hash: "#/ch/5" }, w.routes);
+  await flush();
+  const talk = t.last().talk;
+  assert.deepEqual([talk.rows.length, talk.older, talk.intro], [50, "more", null]);
+  // 箱の高さは、描いた行が 50 を超えると 2000 → 3500（測るのは描く直前と描いた後）
+  t.page.box = () => ({ scrollTop: 10, clientHeight: 600, scrollHeight: (t.draws.at(-1)?.talk?.rows.length ?? 0) > 50 ? 3500 : 2000 });
+  const from = t.log.length;
+  t.last().on.scroll({ scrollTop: 10, clientHeight: 600, scrollHeight: 2000 });
+  assert.deepEqual(t.http.calls.filter((c) => c.path.includes("before=")).map((c) => c.path), ["/api/channels/5/turns?before=11&limit=50"]);
+  assert.equal(t.last().talk.older, "busy");
+  await flush();
+  // 描く直前（2000）と描いた後（3500）の差だけ下げる: 10 + 1500
+  assert.equal(t.page.tos.at(-1), 1510);
+  assert.ok(inOrder(t.log.slice(from), ["talkBox", "draw", "talkBox", "talkTo 1510"]), t.log.slice(from).join(","));
+  const done = t.last().talk;
+  assert.deepEqual([done.rows.length, done.older, done.intro?.kind], [60, "none", "topic"]);
+  // 上端に居るので既読は送らない（下端の近くでない）
+  assert.equal(readPosts(t, "5"), 1);
+});
+
+test("n-run: 読み足しは同時に 1 つで、前が無ければ読まない", async () => {
+  const w = longWorld();
+  const t = boot({ hash: "#/ch/5" }, w.routes);
+  await flush();
+  const top = { scrollTop: 10, clientHeight: 600, scrollHeight: 2000 };
+  const drawn = t.draws.length;
+  for (let i = 0; i < 3; i++) t.last().on.scroll(top);
+  assert.equal(t.http.calls.filter((c) => c.path.includes("before=")).length, 1);
+  // 描いたのは読み足しを始めた 1 回だけ
+  assert.equal(t.draws.length, drawn + 1);
+  await flush();
+  assert.equal(t.last().talk.older, "none");
+  // もう前が無い: 上端まで送っても、ボタンの口を呼んでも読まない
+  t.last().on.scroll(top);
+  t.last().on.older();
+  await flush();
+  assert.equal(t.http.calls.filter((c) => c.path.includes("before=")).length, 1);
+  // 前の無い会話（2 行）でも読まない
+  const u = boot({ hash: "#/ch/7" }, talkWorld().routes);
+  await flush();
+  u.last().on.scroll({ scrollTop: 0, clientHeight: 600, scrollHeight: 600 });
+  u.last().on.older();
+  await flush();
+  assert.equal(u.http.calls.filter((c) => c.path.includes("before=")).length, 0);
+});
+
+test("n-run: ［前の会話を読む］でも読む。失敗したらボタンに戻る", async () => {
+  const w = longWorld();
+  const ok = w.routes["/api/channels/5/turns"] as (path: string) => unknown;
+  let fail = true;
+  w.routes["/api/channels/5/turns"] = (path: string) => (fail && path.includes("before=") ? { status: 500, body: { error: "x" } } : ok(path));
+  const t = boot({ hash: "#/ch/5" }, w.routes);
+  await flush();
+  pressIn(t, "n-conv-btn");
+  assert.equal(t.last().talk.older, "busy");
+  await flush();
+  assert.equal(t.http.calls.filter((c) => c.path.includes("before=")).length, 1);
+  assert.deepEqual([t.last().talk.older, t.last().talk.rows.length], ["more", 50]);
+  // もう一度押せる
+  fail = false;
+  pressIn(t, "n-conv-btn");
+  await flush();
+  assert.equal(t.http.calls.filter((c) => c.path.includes("before=")).length, 2);
+  assert.deepEqual([t.last().talk.older, t.last().talk.rows.length], ["none", 60]);
+});
+
+test("n-run: scroll のたびには描かない", async () => {
+  const t = boot({ hash: "#/ch/7" }, talkWorld().routes);
+  await flush();
+  const drawn = t.draws.length;
+  for (let i = 0; i < 10; i++) t.last().on.scroll(NEAR());
+  assert.equal(t.draws.length, drawn);
+  // 近い → 遠い で 1 回、遠いままなら描かない、遠い → 近い でまた 1 回
+  t.last().on.scroll(FAR());
+  assert.equal(t.draws.length, drawn + 1);
+  for (let i = 0; i < 10; i++) t.last().on.scroll({ ...FAR(), scrollTop: 200 + i });
+  assert.equal(t.draws.length, drawn + 1);
+  t.last().on.scroll(NEAR());
+  assert.equal(t.draws.length, drawn + 2);
+});
+
+test("n-run: 下端で読んでいる時だけ既読を送る", async () => {
+  const w = talkWorld();
+  const t = boot({ hash: "#/ch/7" }, w.routes);
+  await flush();
+  // 下端で開いた: 最後の行まで見たことにして 1 つ送る（描いた後に下端へ送ってから）
+  assert.equal(readPosts(t, "7"), 1);
+  assert.equal(t.store.get().seen["7"], 11);
+  assert.ok(inOrder(t.log, ["draw", "talkTo end", "POST /api/topics/ch:7/read"]), t.log.join(","));
+  // 同じ行では 2 つ目を送らない（描き直し・表に戻る・scroll）
+  await t.clock.advance(POLL.STATUS);
+  t.app.shown();
+  await flush();
+  t.last().on.scroll(FAR());
+  t.last().on.scroll(NEAR());
+  await flush();
+  assert.equal(readPosts(t, "7"), 1);
+  // 右腕の会話も同じ
+  const u = boot({}, talkWorld().routes);
+  await flush();
+  assert.equal(readPosts(u, HAND), 1);
+  assert.equal(u.store.get().seen[HAND], 2);
+});
+
+test("n-run: ほかのタブに居る間は既読を送らない", async () => {
+  const w = talkWorld();
+  let leave = false;
+  const t = boot({ hash: "#/ch/7" }, w.routes);
+  const ok = w.routes["/api/channels/7/turns"] as (path: string) => unknown;
+  // 読んでいる最中にタスクのタブへ移った（応答はタブを移った後に届く）
+  t.http.routes.set("/api/channels/7/turns", ((path: string) => {
+    if (leave && path.includes("after=")) {
+      leave = false;
+      t.last().on.tab("tasks");
+    }
+    return ok(path);
+  }) as never);
+  await flush();
+  assert.equal(readPosts(t, "7"), 1);
+  w.db["7"]?.push(row(12, "agent", "タブの外で届いた。"));
+  leave = true;
+  await t.clock.advance(POLL.TURNS_IDLE);
+  assert.equal(t.last().talk, null);
+  assert.equal(t.store.get().turns["7"].turns.length, 3);
+  t.app.shown();
+  await flush();
+  assert.equal(readPosts(t, "7"), 1);
+  assert.equal(t.store.get().seen["7"], 11);
+  // 帰って下端に居れば送る
+  t.last().on.tab("talk");
+  await flush();
+  assert.equal(readPosts(t, "7"), 2);
+  assert.equal(t.store.get().seen["7"], 12);
+});
+
+test("n-run: 押して入る画面が重なっている間は既読を送らない", async () => {
+  const w = talkWorld();
+  const t = boot({ hash: "#/ch/7" }, w.routes);
+  await flush();
+  assert.equal(readPosts(t, "7"), 1);
+  t.last().on.look();
+  w.db["7"]?.push(row(12, "agent", "設定の裏で届いた。"));
+  await t.clock.advance(POLL.TURNS_IDLE);
+  assert.equal(t.last().talk.rows.length, 3);
+  assert.equal(readPosts(t, "7"), 1);
+  // 閉じる動きの最中も重なっている
+  t.last().on.back();
+  t.app.routeChanged();
+  assert.equal(t.last().leaving, true);
+  t.app.shown();
+  await flush();
+  assert.equal(readPosts(t, "7"), 1);
+  assert.equal(t.store.get().seen["7"], 11);
+  // 閉じ終えたら送る
+  t.last().on.gone();
+  await flush();
+  assert.equal(readPosts(t, "7"), 2);
+  assert.equal(t.store.get().seen["7"], 12);
+});
+
+test("n-run: 上を読み返している間は既読を送らず「↓ 新しい返事」を出す", async () => {
+  const w = talkWorld();
+  const t = boot({ hash: "#/ch/7" }, w.routes);
+  await flush();
+  t.page.box = FAR();
+  t.last().on.scroll(FAR());
+  assert.equal(t.last().talk.below, false);
+  const tos = t.page.tos.length;
+  w.db["7"]?.push(row(12, "agent", "上に居る間に届いた。"));
+  await t.clock.advance(POLL.TURNS_IDLE);
+  assert.equal(readPosts(t, "7"), 1);
+  assert.equal(t.last().talk.below, true);
+  assert.equal(t.page.tos.length, tos);
+  // 押すとすぐ下端へ（着いた後の scroll で既読が進み、ボタンが消える）
+  pressIn(t, "n-conv-new");
+  assert.deepEqual(t.page.tos.slice(tos), ["end"]);
+  assert.equal(readPosts(t, "7"), 1);
+  t.last().on.scroll(t.page.box as Box);
+  await flush();
+  assert.equal(readPosts(t, "7"), 2);
+  assert.equal(t.last().talk.below, false);
+  assert.deepEqual(find(shellOf(t.last()), "n-conv-new"), []);
+});
+
+test("n-run: 画面が隠れている間は既読を送らず、表に戻ると送る", async () => {
+  const w = talkWorld();
+  let hide = false;
+  const ok = w.routes["/api/channels/7/turns"] as (path: string) => unknown;
+  const t = boot({ hash: "#/ch/7" }, { ...w.routes, "/api/channels/7/turns": (path: string) => {
+    // 読んでいる最中に画面が隠れた（応答は隠れた後に届く）
+    if (hide && path.includes("after=")) {
+      hide = false;
+      t.page.shown = false;
+    }
+    return ok(path);
+  } });
+  await flush();
+  assert.equal(readPosts(t, "7"), 1);
+  w.db["7"]?.push(row(12, "agent", "隠れている間に届いた。"));
+  hide = true;
+  await t.clock.advance(POLL.TURNS_IDLE);
+  assert.equal(t.last().talk.rows.length, 3);
+  assert.equal(readPosts(t, "7"), 1);
+  assert.equal(t.store.get().seen["7"], 11);
+  // 隠れたままの合図では送らない
+  t.app.shown();
+  await flush();
+  assert.equal(readPosts(t, "7"), 1);
+  t.page.shown = true;
+  t.app.shown();
+  await flush();
+  assert.equal(readPosts(t, "7"), 2);
+  assert.equal(t.store.get().seen["7"], 12);
+});
+
+test("n-run: つなぎ直しの面の間は既読を送らない", async () => {
+  const w = talkWorld();
+  const t = boot({ hash: "#/ch/7" }, w.routes);
+  await flush();
+  t.page.box = FAR();
+  t.last().on.scroll(FAR());
+  w.db["7"]?.push(row(12, "agent", "つなぎ直しの前に届いた。"));
+  await t.clock.advance(POLL.TURNS_IDLE);
+  assert.equal(t.last().talk.below, true);
+  t.http.routes.set("/api/status", { status: 401, body: { error: "unauthorized" } });
+  await t.clock.advance(POLL.STATUS);
+  assert.equal(t.last().gate, true);
+  // 箱が下端へ動いても・表に戻っても、見た行を進めない
+  t.last().on.scroll(NEAR());
+  t.app.shown();
+  await flush();
+  assert.equal(readPosts(t, "7"), 1);
+  assert.equal(t.store.get().seen["7"], 11);
+});
+
+test("n-run: 自分の行が最後なら「↓ 新しい返事」を出さない", async () => {
+  const w = talkWorld();
+  const t = boot({ hash: "#/ch/7" }, w.routes);
+  await flush();
+  t.page.box = FAR();
+  t.last().on.scroll(FAR());
+  w.db["7"]?.push(row(12, "owner", "ほかの窓から送った。"));
+  await t.clock.advance(POLL.TURNS_IDLE);
+  assert.equal(t.last().talk.rows.length, 3);
+  assert.equal(t.last().talk.below, false);
+  // その後に返事が届けば出す
+  w.db["7"]?.push(row(13, "agent", "返事です。"));
+  await t.clock.advance(POLL.TURNS_IDLE);
+  assert.equal(t.last().talk.below, true);
+});
+
+test("n-run: ほかのタブから帰ると、読み返していた位置に戻る", async () => {
+  const t = boot({ hash: "#/ch/7" }, talkWorld().routes);
+  await flush();
+  // 読み返していた（箱の上から 300）: 離れる前に覚え、帰って描いた後にそこへ
+  t.page.box = FAR();
+  t.last().on.scroll(FAR());
+  t.last().on.tab("tasks");
+  // 帰った時の箱はブラウザが 0 に戻したとする（位置が残るかに頼らない）
+  t.page.box = { ...FAR(), scrollTop: 0 };
+  const tos = t.page.tos.length;
+  t.last().on.tab("talk");
+  assert.deepEqual(t.page.tos.slice(tos), [300]);
+  // 読み返している間のままなので、既読は送らない
+  assert.equal(t.last().talk.below, false);
+  // 下端に居た: 帰ると下端
+  t.page.box = NEAR();
+  t.last().on.scroll(NEAR());
+  t.last().on.tab("tasks");
+  t.page.box = { ...NEAR(), scrollTop: 0 };
+  t.last().on.tab("talk");
+  assert.deepEqual(t.page.tos.slice(tos), [300, "end"]);
+  // 読み返したまま離れ、ほかのタブから hash で別の会話へ: 下端から（覚えた位置は使わない）
+  t.page.box = FAR();
+  t.last().on.scroll(FAR());
+  t.last().on.tab("tasks");
+  t.nav.type("#/ch/5");
+  t.app.routeChanged();
+  await flush();
+  assert.equal(t.last().talk.id, "5");
+  assert.deepEqual(t.page.tos.slice(tos), [300, "end", "end"]);
+});
+
+test("n-run: 面の形は、読み足しの最中・下端の近さ・見た行が替わった時に作り直す", async () => {
+  // 読み足しの最中（olderBusy）
+  const t = boot({ hash: "#/ch/5" }, longWorld().routes);
+  await flush();
+  const more = t.last().talk;
+  t.last().on.older();
+  assert.notEqual(t.last().talk, more);
+  assert.equal(t.last().talk.older, "busy");
+  await flush();
+
+  // 下端の近さ（near）: 上に居る間に届いた返事の後、下端へ送った最初の描きで「↓ 新しい返事」が消える
+  const w = talkWorld();
+  const u = boot({ hash: "#/ch/7" }, w.routes);
+  await flush();
+  u.page.box = FAR();
+  u.last().on.scroll(FAR());
+  w.db["7"]?.push(row(12, "agent", "届いた。"));
+  await u.clock.advance(POLL.TURNS_IDLE);
+  assert.equal(u.last().talk.below, true);
+  const from = u.draws.length;
+  u.last().on.scroll(NEAR());
+  assert.equal(u.draws[from]?.talk.below, false);
+
+  // 見た行（seenId）: ほかの窓で読んだ（一覧の reads が進んだ）ら「↓ 新しい返事」が消える
+  const x = talkWorld();
+  const v = boot({ hash: "#/ch/7" }, x.routes);
+  await flush();
+  v.page.box = FAR();
+  v.last().on.scroll(FAR());
+  x.db["7"]?.push(row(12, "agent", "届いた。"));
+  await v.clock.advance(POLL.TURNS_IDLE);
+  assert.equal(v.last().talk.below, true);
+  v.http.routes.set("/api/topics", { status: 200, body: { ...topicsBody(), reads: { "7": 12 } } });
+  await v.clock.advance(POLL.TOPICS_IDLE);
+  assert.equal(v.store.get().seen["7"], 12);
+  assert.equal(v.last().talk.below, false);
+  assert.equal(readPosts(v, "7"), 1);
 });
