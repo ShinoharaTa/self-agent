@@ -7151,6 +7151,14 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
     };
     /** 焦点を外す（入力欄の輪を絵に入れない） */
     const blurAll = (page: Page) => page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    /** キーボードが出ていない時、根に見えている高さ（inline の --vvh）も data-kb も無い（§4.6 の N1b-4。headless ではソフトキーボードが出ないので、出た時は Node の検査だけ） */
+    async function noKeyboardProblems(page: Page, where: string): Promise<string[]> {
+      const r = await page.evaluate(() => ({ vvh: document.documentElement.style.getPropertyValue("--vvh"), kb: document.documentElement.hasAttribute("data-kb") }));
+      const out: string[] = [];
+      if (r.vvh !== "") out.push(`${where}: 根に --vvh が書いてある（${r.vvh}。キーボードが無い時は書かないはず）`);
+      if (r.kb) out.push(`${where}: 根に data-kb が在る（キーボードが無い時は無いはず）`);
+      return out;
+    }
     /** 1,880 字（改行を含む。前後に空白が無いので、数える字数も 1,880） */
     const LONG_DRAFT = (() => {
       const line = "南の窓の鉢は三日おき、東の鉢は四日おきに水をやります。";
@@ -7792,6 +7800,7 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
             await settled(page);
             const restored = await composeOf(page);
             if (restored.atEnd === null || restored.atEnd > 1) problems.push(`窓を戻した後: 箱が下端でない（残り ${String(restored.atEnd)}）`);
+            problems.push(...(await noKeyboardProblems(page, "窓を戻した後")));
             const coarse = await page.evaluate(() => matchMedia("(pointer: coarse) and (hover: none)").matches);
             await ta.focus();
             await settled(page);
@@ -8025,6 +8034,7 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
               return t ? getComputedStyle(t).display : null;
             });
             if (table !== "table") problems.push(`PC の表の display が ${String(table)}（table のはず）`);
+            problems.push(...(await noKeyboardProblems(page, "PC")));
             const pcConv = await convOf(page);
             if (pcConv.head === null || pcConv.head < 0) problems.push(`PC: 面の頭が画面の外（${String(pcConv.head)}）`);
             const box = await page.evaluate(() => {

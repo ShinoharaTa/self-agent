@@ -20,6 +20,9 @@ type Calc = {
   NEAR_END_PX: number;
   TURNS_KEEP: number;
   OLDER_PX: number;
+  KEYBOARD_MIN_PX: number;
+  PINCH_SLACK: number;
+  PINCH_RECHECK_MS: number;
   MAIN: readonly string[];
   turnsPath(channelId: string, query: string): string;
   mergeTurns(current: Obj[], incoming: Obj[]): Obj[];
@@ -35,6 +38,7 @@ type Calc = {
   canMarkRead(o?: unknown): boolean;
   newBelow(o?: unknown): boolean;
   keepTop(before: unknown, after: unknown): number;
+  viewFit(o?: unknown): { h: number | null; kb: boolean } | null;
   counts(data: unknown): { turns: number; running: number };
   stoppedTurns(data: unknown): number;
   topicsBusy(data: unknown): boolean;
@@ -883,6 +887,29 @@ test("n-calc: 項目の id は、話題の id が文字列でなければ null",
     calc.runningEntries(v).map((e) => [e.key, e.id]),
     [["run:6", null]],
   );
+});
+
+test("n-calc: 見えている高さは、キーボードの分 縮んだ時だけ書く（ピンチの最中・数でない時は何も書かない）", () => {
+  // 今の画面（shell.js の fitViewport）と同じ数
+  assert.deepEqual([calc.KEYBOARD_MIN_PX, calc.PINCH_SLACK, calc.PINCH_RECHECK_MS], [100, 0.01, 250]);
+  const none = { h: null, kb: false };
+  const cases: Array<[string, unknown, unknown]> = [
+    ["差 0", { height: 844, full: 844, scale: 1 }, none],
+    ["差 100 ちょうど", { height: 744, full: 844, scale: 1 }, none],
+    ["差 101", { height: 743, full: 844, scale: 1 }, { h: 743, kb: true }],
+    ["丸める", { height: 400.6, full: 844, scale: 1 }, { h: 401, kb: true }],
+    ["ピンチで広げている（1.02）", { height: 400, full: 844, scale: 1.02 }, null],
+    ["ピンチで縮めている（0.98）", { height: 400, full: 844, scale: 0.98 }, null],
+    ["1.005 は通す", { height: 400, full: 844, scale: 1.005 }, { h: 400, kb: true }],
+    ["0.995 は通す", { height: 844, full: 844, scale: 0.995 }, none],
+    ["高さが字", { height: "400", full: 844, scale: 1 }, null],
+    ["最大が NaN", { height: 400, full: Number.NaN, scale: 1 }, null],
+    ["scale が無い", { height: 400, full: 844 }, null],
+    ["高さが無限", { height: Number.POSITIVE_INFINITY, full: 844, scale: 1 }, null],
+    ["null", null, null],
+  ];
+  for (const [name, input, want] of cases) assert.deepEqual(calc.viewFit(input), want, name);
+  assert.equal(calc.viewFit(), null);
 });
 
 test("n-calc: 決めた答えの続き: isUnread の lead は true だけ・handPinnable は pinMax 0 で false", () => {
