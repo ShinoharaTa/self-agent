@@ -1,0 +1,261 @@
+/*
+ * 新しい入口（next.html）のトークン（docs/plan/web-ui-home.md §4.5）。色の値と単位付きの数を書いて良いのはこのファイルだけ。
+ * 根の 2 つの属性で決める: data-theme = dark／light／無し（OS に合わせる）、data-color = 無し（藍）／wakatake（若竹）／kaki（柿）／nezumi（鼠）。
+ * 規則は 13 個をこの順に（test/web-next.test.ts が見張る）: 1 藍の明と明暗によらない物／2 藍の暗（OS）／3 藍の暗（指定。2 と同じ名前・同じ値）／
+ * 4〜12 色の組ごとに 明・暗（OS）・暗（指定）／13 動きを減らす設定。色の組の明は 2・3 と同じ強さなので後ろに書いて勝つ。順を替えない。
+ * --stop・--live は印（点・輪・線）だけに使い、字の色には使わない。--surface-3 は押した時の地だけで、その上に --mute・--accent の字を置かない。
+ * 新しい色・寸法が要る段は、ここに足す（部品の CSS に数と色を書かない）
+ */
+
+/* 1. 藍の明 + 明暗によらない物 */
+:root {
+  --ground: #E9ECF2;
+  --surface: #FFFFFF;
+  --surface-2: #E0E4ED;
+  --surface-3: #CDD3E0;
+  --ink: #141A33;
+  --mute: #535A79;
+  --line: rgba(20,26,51,.12);
+  --accent: #2D45E4;
+  --on-accent: #FFFFFF;
+  --on-accent-2: rgba(255,255,255,.16);
+  --on-accent-3: rgba(255,255,255,.8);
+  --sw-ai: #2D45E4;
+  --sw-wakatake: #176B45;
+  --sw-kaki: #9A3D16;
+  --sw-nezumi: #A52350;
+  /* 印の 3:1 を満たすため、明の 2 つは案 D の見本より少し深い */
+  --stop: #D6452A;
+  --live: #0F8750;
+  --scrim: rgba(14,18,36,.42);
+  --shadow: 0 1px 0 rgba(20,26,51,.05),0 18px 40px -12px rgba(20,26,51,.4);
+  color-scheme: light;
+
+  /* 字の並び（端末に入っているフォントだけ。外から読まない） */
+  --f-jp: "Hiragino Sans","Hiragino Kaku Gothic ProN","Noto Sans JP","Yu Gothic UI",Meiryo,system-ui,sans-serif;
+  --f-num: "Helvetica Neue",Arial,sans-serif;
+  --f-mono: ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+  /* 字の大きさ・字の間 */
+  --t-hero: 96px;
+  --t-xl: 23px;
+  --t-l: 18px;
+  --t-b: 16px;
+  --t-m: 15px;
+  --t-s: 13px;
+  --t-xs: 12px;
+  --ls: .02em;
+  /* 間隔 */
+  --px: 1px;
+  --s0: 2px;
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 24px;
+  --s6: 32px;
+  /* 角 */
+  --r0: 8px;
+  --r1: 12px;
+  --r2: 16px;
+  --r3: 24px;
+  /* 端（画面の左右の空きと、切り欠き・ホームバーの分） */
+  --gl: max(16px,env(safe-area-inset-left,0px));
+  --gr: max(16px,env(safe-area-inset-right,0px));
+  --safe-t: env(safe-area-inset-top,0px);
+  --safe-b: env(safe-area-inset-bottom,0px);
+  /* 寸法（当たり・面の頭・タブ・選ぶ札・状態の帯・アイコン・色の見本の丸・今のタブの印・番の数の札・中身の幅・骨の幅・焦点の輪） */
+  --hit: 44px;
+  --h-head: 52px;
+  --h-tab: 56px;
+  --h-pick: 56px;
+  --h-band: 32px;
+  --i-tab: 24px;
+  --i-m: 22px;
+  --i-back: 20px;
+  --i-s: 18px;
+  --i-xs: 16px;
+  --sw: 28px;
+  --mark-w: 20px;
+  --mark-h: 3px;
+  --w-pn: 30px;
+  --w-read: 640px;
+  --w-app: 640px;
+  --ol: 3px;
+  --ol-off: 2px;
+  /* 線（box-shadow に渡す） */
+  --rule-top: 0 -1px 0 var(--line);
+  --rule-bottom: 0 1px 0 var(--line);
+  /* 動き */
+  --eo: cubic-bezier(.23,1,.32,1);
+  --ed: cubic-bezier(.32,.72,0,1);
+  --d-fast: 140ms;
+  --d-mid: 220ms;
+  --d-slow: 280ms;
+}
+
+/* 2. 藍の暗（OS に合わせる時） */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --ground: #10132A;
+    --surface: #1B2040;
+    --surface-2: #272D4E;
+    --surface-3: #343B63;
+    --ink: #EDEFF8;
+    --mute: #A3A9C5;
+    --line: rgba(237,239,248,.12);
+    --accent: #8291FF;
+    --on-accent: #0B0F2E;
+    --on-accent-2: rgba(11,15,46,.13);
+    --on-accent-3: rgba(11,15,46,.86);
+    --sw-ai: #8291FF;
+    --sw-wakatake: #5ED29B;
+    --sw-kaki: #FF9D70;
+    --sw-nezumi: #FF7FA3;
+    --stop: #F2876C;
+    --live: #4AE39C;
+    --scrim: rgba(0,0,0,.55);
+    --shadow: 0 2px 6px rgba(0,0,0,.4),0 18px 40px -12px rgba(0,0,0,.8);
+    color-scheme: dark;
+  }
+}
+
+/* 3. 藍の暗（指定。2 と同じ名前・同じ値） */
+:root[data-theme="dark"] {
+  --ground: #10132A;
+  --surface: #1B2040;
+  --surface-2: #272D4E;
+  --surface-3: #343B63;
+  --ink: #EDEFF8;
+  --mute: #A3A9C5;
+  --line: rgba(237,239,248,.12);
+  --accent: #8291FF;
+  --on-accent: #0B0F2E;
+  --on-accent-2: rgba(11,15,46,.13);
+  --on-accent-3: rgba(11,15,46,.86);
+  --sw-ai: #8291FF;
+  --sw-wakatake: #5ED29B;
+  --sw-kaki: #FF9D70;
+  --sw-nezumi: #FF7FA3;
+  --stop: #F2876C;
+  --live: #4AE39C;
+  --scrim: rgba(0,0,0,.55);
+  --shadow: 0 2px 6px rgba(0,0,0,.4),0 18px 40px -12px rgba(0,0,0,.8);
+  color-scheme: dark;
+}
+
+/* 4〜6. 若竹（地・面・強い色だけを替える） */
+:root[data-color="wakatake"] {
+  --ground: #E7EEEA;
+  --surface: #FFFFFF;
+  --surface-2: #DCE6E0;
+  --surface-3: #C8D6CD;
+  --accent: #176B45;
+  --on-accent: #FFFFFF;
+  --on-accent-2: rgba(255,255,255,.14);
+  --on-accent-3: rgba(255,255,255,.82);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-color="wakatake"]:not([data-theme="light"]) {
+    --ground: #0F1916;
+    --surface: #182520;
+    --surface-2: #23332C;
+    --surface-3: #2F4339;
+    --accent: #5ED29B;
+    --on-accent: #04170D;
+    --on-accent-2: rgba(4,23,13,.13);
+    --on-accent-3: rgba(4,23,13,.78);
+  }
+}
+
+:root[data-color="wakatake"][data-theme="dark"] {
+  --ground: #0F1916;
+  --surface: #182520;
+  --surface-2: #23332C;
+  --surface-3: #2F4339;
+  --accent: #5ED29B;
+  --on-accent: #04170D;
+  --on-accent-2: rgba(4,23,13,.13);
+  --on-accent-3: rgba(4,23,13,.78);
+}
+
+/* 7〜9. 柿 */
+:root[data-color="kaki"] {
+  --ground: #F0ECE7;
+  --surface: #FFFFFF;
+  --surface-2: #E8E1D9;
+  --surface-3: #D8CEC2;
+  --accent: #9A3D16;
+  --on-accent: #FFFFFF;
+  --on-accent-2: rgba(255,255,255,.14);
+  --on-accent-3: rgba(255,255,255,.82);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-color="kaki"]:not([data-theme="light"]) {
+    --ground: #1A1512;
+    --surface: #271F1A;
+    --surface-2: #342A23;
+    --surface-3: #44372E;
+    --accent: #FF9D70;
+    --on-accent: #2A0E02;
+    --on-accent-2: rgba(42,14,2,.13);
+    --on-accent-3: rgba(42,14,2,.78);
+  }
+}
+
+:root[data-color="kaki"][data-theme="dark"] {
+  --ground: #1A1512;
+  --surface: #271F1A;
+  --surface-2: #342A23;
+  --surface-3: #44372E;
+  --accent: #FF9D70;
+  --on-accent: #2A0E02;
+  --on-accent-2: rgba(42,14,2,.13);
+  --on-accent-3: rgba(42,14,2,.78);
+}
+
+/* 10〜12. 鼠 */
+:root[data-color="nezumi"] {
+  --ground: #EBEBED;
+  --surface: #FFFFFF;
+  --surface-2: #E1E1E5;
+  --surface-3: #CFCFD5;
+  --accent: #A52350;
+  --on-accent: #FFFFFF;
+  --on-accent-2: rgba(255,255,255,.16);
+  --on-accent-3: rgba(255,255,255,.8);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-color="nezumi"]:not([data-theme="light"]) {
+    --ground: #131315;
+    --surface: #1E1E22;
+    --surface-2: #29292E;
+    --surface-3: #36363D;
+    --accent: #FF7FA3;
+    --on-accent: #2B0614;
+    --on-accent-2: rgba(43,6,20,.13);
+    --on-accent-3: rgba(43,6,20,.8);
+  }
+}
+
+:root[data-color="nezumi"][data-theme="dark"] {
+  --ground: #131315;
+  --surface: #1E1E22;
+  --surface-2: #29292E;
+  --surface-3: #36363D;
+  --accent: #FF7FA3;
+  --on-accent: #2B0614;
+  --on-accent-2: rgba(43,6,20,.13);
+  --on-accent-3: rgba(43,6,20,.8);
+}
+
+/* 13. 動きを減らす設定（送りは見えず、animationend は来る） */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --d-fast: 1ms;
+    --d-mid: 1ms;
+    --d-slow: 1ms;
+  }
+}
