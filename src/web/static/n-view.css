@@ -81,6 +81,11 @@
   transition: background-color var(--d-fast), transform var(--d-fast) var(--eo);
 }
 
+/* 焦点の輪はボタンの内側に描く（左の空きが小さく、外に描くと画面の端に接して欠ける） */
+.n-back:focus-visible {
+  outline-offset: calc(var(--ol) * -1);
+}
+
 .n-back:active {
   transform: scale(.95);
   background: var(--surface-2);
