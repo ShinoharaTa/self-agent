@@ -7151,12 +7151,41 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
     };
     /** 焦点を外す（入力欄の輪を絵に入れない） */
     const blurAll = (page: Page) => page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
-    /** キーボードが出ていない時、根に見えている高さ（inline の --vvh）も data-kb も無い（§4.6 の N1b-4。headless ではソフトキーボードが出ないので、出た時は Node の検査だけ） */
-    async function noKeyboardProblems(page: Page, where: string): Promise<string[]> {
-      const r = await page.evaluate(() => ({ vvh: document.documentElement.style.getPropertyValue("--vvh"), kb: document.documentElement.hasAttribute("data-kb") }));
+    /**
+     * 根に書いた見えている所（§4.6 の N1b-4）。want が null なら、根に inline の --vvh・--vvt も、箱（.n-root）に data-kb も無い（PC）。
+     * ほかは inline の --vvh が want.h の px・--vvt が 0px・箱の data-kb の有無が want.kb・.n-root の top が 0・幅が窓の幅・高さが want.h、kb の間は fixed
+     * （タッチが主の形。headless のソフトキーボードは出ないので、窓を縮めてキーボードの分に見立てる）
+     */
+    async function viewProblems(page: Page, where: string, want: { h: number; kb: boolean } | null): Promise<string[]> {
+      const r = await page.evaluate(() => {
+        const root = document.documentElement;
+        const el = document.querySelector(".n-root");
+        const box = el?.getBoundingClientRect();
+        return {
+          vvh: root.style.getPropertyValue("--vvh"),
+          vvt: root.style.getPropertyValue("--vvt"),
+          kb: !!el && el.hasAttribute("data-kb"),
+          rootKb: root.hasAttribute("data-kb"),
+          position: el ? getComputedStyle(el).position : null,
+          top: box ? box.top : null,
+          width: box ? box.width : null,
+          view: root.clientWidth,
+          height: box ? box.height : null,
+        };
+      });
       const out: string[] = [];
-      if (r.vvh !== "") out.push(`${where}: 根に --vvh が書いてある（${r.vvh}。キーボードが無い時は書かないはず）`);
-      if (r.kb) out.push(`${where}: 根に data-kb が在る（キーボードが無い時は無いはず）`);
+      if (r.rootKb) out.push(`${where}: 根に data-kb が在る（印は箱だけ）`);
+      if (want === null) {
+        if (r.vvh !== "" || r.vvt !== "" || r.kb) out.push(`${where}: 見えている所が書いてある（--vvh ${r.vvh || "無し"}・--vvt ${r.vvt || "無し"}・data-kb ${String(r.kb)}。何も無いはず）`);
+        return out;
+      }
+      if (r.vvh !== `${want.h}px`) out.push(`${where}: 根の --vvh が ${r.vvh || "無し"}（${want.h}px のはず）`);
+      if (r.vvt !== "0px") out.push(`${where}: 根の --vvt が ${r.vvt || "無し"}（0px のはず）`);
+      if (r.kb !== want.kb) out.push(`${where}: 箱の data-kb が ${String(r.kb)}（${String(want.kb)} のはず）`);
+      if (r.position !== (want.kb ? "fixed" : "static")) out.push(`${where}: .n-root の position が ${String(r.position)}（${want.kb ? "fixed" : "static"} のはず）`);
+      if (r.top === null || Math.abs(r.top) > 0.5) out.push(`${where}: .n-root の top が ${String(r.top)}（0 のはず）`);
+      if (r.width === null || Math.abs(r.width - r.view) > 0.5) out.push(`${where}: .n-root の幅が ${String(r.width)}（窓の幅 ${r.view} のはず）`);
+      if (r.height === null || Math.abs(r.height - want.h) > 0.5) out.push(`${where}: .n-root の高さが ${String(r.height)}（${want.h} のはず）`);
       return out;
     }
     /** 1,880 字（改行を含む。前後に空白が無いので、数える字数も 1,880） */
@@ -7789,19 +7818,23 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
           const ta = page.locator(".n-main .n-compose-ta");
           try {
             await open(page);
+            const coarse = await page.evaluate(() => matchMedia("(pointer: coarse) and (hover: none)").matches);
+            const tall = VIEWPORTS.phone.viewport.height;
+            // 見えている所: タッチが主の形では、キーボードが無くても根に今の高さを書く。窓を 200 縮めるとキーボードの分とみる（同じ幅の最大より 100 を超えて低い）
+            if (coarse) problems.push(...(await viewProblems(page, "打つ前", { h: tall, kb: false })));
             const start = await composeOf(page);
             if (start.atEnd === null || start.atEnd > 1) problems.push(`打つ前: 箱が下端でない（残り ${String(start.atEnd)}）`);
             // 窓の高さを縮める（scroll は来ない）: 下端に居たので、箱は下端に付いたまま。戻した後も下端
-            await page.setViewportSize({ width: VIEWPORTS.phone.viewport.width, height: VIEWPORTS.phone.viewport.height - 200 });
+            await page.setViewportSize({ width: VIEWPORTS.phone.viewport.width, height: tall - 200 });
             await settled(page);
+            if (coarse) problems.push(...(await viewProblems(page, "窓を縮めた後", { h: tall - 200, kb: true })));
             const shrunk = await composeOf(page);
             if (shrunk.atEnd === null || shrunk.atEnd > 1) problems.push(`窓を縮めた後: 箱が下端でない（残り ${String(shrunk.atEnd)}）`);
             await page.setViewportSize(VIEWPORTS.phone.viewport);
             await settled(page);
+            if (coarse) problems.push(...(await viewProblems(page, "窓を戻した後", { h: tall, kb: false })));
             const restored = await composeOf(page);
             if (restored.atEnd === null || restored.atEnd > 1) problems.push(`窓を戻した後: 箱が下端でない（残り ${String(restored.atEnd)}）`);
-            problems.push(...(await noKeyboardProblems(page, "窓を戻した後")));
-            const coarse = await page.evaluate(() => matchMedia("(pointer: coarse) and (hover: none)").matches);
             await ta.focus();
             await settled(page);
             const focused = await composeOf(page);
@@ -8034,7 +8067,7 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
               return t ? getComputedStyle(t).display : null;
             });
             if (table !== "table") problems.push(`PC の表の display が ${String(table)}（table のはず）`);
-            problems.push(...(await noKeyboardProblems(page, "PC")));
+            problems.push(...(await viewProblems(page, "PC", null)));
             const pcConv = await convOf(page);
             if (pcConv.head === null || pcConv.head < 0) problems.push(`PC: 面の頭が画面の外（${String(pcConv.head)}）`);
             const box = await page.evaluate(() => {
