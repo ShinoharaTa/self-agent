@@ -188,6 +188,9 @@ function unitProblems(name: string, text: string): string[] {
   return parseCss(text).flatMap((r) => [...r.body.matchAll(OTHER_UNIT)].map((m) => `${name}: 単位 ${m[0]}（${r.selectors.join(",")}）`));
 }
 
+/** n-app.js が読む物（この並び） */
+const N_APP_IMPORTS = ["./c-lib.js", "./n-band.js", "./n-pref.js", "./n-route.js", "./n-shell.js", "./n-store.js"];
+
 /** CSS にだけ在って良いクラス（土台の道具。使う部品が出るまで JS に無くて良い）。足すなら、この表に名前で足す */
 const CSS_ONLY_CLASSES: ReadonlySet<string> = new Set(["n-vh", "n-num"]);
 
@@ -227,13 +230,22 @@ test("web next: next.html は古い見た目のファイルを読まない", () 
 });
 
 test("web next: next.html の head の順（トークン → 土台 → n-boot.js → 部品の CSS → n-app.js）と、根に属性を書かない事", () => {
-  assert.deepEqual(headTags(HEAD).slice(12), [
+  const tags = headTags(HEAD).slice(13);
+  assert.deepEqual(tags.slice(0, 4), [
     '<link rel="stylesheet" href="/static/n-tokens.css">',
     '<link rel="stylesheet" href="/static/n-base.css">',
     '<script src="/static/n-boot.js"></script>',
     '<link rel="stylesheet" href="/static/n-app.css">',
-    '<script type="module" src="/static/n-app.js"></script>',
   ]);
+  assert.equal(tags.at(-1), '<script type="module" src="/static/n-app.js"></script>');
+  // n-app.css の後ろから n-app.js の前までは部品の CSS の link だけで、n-*.css（トークン・土台・n-app.css のほか）が漏れなく 1 回ずつ
+  const parts = tags.slice(4, -1);
+  for (const tag of parts) assert.match(tag, /^<link rel="stylesheet" href="\/static\/n-[a-z0-9-]+\.css">$/, tag);
+  const linked = parts.map((tag) => /href="\/static\/([^"]+)"/.exec(tag)?.[1] ?? "");
+  assert.deepEqual([...linked].sort(), PART_CSS.filter((n) => n !== "n-base.css" && n !== "n-app.css"));
+  assert.equal(new Set(linked).size, linked.length);
+  // 組み立て（n-shell.css）は部品の後ろ
+  assert.equal(linked.at(-1), "n-shell.css");
   // n-boot.js は classic script（前の CSS を待ってから動き、最初の描画の前に属性を付ける）。n-app.js は module
   const boot = /<script\b([^>]*)\bsrc="\/static\/n-boot\.js"([^>]*)>/.exec(HEAD);
   assert.ok(boot !== null, "head に n-boot.js が無い");
@@ -246,8 +258,8 @@ test("web next: next.html の head の順（トークン → 土台 → n-boot.j
   assert.equal(squash(/<body>([\s\S]*?)<\/body>/.exec(HTML)?.[1] ?? ""), '<div id="n-root" class="n-root"></div>');
 });
 
-test("web next: next.html の meta（viewport・color-scheme・theme-color 2 つ・ホーム画面の 4 つ・アイコン）", () => {
-  assert.deepEqual(headTags(HEAD).slice(0, 12), [
+test("web next: next.html の meta（viewport・color-scheme・theme-color 2 つ・ホーム画面の 4 つ・試し用の manifest・アイコン）", () => {
+  assert.deepEqual(headTags(HEAD).slice(0, 13), [
     '<meta charset="utf-8">',
     '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">',
     '<meta name="color-scheme" content="light dark">',
@@ -256,17 +268,40 @@ test("web next: next.html の meta（viewport・color-scheme・theme-color 2 つ
     '<meta name="apple-mobile-web-app-capable" content="yes">',
     '<meta name="mobile-web-app-capable" content="yes">',
     '<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">',
-    '<meta name="apple-mobile-web-app-title" content="self-agent">',
+    '<meta name="apple-mobile-web-app-title" content="self-agent next">',
     "<title>self-agent</title>",
+    '<link rel="manifest" href="/static/manifest-next.webmanifest">',
     '<link rel="icon" href="/static/app-icon.svg" type="image/svg+xml">',
     '<link rel="apple-touch-icon" href="/static/apple-touch-icon.png">',
   ]);
-  assert.equal(headTags(HEAD).length, 17);
-  // 今の manifest（start_url = /）は指さない（ホーム画面に置くと今の画面が入るため）
-  assert.doesNotMatch(HTML, /rel="manifest"/);
+  // 頭の 13・トークン・土台・n-boot.js・n-app.css・部品の CSS・n-app.js
+  assert.equal(headTags(HEAD).length, 13 + 4 + PART_CSS.filter((n) => n !== "n-base.css" && n !== "n-app.css").length + 1);
+  // 今の manifest（start_url = /）は指さない（ホーム画面に置くと今の画面が入るため）。指すのは試し用だけ
+  assert.deepEqual([...HTML.matchAll(/<link rel="manifest" href="([^"]+)">/g)].map((m) => m[1]), ["/static/manifest-next.webmanifest"]);
+  assert.equal(HTML.match(/rel="manifest"/g)?.length, 1);
   // theme-color の既定は、藍の明・暗の地（n-boot.js が読めない端末でも合う）
   assert.match(HEAD, new RegExp(`media="\\(prefers-color-scheme: light\\)" content="${rule(1).get("--ground")}"`));
   assert.match(HEAD, new RegExp(`media="\\(prefers-color-scheme: dark\\)" content="${rule(3).get("--ground")}"`));
+});
+
+test("web next: 試し用の manifest は今の manifest の写しで、名前・id・start_url・色だけが違い、今の入口は指さない", () => {
+  const next = JSON.parse(read("manifest-next.webmanifest")) as Record<string, unknown>;
+  const now = JSON.parse(read("manifest.webmanifest")) as Record<string, unknown>;
+  assert.deepEqual(Object.keys(next), Object.keys(now));
+  assert.equal(next.name, "self-agent next");
+  assert.equal(next.short_name, "self-agent next");
+  assert.equal(next.id, "/static/next.html");
+  assert.equal(next.start_url, "/static/next.html");
+  // 色は藍の暗の地（manifest の色は 1 つだけ）
+  assert.equal(next.background_color, rule(3).get("--ground"));
+  assert.equal(next.theme_color, rule(3).get("--ground"));
+  for (const key of ["scope", "display", "lang", "dir", "icons"]) assert.deepEqual(next[key], now[key], key);
+  assert.equal(next.scope, "/");
+  const changed = Object.keys(now).filter((k) => JSON.stringify(now[k]) !== JSON.stringify(next[k])).sort();
+  assert.deepEqual(changed, ["background_color", "id", "name", "short_name", "start_url", "theme_color"]);
+  // 今の入口（index.html）は試し用を指さない
+  assert.equal(read("index.html").includes("manifest-next"), false);
+  assert.match(read("index.html"), /<link rel="manifest" href="\/static\/manifest\.webmanifest">/);
 });
 
 test("web next: next.html は <!doctype html> で始まり、script・link・style は head の中だけで、base は無い", () => {
@@ -395,7 +430,7 @@ test("web next: n-*.css のクラスと、n-*.js・next.html が書くクラス�
   for (const c of CSS_ONLY_CLASSES) assert.ok(base.has(c), `${c} が n-base.css に無い`);
   assert.deepEqual([...inCss].filter((c) => !inJs.has(c) && !CSS_ONLY_CLASSES.has(c)).sort(), [], "CSS にだけ在るクラス");
   assert.deepEqual([...inJs].filter((c) => !inCss.has(c)).sort(), [], "JS・html にだけ在るクラス");
-  assert.ok(inJs.has("n-root") && inJs.has("n-app"));
+  assert.ok(inJs.has("n-root") && inJs.has("n-shell"));
 });
 
 test("web next: n-*.css は n-tokens.css の外でテーマの仕組みを迂回しない（prefers-color-scheme・トークンの宣言・!important）", () => {
@@ -416,14 +451,14 @@ test("web next: n-*.css は n-tokens.css の外で、画面の大きさ・印刷
 test("web next: n-*.js は、入口（n-app.js・n-boot.js）のほかは画面と時計に触らず、どれも色の値と style を書かない", () => {
   for (const name of ["n-app.js", "n-boot.js", "n-calc.js", "n-text.js", "n-store.js"]) assert.ok(N_JS.includes(name), name);
   for (const name of N_JS) assert.deepEqual(jsProblems(name, read(name)), [], name);
-  // n-boot.js は classic script（import・export を書かない）。n-app.js は c-lib.js から描く
+  // n-boot.js は classic script（import・export を書かない）。n-app.js は c-lib.js から描き、組み立て（n-shell.js）とデータ層（n-store.js）を読む
   assert.doesNotMatch(stripJsComments(read("n-boot.js")), /\b(?:import|export)\b/);
-  assert.deepEqual(importsOf(read("n-app.js")).from, ["./c-lib.js"]);
+  assert.deepEqual(importsOf(read("n-app.js")).from, N_APP_IMPORTS);
 });
 
 test("web next: n-*.js が読むのは ./n-*.js と ./c-lib.js だけ（from の無い import・動的な import も見る。n-boot.js は何も読まない）", () => {
   for (const name of N_JS) assert.deepEqual(importProblems(name, read(name)), [], name);
-  assert.deepEqual(moduleRefs(read("n-app.js")).refs, ["./c-lib.js"]);
+  assert.deepEqual(moduleRefs(read("n-app.js")).refs, N_APP_IMPORTS);
   assert.deepEqual(moduleRefs(read("n-boot.js")), { refs: [], dynamic: false });
 });
 
