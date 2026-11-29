@@ -1,0 +1,35 @@
+/* 新しい入口のつなぎ直しの面（n-gate.js。docs/plan/web-ui-home.md §4.5 の N0b）。数と色は n-tokens.css のトークンだけ */
+.n-gate {
+  height: 100%;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: var(--s3);
+  padding: var(--safe-t) var(--gr) var(--safe-b) var(--gl);
+  text-align: center;
+}
+
+.n-gate-title {
+  margin: 0;
+  font-size: var(--t-xl);
+  font-weight: 700;
+}
+
+.n-gate-text {
+  margin: 0;
+  color: var(--mute);
+}
+
+.n-gate-btn {
+  min-height: var(--hit);
+  padding: 0 var(--s5);
+  border-radius: var(--r1);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 700;
+  transition: transform var(--d-fast) var(--eo);
+}
+
+.n-gate-btn:active {
+  transform: scale(.97);
+}

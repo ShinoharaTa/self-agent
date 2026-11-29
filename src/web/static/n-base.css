@@ -70,3 +70,35 @@ input, textarea {
   font-variant-numeric: tabular-nums;
   letter-spacing: 0;
 }
+
+/* 線のアイコン（n-icon.js。n-icons.svg の symbol は色と太さを持たない） */
+.n-ic {
+  width: var(--i-m);
+  height: var(--i-m);
+  stroke: currentColor;
+  stroke-width: 2;
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex: none;
+}
+
+.n-ic-tab {
+  width: var(--i-tab);
+  height: var(--i-tab);
+}
+
+.n-ic-back {
+  width: var(--i-back);
+  height: var(--i-back);
+}
+
+.n-ic-s {
+  width: var(--i-s);
+  height: var(--i-s);
+}
+
+.n-ic-xs {
+  width: var(--i-xs);
+  height: var(--i-xs);
+}

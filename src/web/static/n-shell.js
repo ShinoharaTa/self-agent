@@ -1,0 +1,42 @@
+// 新しい入口の組み立て（docs/plan/web-ui-home.md §4.5 の N0b）: 帯 → 下のタブの面 → 下のタブ → 押して入る画面。組むだけで、状態は入口（n-app.js）が持つ。
+// 5 つのタブの中身は仮の面（Soon）。各域の段が 1 つずつ置き換える。押して入る画面が出ている間、裏の面とタブは inert（焦点が行かない）
+import { html } from "./c-lib.js";
+import { Band } from "./n-band.js";
+import { Gate } from "./n-gate.js";
+import { Look } from "./n-look.js";
+import { PUSH_TITLE } from "./n-route.js";
+import { Soon } from "./n-soon.js";
+import { Tabs } from "./n-tabs.js";
+import { Push, View } from "./n-view.js";
+
+/** タブの面の題（あなたの番は、0 件でタブの名前が「次にやる事」でも同じ題） */
+export const TAB_TITLE = Object.freeze({ talk: "会話", topics: "話題", turn: "あなたの番", tasks: "タスク", notices: "通知" });
+
+/**
+ * route は今の経路、base はその下に在るタブの経路（n-route.js の baseOf）、leaving は押して入る画面の出の最中、band は帯の字か null、
+ * gate が真ならつなぎ直しの面だけ、pref = { theme, color }、badges はタブの印（N0b は null）。
+ * on = { tab(id), look(), back(), gone(), theme(id), color(id), reopen() }
+ */
+export function Shell({ route, base, leaving, band, gate, pref, badges, on }) {
+  const h = on || {};
+  const call = (name, ...args) => {
+    if (typeof h[name] === "function") h[name](...args);
+  };
+  if (gate === true) return html`<${Gate} onReopen=${() => call("reopen")} />`;
+  const tab = base && Object.hasOwn(TAB_TITLE, base.tab) ? base.tab : "talk";
+  const pushed = !!route && route.kind === "push" && Object.hasOwn(PUSH_TITLE, route.name);
+  const p = pref || {};
+  const body = pushed && route.name === "look"
+    ? html`<${Look} theme=${p.theme} color=${p.color} onTheme=${(id) => call("theme", id)} onColor=${(id) => call("color", id)} />`
+    : html`<p class="n-soon-text">この画面は準備中です。</p>`;
+  return html`<div class="n-shell">
+    <${Band} text=${band} />
+    <main class="n-main" inert=${pushed}>
+      <${View} title=${TAB_TITLE[tab]}><${Soon} onLook=${() => call("look")} /><//>
+    </main>
+    <${Tabs} current=${tab} badges=${badges} onTab=${(id) => call("tab", id)} inert=${pushed} />
+    ${pushed
+      ? html`<${Push} title=${PUSH_TITLE[route.name]} leaving=${leaving === true} onBack=${() => call("back")} onGone=${() => call("gone")}>${body}<//>`
+      : null}
+  </div>`;
+}

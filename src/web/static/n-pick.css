@@ -1,0 +1,106 @@
+/* 新しい入口の選ぶ札（n-pick.js。docs/plan/web-ui-home.md §4.5 の N0b）。数と色は n-tokens.css のトークンだけ */
+.n-picks {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.n-picks-legend {
+  margin-bottom: var(--s2);
+  padding: 0;
+  font-size: var(--t-s);
+  font-weight: 700;
+}
+
+.n-picks-in {
+  display: grid;
+  gap: var(--s2);
+}
+
+.n-picks-1 {
+  grid-template-columns: 1fr;
+}
+
+.n-picks-2 {
+  grid-template-columns: 1fr 1fr;
+}
+
+.n-pick {
+  position: relative;
+  min-width: 0;
+}
+
+/* ラジオは見えなくし、札（.n-pick-face）が選んだ事を見せる */
+.n-pick-input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.n-pick-face {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  min-height: var(--h-pick);
+  padding: var(--s2) var(--s3);
+  border-radius: var(--r1);
+  background: var(--surface);
+  font-size: var(--t-m);
+  cursor: pointer;
+  -webkit-user-select: none;
+  user-select: none;
+  transition: background-color var(--d-mid), color var(--d-mid), transform var(--d-fast) var(--eo);
+}
+
+.n-pick:active .n-pick-face {
+  transform: scale(.98);
+}
+
+.n-pick-input:checked + .n-pick-face {
+  background: var(--ink);
+  color: var(--ground);
+  font-weight: 700;
+}
+
+.n-pick-input:focus-visible + .n-pick-face {
+  outline: var(--ol) solid var(--accent);
+  outline-offset: var(--ol-off);
+}
+
+/* 色の見本の丸。中の印は選んだ時だけ見える */
+.n-pick-sw {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: var(--sw);
+  height: var(--sw);
+  border-radius: 50%;
+  color: var(--surface);
+}
+
+.n-pick-sw .n-ic {
+  stroke-width: 3;
+  opacity: 0;
+  transition: opacity var(--d-fast);
+}
+
+.n-pick-input:checked + .n-pick-face .n-ic {
+  opacity: 1;
+}
+
+.n-pick-sw-ai {
+  background: var(--sw-ai);
+}
+
+.n-pick-sw-wakatake {
+  background: var(--sw-wakatake);
+}
+
+.n-pick-sw-kaki {
+  background: var(--sw-kaki);
+}
+
+.n-pick-sw-nezumi {
+  background: var(--sw-nezumi);
+}

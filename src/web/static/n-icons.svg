@@ -1,0 +1,13 @@
+<!--
+新しい入口（next.html・n-*）の線のアイコン。案 D の見本の形を 24 の格子で写した物（docs/plan/web-ui-home.md §4.5 の N0b）。
+色と太さは書かない（n-base.css の .n-ic が付ける）。足すのは使う段で、id は n-icon.js の表と揃える（test/web-n-shell.test.ts）。
+-->
+<svg xmlns="http://www.w3.org/2000/svg">
+  <symbol id="conv" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="12" rx="4"/><path d="M8 21l3-4"/></symbol>
+  <symbol id="list" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h10"/></symbol>
+  <symbol id="next" viewBox="0 0 24 24"><path d="M5 12h12M13 6l6 6-6 6"/></symbol>
+  <symbol id="task" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="M8.5 12l2.5 2.5 4.5-5"/></symbol>
+  <symbol id="bell" viewBox="0 0 24 24"><path d="M6 16v-5a6 6 0 1 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/></symbol>
+  <symbol id="back" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></symbol>
+  <symbol id="check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7"/></symbol>
+</svg>
