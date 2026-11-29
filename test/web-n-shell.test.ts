@@ -8,7 +8,7 @@ import { stripJsComments } from "./helpers/css.ts";
 import { expand, find, one, textOf, type El, type Tree } from "./helpers/vnode.ts";
 
 // 新しい入口の骨（docs/plan/web-ui-home.md §4.5 の N0b）: 経路・明るさと色・状態の帯の字。部品は import して呼び、要素の木にして見る。
-// 入口（n-app.js）は画面に触るので Node では動かさない（動きは scripts/ui-shots.ts の新しい入口の段が見る）
+// 入口の配線（n-run.js）は test/web-n-run.test.ts が偽の env の上で動かす。画面に触る n-app.js は Node では動かさない（イベントのつなぎは scripts/ui-shots.ts の新しい入口の段が見る）
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const STATIC_DIR = join(ROOT, "src/web/static");
 const read = (name: string): string => readFileSync(join(STATIC_DIR, name), "utf8");
