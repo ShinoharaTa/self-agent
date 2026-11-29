@@ -7,6 +7,8 @@ type Obj = Record<string, any>;
 export type Reply = { status: number; body?: unknown } | "throw";
 export type Route = Reply | ((path: string) => Reply);
 export type Mark = { n: number; under?: unknown } | null;
+/** 会話の箱（n-app.js の page.talkBox が返す形） */
+export type Box = { scrollTop: number; clientHeight: number; scrollHeight: number };
 type Job = { id: number; fn: () => void; at: number; ms: number };
 
 // 素の JS で型が無いので、URL を変数にして型の解決を避ける（test/web-vendor.test.ts と同じ）
@@ -33,7 +35,8 @@ export const shellOf = (props: Obj): Tree[] => expand(Shell(props));
 
 /**
  * 偽の env をそろえる。hash・mark は起動の時の道と履歴の印、kept は覚えている値、visible は画面が表か。
- * 返す物: env（createApp に渡す）・http（道 → 応答の表と要求の記録）・clock（app = 配線が掛けた予約・store = データ層が掛けた予約）・nav・keep・page・draws（env.draw に渡った props）・log（画面と履歴の口の呼ばれた順）・errors（データ層の onError）・drawFail（次の n 回の描きを投げさせる）・counter（wakes = store.wake の回数）
+ * 返す物: env（createApp に渡す）・http（道 → 応答の表と要求の記録）・clock（app = 配線が掛けた予約・store = データ層が掛けた予約）・nav・keep・page・draws（env.draw に渡った props）・log（画面と履歴の口の呼ばれた順）・errors（データ層の onError）・drawFail（次の n 回の描きを投げさせる）・counter（wakes = store.wake の回数）。
+ * 会話の箱は page.box（検査が決める。関数なら測るたびに呼ぶ。null なら箱が無い）。page.talkTo は記録し（page.tos）、box が object なら scrollTop を書く（"end" は scrollHeight - clientHeight）
  */
 export function fakeEnv(o: { hash?: string; mark?: Mark; kept?: Record<string, string>; visible?: boolean } = {}) {
   // ===== 通信 =====
@@ -47,6 +50,7 @@ export function fakeEnv(o: { hash?: string; mark?: Mark; kept?: Record<string, s
   };
   async function request(path: string, init: { method: string }) {
     http.calls.push({ method: init.method, path });
+    if (init.method !== "GET") log.push(`${init.method} ${path}`);
     const route = http.routes.get(path) ?? http.routes.get(path.split("?")[0] ?? path);
     const r = route === undefined ? defaults(path) : typeof route === "function" ? route(path) : route;
     if (r === "throw") throw new TypeError("network");
@@ -122,7 +126,7 @@ export function fakeEnv(o: { hash?: string; mark?: Mark; kept?: Record<string, s
     },
   };
 
-  /** 画面と履歴の口が呼ばれた順（draw・paint・holdFocus・backFocus・focusPush・focusTitle・push・replace・back） */
+  /** 画面と履歴の口が呼ばれた順（draw・paint・holdFocus・backFocus・focusPush・focusTitle・talkBox・talkTo・push・replace・back・POST の道） */
   const log: string[] = [];
 
   // ===== 履歴（積んだ物と今の位置。back は 1 つ前に戻して記録するだけで、routeChanged は検査が呼ぶ） =====
@@ -187,6 +191,8 @@ export function fakeEnv(o: { hash?: string; mark?: Mark; kept?: Record<string, s
     backFocuses: 0,
     focusPushes: 0,
     focusTitles: 0,
+    box: { scrollTop: 0, clientHeight: 600, scrollHeight: 600 } as Box | null | (() => Box | null),
+    tos: [] as Array<number | "end">,
     visible: (): boolean => page.shown,
     paint(attrs: Obj): void {
       log.push("paint");
@@ -207,6 +213,17 @@ export function fakeEnv(o: { hash?: string; mark?: Mark; kept?: Record<string, s
     focusTitle(): void {
       log.push("focusTitle");
       page.focusTitles++;
+    },
+    talkBox(): Box | null {
+      log.push("talkBox");
+      const b = typeof page.box === "function" ? page.box() : page.box;
+      return b === null ? null : { ...b };
+    },
+    talkTo(top: number | "end"): void {
+      log.push(`talkTo ${top}`);
+      page.tos.push(top);
+      const b = page.box;
+      if (b !== null && typeof b === "object") b.scrollTop = top === "end" ? Math.max(0, b.scrollHeight - b.clientHeight) : top;
     },
   };
 

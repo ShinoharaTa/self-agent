@@ -445,7 +445,9 @@ test("web n-shell: 設定は 明るさ 3 つ・色 4 つで、並びと名前は
 /** Shell に渡す手（呼ばれた名前と引数を積む） */
 function shellOf(props: Record<string, unknown>): { tree: Tree[]; calls: string[] } {
   const calls: string[] = [];
-  const on = Object.fromEntries(["tab", "look", "back", "gone", "theme", "color", "reopen", "open", "hand"].map((k) => [k, (...args: unknown[]) => calls.push([k, ...args].join(" "))]));
+  const on = Object.fromEntries(
+    ["tab", "look", "back", "gone", "theme", "color", "reopen", "open", "hand", "older", "end", "scroll"].map((k) => [k, (...args: unknown[]) => calls.push([k, ...args.map((a) => (typeof a === "object" ? JSON.stringify(a) : a))].join(" "))]),
+  );
   const tree = expand(Shell({ route: tab("talk"), base: tab("talk"), leaving: false, band: null, gate: false, pref: { theme: "system", color: "ai" }, badges: null, on, ...props }));
   return { tree, calls };
 }
@@ -550,7 +552,13 @@ const end = (tone: string, text: string, steps: string[] = []): View => ({ tone,
 /** Conv を木にし、on の呼ばれた記録と一緒に返す */
 function convOf(view: unknown): { tree: Tree[]; calls: string[] } {
   const calls: string[] = [];
-  const on = { open: (id: string) => calls.push(`open ${id}`), hand: () => calls.push("hand") };
+  const on = {
+    open: (id: string) => calls.push(`open ${id}`),
+    hand: () => calls.push("hand"),
+    older: () => calls.push("older"),
+    end: () => calls.push("end"),
+    scroll: (box: unknown) => calls.push(`scroll ${JSON.stringify(box)}`),
+  };
   return { tree: expand(Conv({ view, on })), calls };
 }
 
@@ -699,6 +707,95 @@ test("n-conv: 読み込み中・消えた話題・空 の面", () => {
   press(find(expand(Conv({ view: { id: "5", state: "missing", title: "会話", canHand: true } })), "n-conv-btn")[0]);
 });
 
+/** 要素の木の形（型・children のほかの props・子）。関数は "fn" に */
+function shapeOf(t: Tree | Tree[]): unknown {
+  if (Array.isArray(t)) return t.map(shapeOf);
+  if (typeof t === "string") return t;
+  const props = Object.fromEntries(Object.entries(t.props).filter(([k]) => k !== "children").map(([k, v]) => [k, typeof v === "function" ? "fn" : v]));
+  return [t.type, props, shapeOf(t.children)];
+}
+
+test("n-view: onScroll・over を渡さない時の木は N0b のまま。渡すと箱に onScroll、over は面の中・箱の後ろ", () => {
+  // 渡さない: 頭と箱だけ（箱の props は class だけ）
+  const bare = expand(View({ title: "会話", children: "x" }));
+  assert.deepEqual(shapeOf(bare), [
+    ["section", { class: "n-view" }, [
+      ["header", { class: "n-view-head" }, [["h1", { class: "n-view-title" }, ["会話"]]]],
+      ["div", { class: "n-view-body" }, [["div", { class: "n-view-in" }, ["x"]]]],
+    ]],
+  ]);
+  // 関数でない onScroll・空の over は渡さないのと同じ
+  for (const extra of [{ onScroll: "x" }, { over: null }, { over: false }, { onScroll: undefined, over: undefined }]) {
+    assert.deepEqual(shapeOf(expand(View({ title: "会話", children: "x", ...extra }))), shapeOf(bare), JSON.stringify(extra));
+  }
+  // 渡す: 箱の scroll で onScroll（event をそのまま）、over は箱の後ろ
+  const got: unknown[] = [];
+  const over = { type: "button", props: { class: "o", children: "o" } };
+  const sec = one(View({ title: "会話", onScroll: (e: unknown) => got.push(e), over, children: "x" }));
+  const kids = sec.children.filter((c): c is El => typeof c !== "string");
+  assert.deepEqual(kids.map((e) => classOf(e).join(" ")), ["n-view-head", "n-view-body", "o"]);
+  const body = kids[1] as El;
+  press(body, "onScroll", "ev");
+  assert.deepEqual(got, ["ev"]);
+  // over だけ: 箱に onScroll は付かない（undefined）。onScroll だけ: 箱の後ろに何も無い
+  const onlyOver = one(View({ over, children: "x" }));
+  assert.equal(find(onlyOver, "n-view-body")[0]?.props.onScroll, undefined);
+  assert.equal(find(onlyOver, "o").length, 1);
+  const onlyScroll = one(View({ onScroll: () => undefined, children: "x" }));
+  assert.deepEqual(onlyScroll.children.filter((c): c is El => typeof c !== "string").map((e) => classOf(e).join(" ")), ["n-view-body"]);
+});
+
+test("n-conv: 上端の行は more でボタン・busy で読み込み中・none で出さない", () => {
+  const rows = [{ key: 1, kind: "ai", blocks: [{ type: "paragraph", text: "x" }], end: null, refs: [] }];
+  const more = convOf(ready({ older: "more", rows }));
+  const top = find(more.tree, "n-conv-top");
+  assert.equal(top.length, 1);
+  const btn = find(top, "n-conv-btn");
+  assert.deepEqual(btn.map((b) => [b.type, b.props.type, textOf(b)]), [["button", "button", "前の会話を読む"]]);
+  press(btn[0]);
+  assert.deepEqual(more.calls, ["older"]);
+  // 上端の行は面の中の最初（頭・行より前）
+  const conv = find(more.tree, "n-conv")[0] as El;
+  assert.deepEqual(classOf(conv.children.find((c): c is El => typeof c !== "string") as El), ["n-conv-top"]);
+  const busy = convOf(ready({ older: "busy", rows })).tree;
+  assert.deepEqual(find(busy, "n-conv-top").length, 1);
+  assert.deepEqual(find(find(busy, "n-conv-top"), "n-conv-msg").map((e) => [e.type, textOf(e), e.props["aria-busy"]]), [["p", "読み込み中", "true"]]);
+  assert.deepEqual(find(busy, "n-conv-btn"), []);
+  for (const older of ["none", undefined, "x"]) assert.deepEqual(find(convOf(ready({ older, rows })).tree, "n-conv-top"), [], String(older));
+  // 手が無くても投げない
+  press(find(expand(Conv({ view: ready({ older: "more", rows }) })), "n-conv-btn")[0]);
+});
+
+test("n-conv: 「↓ 新しい返事」は below の時だけ箱の後ろに出て、押すと on.end。箱の scroll は on.scroll に箱を渡す", () => {
+  const rows = [{ key: 1, kind: "ai", blocks: [{ type: "paragraph", text: "x" }], end: null, refs: [] }];
+  const on = convOf(ready({ below: true, rows }));
+  const btn = find(on.tree, "n-conv-new");
+  assert.deepEqual(btn.map((b) => [b.type, b.props.type, textOf(b)]), [["button", "button", "↓ 新しい返事"]]);
+  // 「↓」は字（アイコンを足さない）で、読み上げには出さない
+  assert.deepEqual(byType(btn, "span").map((e) => [textOf(e), e.props["aria-hidden"]]), [["↓", "true"]]);
+  assert.deepEqual(byType(btn, "svg"), []);
+  // 箱の後ろ・面（.n-view）の中（箱と一緒に送られない）
+  const sec = find(on.tree, "n-view")[0] as El;
+  const kids = sec.children.filter((c): c is El => typeof c !== "string");
+  assert.deepEqual(kids.map((e) => classOf(e).join(" ")), ["n-view-head", "n-view-body", "n-conv-new"]);
+  assert.deepEqual(find(find(sec, "n-view-body"), "n-conv-new"), []);
+  press(btn[0]);
+  assert.deepEqual(on.calls, ["end"]);
+  for (const below of [false, undefined, 1]) assert.deepEqual(find(convOf(ready({ below, rows })).tree, "n-conv-new"), [], String(below));
+  // scroll: event の currentTarget の 3 つの数だけを渡す
+  const body = find(on.tree, "n-view-body")[0];
+  press(body, "onScroll", { currentTarget: { scrollTop: 10, clientHeight: 600, scrollHeight: 2000, other: 1 } });
+  assert.deepEqual(on.calls, ["end", `scroll ${JSON.stringify({ scrollTop: 10, clientHeight: 600, scrollHeight: 2000 })}`]);
+  // 読み込み中・消えた話題の面の箱には付けない（N1a-4 のまま）
+  for (const view of [{ id: "5", state: "wait", title: "x" }, { id: "5", state: "missing", title: "会話", canHand: false }]) {
+    assert.equal(find(convOf(view).tree, "n-view-body")[0]?.props.onScroll, undefined, view.state);
+  }
+  // 手が無くても投げない
+  const bare = expand(Conv({ view: ready({ below: true, rows }) }));
+  press(find(bare, "n-conv-new")[0]);
+  press(find(bare, "n-view-body")[0], "onScroll", {});
+});
+
 test("n-shell: 会話のタブは会話の面、ほかの 4 つは準備中のまま", () => {
   const talk = ready({ rows: [{ key: 1, kind: "ai", blocks: [], end: null, refs: [{ id: "7", title: "庭", meta: "" }] }] });
   const s = shellOf({ talk });
@@ -712,6 +809,12 @@ test("n-shell: 会話のタブは会話の面、ほかの 4 つは準備中の�
   const h = shellOf({ talk: { id: "5", state: "missing", title: "会話", canHand: true } });
   press(find(h.tree, "n-conv-btn")[0]);
   assert.deepEqual(h.calls, ["hand"]);
+  // ［前の会話を読む］は on.older、「↓ 新しい返事」は on.end、箱の scroll は on.scroll（箱の 3 つの数）
+  const r = shellOf({ talk: ready({ older: "more", below: true, rows: talk.rows }) });
+  press(find(r.tree, "n-conv-btn")[0]);
+  press(find(r.tree, "n-conv-new")[0]);
+  press(find(r.tree, "n-view-body")[0], "onScroll", { currentTarget: { scrollTop: 5, clientHeight: 600, scrollHeight: 900 } });
+  assert.deepEqual(r.calls, ["older", "end", `scroll ${JSON.stringify({ scrollTop: 5, clientHeight: 600, scrollHeight: 900 })}`]);
   // talk が無い時は読み込み中で、題は「会話」
   const bare = find(shellOf({ talk: null }).tree, "n-main");
   assert.equal(textOf(find(bare, "n-view-title")), "会話");
