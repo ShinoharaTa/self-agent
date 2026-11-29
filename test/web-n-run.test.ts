@@ -2136,8 +2136,120 @@ test("n-run: 401 で落ちたら文は戻し、知らせは出さない", async 
   t.last().on.send("7");
   await flush();
   assert.equal(t.last().gate, true);
-  assert.deepEqual([t.page.field, formOf(t).note], ["送る文", null]);
+  // つなぎ直しの面の間は欄が無い（本物の page.draft は何も書かない）ので、欄の字ではなく、保存と配線の下書きに文が戻った事を見る
   assert.deepEqual(savedDrafts(t), { "7": "送る文" });
+  assert.deepEqual([formOf(t).gate, formOf(t).note], ["ok", null]);
+  // つなぎ直す（読み込み直す）と、覚えた文が欄に出る
+  const again = boot({ hash: "#/ch/7", kept: Object.fromEntries(t.keep.map) }, talkWorld().routes);
+  await flush();
+  assert.deepEqual([again.last().gate, again.page.field, formOf(again).gate], [false, "送る文", "ok"]);
+});
+
+test("n-run: 送った直後の描きが投げても、送れなかった時は文が戻り、次が送れる", async () => {
+  const w = sendWorld();
+  const post = held();
+  w.routes["/api/channels/7/messages"] = post.route;
+  const t = boot({ hash: "#/ch/7" }, w.routes);
+  await flush();
+  // 読み返している最中（下端へ送る時に描き直す）
+  t.page.box = FAR();
+  t.last().on.scroll(FAR());
+  t.last().on.input("7", "送る文");
+  // 仮の行の描き（データ層の購読者。データ層が受け止める）と、下端へ送る描きの 2 回を投げさせる
+  t.drawFail.left = 2;
+  assert.throws(() => t.last().on.send("7"), /draw/);
+  assert.equal(t.drawFail.left, 0);
+  await post.release(fail503);
+  assert.deepEqual([t.page.field, formOf(t).gate, formOf(t).note], ["送る文", "ok", "送れませんでした。Bot が Discord につながっていません"]);
+  assert.deepEqual(savedDrafts(t), { "7": "送る文" });
+  // もう一度送れる
+  t.last().on.send("7");
+  assert.equal(sent(t, "7").length, 2);
+  await post.release({ status: 202, body: { turnId: 50, link: null } });
+  assert.equal(formOf(t).gate, "empty");
+});
+
+test("n-run: 送れなかった後、打たずにもう一度送ると知らせが消える", async () => {
+  const w = talkWorld();
+  const post = held();
+  w.routes["/api/channels/7/messages"] = post.route;
+  const t = boot({ hash: "#/ch/7" }, w.routes);
+  await flush();
+  t.last().on.input("7", "送る文");
+  t.last().on.send("7");
+  await post.release(fail503);
+  assert.equal(formOf(t).note, "送れませんでした。Bot が Discord につながっていません");
+  // 欄の文のまま、打たずに送る
+  t.last().on.send("7");
+  assert.deepEqual(sent(t, "7").map((c) => c.body.text), ["送る文", "送る文"]);
+  assert.deepEqual([formOf(t).note, formOf(t).gate], [null, "sending"]);
+  await post.release({ status: 202, body: { turnId: 50, link: null } });
+  assert.equal(formOf(t).note, null);
+});
+
+test("n-run: 送っている最中は会話ごと", async () => {
+  const w = sendWorld();
+  const post = held();
+  w.routes["/api/channels/7/messages"] = post.route;
+  const t = boot({ hash: "#/ch/7" }, w.routes);
+  await flush();
+  t.last().on.input("7", "七へ");
+  t.last().on.send("7");
+  assert.equal(formOf(t).gate, "sending");
+  // 7 の応答を待ったまま 5 を開く: 5 は送っている最中でなく、送れる
+  t.nav.type("#/ch/5");
+  t.app.routeChanged();
+  await flush();
+  t.last().on.input("5", "五へ");
+  assert.deepEqual([formOf(t).id, formOf(t).gate], ["5", "ok"]);
+  t.last().on.send("5");
+  assert.deepEqual(sent(t, "5").map((c) => c.body.text), ["五へ"]);
+  await flush();
+  // 7 に戻ると、7 はまだ送っている最中
+  t.nav.type("#/ch/7");
+  t.app.routeChanged();
+  assert.deepEqual([formOf(t).id, formOf(t).gate], ["7", "sending"]);
+  await post.release({ status: 202, body: { turnId: 50, link: null } });
+  assert.equal(formOf(t).gate, "empty");
+});
+
+test("n-run: 会話を替えたら前の会話の行と送っている最中の文の購読を外す", async () => {
+  // 生きている購読をデータ層の口で数える（時間や描きの回数には依らない）
+  const f = fakeEnv({ hash: "#/ch/7" });
+  const w = talkWorld();
+  const post = held();
+  w.routes["/api/channels/7/messages"] = post.route;
+  for (const [path, r] of Object.entries(w.routes)) f.http.routes.set(path, r as never);
+  const live = new Map<string, number>();
+  const store = f.env.store as Obj;
+  const subscribe = store.subscribe as (kind: string, fn: () => void) => () => void;
+  store.subscribe = (kind: string, fn: () => void) => {
+    live.set(kind, (live.get(kind) ?? 0) + 1);
+    const off = subscribe(kind, fn);
+    let on = true;
+    return () => {
+      if (on) live.set(kind, (live.get(kind) ?? 0) - 1);
+      on = false;
+      off();
+    };
+  };
+  const app = createApp(f.env);
+  app.start();
+  await flush();
+  const subs = () => ["turns:7", "sends:7", "turns:5", "sends:5"].map((k) => live.get(k) ?? 0);
+  assert.deepEqual(subs(), [1, 1, 0, 0]);
+  const on = f.draws.at(-1)?.on;
+  on.input("7", "七へ");
+  on.send("7");
+  f.nav.type("#/ch/5");
+  app.routeChanged();
+  await flush();
+  assert.deepEqual(subs(), [0, 0, 1, 1]);
+  // 7 の 202（データ層が 7 の行と送っている行を替える）の後も、5 の面は同じ行の形のまま
+  const view = f.draws.at(-1)?.talk;
+  await post.release({ status: 202, body: { turnId: 50, link: null } });
+  assert.equal(f.draws.at(-1)?.talk.rows, view.rows);
+  assert.equal(f.draws.at(-1)?.talk.id, "5");
 });
 
 test("n-run: 右腕の会話には、その番号の id へ送る", async () => {

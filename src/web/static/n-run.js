@@ -486,7 +486,7 @@ export function createApp(env) {
       // データ層は同期で送っている行を足す（鍵は送るたびに違う。失敗の時にこの行を消す）
       const list = store.get().sends[id];
       const key = Array.isArray(list) && list.length > 0 ? list[list.length - 1].key : null;
-      toEnd();
+      // 手は下端へ送る前に付ける（その描きが投げても、送っている最中が外れて文が戻る）
       p.then(
         () => {
           S.sending.delete(id);
@@ -504,6 +504,7 @@ export function createApp(env) {
           draw();
         },
       );
+      toEnd();
     },
     /** 会話の箱が送られた: 下端の近さが替わった時だけ描き直し、上端の近くなら前を読み足す */
     scroll(box) {
