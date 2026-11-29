@@ -18,6 +18,7 @@ type Calc = {
   BACKOFF_MAX_MS: number;
   FEED_MAX: number;
   NEAR_END_PX: number;
+  TURNS_KEEP: number;
   MAIN: readonly string[];
   turnsPath(channelId: string, query: string): string;
   mergeTurns(current: Obj[], incoming: Obj[]): Obj[];
@@ -210,6 +211,8 @@ test("n-calc: turnsPath・mergeTurns・realTurns・backoff の決めた答え", 
   assert.deepEqual(calc.mergeTurns([a, b], [c, { id: 2 }]), [b, { id: 2 }, c]);
   assert.deepEqual(calc.realTurns({ turns: [{ id: 1 }, { id: 2, optimistic: true }, { id: 3, optimistic: false }] }), [{ id: 1 }, { id: 3, optimistic: false }]);
   assert.equal(calc.BACKOFF_MAX_MS, 60000);
+  // データ層が need から外れた会話の行を残す数
+  assert.equal(calc.TURNS_KEEP, 3);
   assert.deepEqual([0, 1, 2, 3, 10].map((n) => calc.backoff(5000, n)), [5000, 10000, 20000, 40000, 60000]);
   assert.equal(calc.backoff(70000, 2), 70000);
   assert.equal(calc.backoff(5000, 3, 30000), 30000);

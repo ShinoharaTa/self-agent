@@ -8,6 +8,8 @@ export const BACKOFF_MAX_MS = 60000;
 export const FEED_MAX = 50;
 /** 下端からこの px 以内なら最後の行の近く（pins.js の「下端から 48px 以内」と同じ数） */
 export const NEAR_END_PX = 48;
+/** need から外れた会話の行を、外れたのが新しい順に残す数（戻るで前の会話に帰った時に、読み込み中を挟まない） */
+export const TURNS_KEEP = 3;
 /** 主の面に出る物の名前（スマホは下のタブ、PC は真ん中の柱。設計書 §2.2 の経路に合わせた） */
 export const MAIN = Object.freeze(["talk", "topics", "turn", "tasks", "notices"]);
 
