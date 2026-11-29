@@ -5,7 +5,8 @@ import { expand, type Tree } from "./vnode.ts";
 // 状態と props は形がまちまちなので any で受ける
 type Obj = Record<string, any>;
 export type Reply = { status: number; body?: unknown } | "throw";
-export type Route = Reply | ((path: string) => Reply);
+/** 道の応答。関数は要求のたびに道と本文（POST の本文を解いた物。GET は null）で呼ぶ（約束を返せば、検査が決めるまで応答を遅らせられる） */
+export type Route = Reply | ((path: string, body: any) => Reply | Promise<Reply>);
 export type Mark = { n: number; under?: unknown } | null;
 /** 会話の箱（n-app.js の page.talkBox が返す形） */
 export type Box = { scrollTop: number; clientHeight: number; scrollHeight: number };
@@ -36,23 +37,26 @@ export const shellOf = (props: Obj): Tree[] => expand(Shell(props));
 /**
  * 偽の env をそろえる。hash・mark は起動の時の道と履歴の印、kept は覚えている値、visible は画面が表か。
  * 返す物: env（createApp に渡す）・http（道 → 応答の表と要求の記録）・clock（app = 配線が掛けた予約・store = データ層が掛けた予約）・nav・keep・page・draws（env.draw に渡った props）・log（画面と履歴の口の呼ばれた順）・errors（データ層の onError）・drawFail（次の n 回の描きを投げさせる）・counter（wakes = store.wake の回数）。
- * 会話の箱は page.box（検査が決める。関数なら測るたびに呼ぶ。null なら箱が無い）。page.talkTo は記録し（page.tos）、box が object なら scrollTop を書く（"end" は scrollHeight - clientHeight）
+ * 会話の箱は page.box（検査が決める。関数なら測るたびに呼ぶ。null なら箱が無い）。page.talkTo は記録し（page.tos）、box が object なら scrollTop を書く（"end" は scrollHeight - clientHeight）。
+ * 入力欄（§4.6 の N1b-2）: touch はタッチが主か（page.touching を書き換えられる）。page.draft は欄の字（page.field）と写し（page.mirror）を、page.grow は写しだけを書き、log には字数だけを残す（本文は書かない）。
+ * http.calls の各要素の body は POST の本文を解いた物（GET は null）
  */
-export function fakeEnv(o: { hash?: string; mark?: Mark; kept?: Record<string, string>; visible?: boolean } = {}) {
+export function fakeEnv(o: { hash?: string; mark?: Mark; kept?: Record<string, string>; visible?: boolean; touch?: boolean } = {}) {
   // ===== 通信 =====
   const http = {
     routes: new Map<string, Route>(),
-    calls: [] as Array<{ method: string; path: string }>,
+    calls: [] as Array<{ method: string; path: string; body: any }>,
     /** その道（? の前）の GET の数 */
     gets(path: string): number {
       return http.calls.filter((c) => c.method === "GET" && (c.path.split("?")[0] ?? c.path) === path).length;
     },
   };
-  async function request(path: string, init: { method: string }) {
-    http.calls.push({ method: init.method, path });
+  async function request(path: string, init: { method: string; body?: string }) {
+    const body = typeof init.body === "string" ? JSON.parse(init.body) : null;
+    http.calls.push({ method: init.method, path, body });
     if (init.method !== "GET") log.push(`${init.method} ${path}`);
     const route = http.routes.get(path) ?? http.routes.get(path.split("?")[0] ?? path);
-    const r = route === undefined ? defaults(path) : typeof route === "function" ? route(path) : route;
+    const r = route === undefined ? defaults(path) : typeof route === "function" ? await route(path, body) : route;
     if (r === "throw") throw new TypeError("network");
     return {
       status: r.status,
@@ -126,7 +130,7 @@ export function fakeEnv(o: { hash?: string; mark?: Mark; kept?: Record<string, s
     },
   };
 
-  /** 画面と履歴の口が呼ばれた順（draw・paint・holdFocus・backFocus・focusPush・focusTitle・talkBox・talkTo・push・replace・back・POST の道） */
+  /** 画面と履歴の口が呼ばれた順（draw・paint・holdFocus・backFocus・focusPush・focusTitle・talkBox・talkTo・draft・grow・push・replace・back・POST の道） */
   const log: string[] = [];
 
   // ===== 履歴（積んだ物と今の位置。back は 1 つ前に戻して記録するだけで、routeChanged は検査が呼ぶ） =====
@@ -193,7 +197,21 @@ export function fakeEnv(o: { hash?: string; mark?: Mark; kept?: Record<string, s
     focusTitles: 0,
     box: { scrollTop: 0, clientHeight: 600, scrollHeight: 600 } as Box | null | (() => Box | null),
     tos: [] as Array<number | "end">,
+    touching: o.touch ?? false,
+    /** 入力欄の字（page.draft だけが書く）と、伸びの写し（draft と grow が書く） */
+    field: "",
+    mirror: "",
     visible: (): boolean => page.shown,
+    touch: (): boolean => page.touching,
+    draft(text: string): void {
+      log.push(`draft ${text.length}`);
+      page.field = text;
+      page.mirror = text;
+    },
+    grow(text: string): void {
+      log.push(`grow ${text.length}`);
+      page.mirror = text;
+    },
     paint(attrs: Obj): void {
       log.push("paint");
       page.paints.push(attrs);

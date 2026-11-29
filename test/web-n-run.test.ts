@@ -16,9 +16,9 @@ const read = (name: string): string => readFileSync(join(STATIC_DIR, name), "utf
 type Obj = Record<string, any>;
 type App = {
   start(): boolean;
-  on: Record<string, (...args: any[]) => void>;
+  on: Record<string, (...args: any[]) => any>;
   routeChanged(): void;
-  keyDown(key: string): boolean;
+  keyDown(key: string, composing?: boolean): boolean;
   kept(key: string | null): void;
   shown(): void;
   schemeChanged(): void;
@@ -34,7 +34,7 @@ const tab = (name: string, id: string | null = null): Obj => ({ kind: "tab", tab
 const push = (name: string, id: string | null = null): Obj => ({ kind: "push", name, id });
 
 /** 偽の env で createApp を作り、start する */
-function boot(o: { hash?: string; mark?: Mark; kept?: Record<string, string>; visible?: boolean } = {}, routes: Record<string, unknown> = {}) {
+function boot(o: { hash?: string; mark?: Mark; kept?: Record<string, string>; visible?: boolean; touch?: boolean } = {}, routes: Record<string, unknown> = {}) {
   const f = fakeEnv(o);
   for (const [path, r] of Object.entries(routes)) f.http.routes.set(path, r as never);
   const app = createApp(f.env);
@@ -481,10 +481,10 @@ test("n-run: 購読者（描き直し）が投げても読み直しは止まら�
   assert.equal(t.http.gets("/api/status"), 3);
 });
 
-test("n-run: 画面の語が無く、読むのは 帯・計算・設定・経路・会話の面の形・時刻 の 6 つだけ", () => {
+test("n-run: 画面の語が無く、読むのは 帯・計算・設定・経路・送る・会話の面の形・時刻 の 7 つだけ", () => {
   const src = read("n-run.js");
   const js = stripJsComments(src);
-  assert.deepEqual([...js.matchAll(/\bfrom\s*(["'])([^"']+)\1/g)].map((m) => m[2]), ["./n-band.js", "./n-calc.js", "./n-pref.js", "./n-route.js", "./n-talk.js", "./n-time.js"]);
+  assert.deepEqual([...js.matchAll(/\bfrom\s*(["'])([^"']+)\1/g)].map((m) => m[2]), ["./n-band.js", "./n-calc.js", "./n-pref.js", "./n-route.js", "./n-send.js", "./n-talk.js", "./n-time.js"]);
   assert.doesNotMatch(js, /\bimport\s*\(/);
   assert.doesNotMatch(js, /\b(document|window|globalThis|location|history|localStorage|sessionStorage|navigator|matchMedia|fetch|setTimeout|setInterval|requestAnimationFrame|Date)\b/);
   // 頭の階層は コメント・import・export・const・function だけ（読み込んだだけで何も起きない）
@@ -1539,4 +1539,615 @@ test("n-run: 「↓ 新しい返事」は 下端の近くでない・最後の�
   await flush();
   assert.equal(z.last().talk.state, "missing");
   assert.equal("below" in z.last().talk, false);
+});
+
+// ===== 「↓ 新しい返事」は今の会話で決まる（N1b-1 のレビューから） =====
+test("n-run: 「↓ 新しい返事」は今の会話の既読と行で決まり、ほかの会話の既読で引かない", async () => {
+  // 今の会話（7）は古い既読・ほかの会話（5）は新しい既読: 7 の最後の返事はまだ見ていないので出る
+  const w = talkWorld();
+  w.routes["/api/topics"] = { status: 200, body: { ...topicsBody(), reads: { "7": 10, "5": 999 } } };
+  const t = hiddenBoot(w.routes);
+  await flush();
+  assert.deepEqual([t.store.get().seen["7"], t.store.get().seen["5"]], [10, 999]);
+  t.page.box = FAR();
+  t.last().on.scroll(FAR());
+  assert.equal(t.last().talk.below, true);
+  // 逆（今の会話は見終えていて、ほかの会話が古い）: 出ない
+  const x = talkWorld();
+  x.routes["/api/topics"] = { status: 200, body: { ...topicsBody(), reads: { "7": 11, "5": 1 } } };
+  const u = hiddenBoot(x.routes);
+  await flush();
+  u.page.box = FAR();
+  u.last().on.scroll(FAR());
+  assert.equal(u.last().talk.below, false);
+
+  // 会話を替えた直後・ほかのタブから帰った最初の描きは、前に描いた会話の id で引かない
+  const y = talkWorld();
+  y.routes["/api/topics"] = { status: 200, body: { ...topicsBody(), reads: { "5": 1 } } };
+  const v = boot({ hash: "#/ch/7" }, y.routes);
+  await flush();
+  assert.equal(v.store.get().seen["7"], 11);
+  v.page.box = FAR();
+  v.last().on.scroll(FAR());
+  assert.equal(v.last().talk.below, false);
+  // 読み返したままタスクのタブへ行って帰る: 帰った最初の描きは読み返していた所（近くない）で、7 は見終えているので出ない
+  v.last().on.tab("tasks");
+  assert.equal(v.last().talk, null);
+  const drawn = v.draws.length;
+  v.last().on.tab("talk");
+  const back = v.draws[drawn]?.talk;
+  assert.deepEqual([back?.id, back?.state, back?.below], ["7", "ready", false]);
+  // 5（見ていない返事が在る）へ替えた最初の描き: 5 の行と 5 の既読で決まる（替えた会話は下端の近くから）
+  v.nav.type("#/ch/5");
+  v.app.routeChanged();
+  await flush();
+  const five = v.draws.find((p) => p.talk && p.talk.id === "5" && p.talk.state === "ready")?.talk;
+  assert.deepEqual([five?.id, five?.below], ["5", false]);
+});
+
+// ===== 送る（§4.6 の N1b-2）。POST の応答は道の表で決める（遅らせる時は held）。本文は作り物 =====
+const { DRAFTS_KEY } = (await load("n-send.js")) as { DRAFTS_KEY: string };
+/** その会話への POST（送った物） */
+const sent = (t: { http: { calls: Array<{ method: string; path: string; body: any }> } }, id: string) => t.http.calls.filter((c) => c.method === "POST" && c.path === `/api/channels/${id}/messages`);
+/** 覚えている下書き（JSON を解いた物。無ければ null） */
+const savedDrafts = (t: { keep: { map: Map<string, string> } }): unknown => {
+  const raw = t.keep.map.get(DRAFTS_KEY);
+  return raw === undefined ? null : JSON.parse(raw);
+};
+/** 検査が決めるまで応答を返さない道（release で古い順に 1 つ返す） */
+function held() {
+  const waits: Array<(r: unknown) => void> = [];
+  return {
+    route: () => new Promise((resolve) => waits.push(resolve)),
+    async release(r: unknown): Promise<void> {
+      const next = waits.shift();
+      assert.ok(next !== undefined, "待っている要求が無い");
+      next(r);
+      await flush();
+    },
+    get waiting(): number {
+      return waits.length;
+    },
+  };
+}
+/** 送る口の在る作り物: 202 でサーバーの行（自分の行。id は 501 から）を足す */
+function sendWorld() {
+  const w = talkWorld();
+  let seq = 500;
+  for (const id of [HAND, "5", "7"]) {
+    w.routes[`/api/channels/${id}/messages`] = (_path: string, body: { text?: unknown } | null) => {
+      const turnId = ++seq;
+      w.db[id]?.push(row(turnId, "owner", String(body?.text)));
+      return { status: 202, body: { turnId, link: null } };
+    };
+  }
+  return w;
+}
+/** 最後に描いた入力欄の形 */
+const formOf = (t: { last(): Obj }): Obj => t.last().talk.compose;
+const ENTER = { key: "Enter", shift: false, ctrl: false, meta: false, composing: false };
+const fail503 = { status: 503, body: { error: "bot_disconnected" } };
+
+test("n-run: 読めた会話にだけ入力欄を出す", async () => {
+  const w = talkWorld();
+  const t = boot({ hash: "#/ch/7" }, w.routes);
+  // 読み込み中は無い（欄の字も書かない）
+  assert.equal(t.draws[0]?.talk.state, "wait");
+  assert.equal(t.draws[0]?.talk.compose, null);
+  assert.deepEqual(t.log.filter((x) => x.startsWith("draft")), []);
+  await flush();
+  assert.deepEqual([formOf(t).kind, formOf(t).id, formOf(t).placeholder, formOf(t).gate, formOf(t).hint], ["input", "7", "この話題に送る", "empty", "send"]);
+  // 消えた話題は無い
+  const z = boot({ hash: "#/ch/404" }, talkWorld().routes);
+  await flush();
+  assert.deepEqual([z.last().talk.state, z.last().talk.compose], ["missing", null]);
+  // Claude Code のチャンネルは今の殻への 1 行（欄は無いので字を書かない）
+  const c = talkWorld();
+  const base = c.routes["/api/channels/5/turns"] as (path: string) => { status: number; body: Obj };
+  c.routes["/api/channels/5/turns"] = (path: string) => {
+    const r = base(path);
+    return { ...r, body: { ...r.body, channel: { ...r.body.channel, kind: "cc" } } };
+  };
+  const u = boot({ hash: "#/ch/5" }, c.routes);
+  await flush();
+  assert.deepEqual(formOf(u), { kind: "old", text: "このセッションへは、今までの画面から送れます。", link: "今までの画面で開く", href: "/#/ch/5" });
+  assert.deepEqual(u.log.filter((x) => x.startsWith("draft")), []);
+  // 右腕は「右腕に頼む」
+  const h = boot({}, talkWorld().routes);
+  await flush();
+  assert.deepEqual([formOf(h).id, formOf(h).placeholder], [HAND, "右腕に頼む"]);
+  // ほかのタブでは会話の面ごと無い
+  h.last().on.tab("tasks");
+  assert.equal(h.last().talk, null);
+});
+
+test("n-run: 欄が出るたび・会話が替わるたびに、欄の字をその会話の下書きに書き直す（読み込み中・消えた話題・Claude Code を挟んでも）", async () => {
+  const w = talkWorld();
+  const slow = held();
+  const base5 = w.routes["/api/channels/5/turns"] as (path: string) => unknown;
+  let hold5 = true;
+  w.routes["/api/channels/5/turns"] = (path: string) => (hold5 ? slow.route() : base5(path));
+  const cc = talkWorld().routes["/api/channels/7/turns"] as (path: string) => { status: number; body: Obj };
+  w.routes["/api/channels/404/turns"] = { status: 404, body: { error: "not_found" } };
+  w.routes[`/api/channels/${HAND}/turns`] = (path: string) => {
+    const r = cc(path);
+    return { ...r, body: { ...r.body, channel: { ...r.body.channel, id: HAND, kind: "cc" } } };
+  };
+  const t = boot({ hash: "#/ch/7", kept: { [DRAFTS_KEY]: JSON.stringify({ "7": "七の字" }) } }, w.routes);
+  await flush();
+  assert.equal(t.page.field, "七の字");
+  /** 7 を開き直して、欄の字が 7 の下書きに戻るか */
+  const backTo7 = async (where: string): Promise<void> => {
+    t.page.field = "前の字";
+    t.nav.type("#/ch/7");
+    t.app.routeChanged();
+    await flush();
+    assert.equal(t.page.field, "七の字", where);
+  };
+  // 読み込み中（5）を挟む
+  t.nav.type("#/ch/5");
+  t.app.routeChanged();
+  assert.equal(t.last().talk.state, "wait");
+  await backTo7("読み込み中");
+  // 消えた話題を挟む
+  t.nav.type("#/ch/404");
+  t.app.routeChanged();
+  await flush();
+  assert.equal(t.last().talk.state, "missing");
+  await backTo7("消えた話題");
+  // Claude Code のチャンネル（今の殻への 1 行）を挟む
+  t.nav.type(`#/ch/${HAND}`);
+  t.app.routeChanged();
+  await flush();
+  assert.equal(formOf(t).kind, "old");
+  await backTo7("Claude Code");
+  // ほかのタブを挟む
+  t.last().on.tab("tasks");
+  t.page.field = "前の字";
+  t.last().on.tab("talk");
+  assert.equal(t.page.field, "七の字", "ほかのタブ");
+  hold5 = false;
+  await slow.release({ status: 503, body: { error: "x" } });
+});
+
+test("n-run: 打つと下書きを覚えて保存し、形が替わった時だけ描く", async () => {
+  const t = boot({ hash: "#/ch/7", kept: { [DRAFTS_KEY]: JSON.stringify({ "5": "五" }) } }, talkWorld().routes);
+  await flush();
+  const draws = t.draws.length;
+  const from = t.log.length;
+  // 空 → 字: 押せるようになるので 1 回描く。ほかの会話の分は保つ
+  t.last().on.input("7", "あ");
+  assert.equal(t.draws.length, draws + 1);
+  assert.equal(formOf(t).gate, "ok");
+  assert.deepEqual(savedDrafts(t), { "5": "五", "7": "あ" });
+  // 2 文字目: 形は同じなので描かない（写しは書く・欄の字は書かない）
+  t.last().on.input("7", "あい");
+  assert.equal(t.draws.length, draws + 1);
+  assert.deepEqual(savedDrafts(t), { "5": "五", "7": "あい" });
+  assert.deepEqual(t.log.slice(from).filter((x) => x.startsWith("grow") || x.startsWith("draft") || x === "draw"), ["grow 1", "draw", "grow 2"]);
+  assert.deepEqual([t.page.mirror, t.page.field], ["あい", ""]);
+  // 字数が出る所（残り 200 未満）からは、字数の字が替わるたびに描く
+  t.last().on.input("7", "あ".repeat(1700));
+  assert.equal(t.draws.length, draws + 1);
+  t.last().on.input("7", "あ".repeat(1701));
+  assert.equal(t.draws.length, draws + 2);
+  assert.deepEqual(formOf(t).count, { text: "1,701 / 1,900", over: false });
+  t.last().on.input("7", "あ".repeat(1702));
+  assert.equal(t.draws.length, draws + 3);
+  // 字 → 空: 押せなくなるので描き、保存から消える
+  t.last().on.input("7", "");
+  assert.equal(t.draws.length, draws + 4);
+  assert.equal(formOf(t).gate, "empty");
+  assert.deepEqual(savedDrafts(t), { "5": "五" });
+  // 空白だけも下書き（押せないまま）
+  t.last().on.input("7", "  ");
+  assert.equal(t.draws.length, draws + 4);
+  assert.deepEqual(savedDrafts(t), { "5": "五", "7": "  " });
+  // 字でない・id の無い物は聞かない
+  t.last().on.input("7", 5);
+  t.last().on.input(null, "x");
+  assert.deepEqual(savedDrafts(t), { "5": "五", "7": "  " });
+});
+
+test("n-run: 送ると欄を空にし、仮の行を出し、下端へ送る", async () => {
+  const w = talkWorld();
+  const post = held();
+  w.routes["/api/channels/7/messages"] = post.route;
+  const t = boot({ hash: "#/ch/7" }, w.routes);
+  await flush();
+  t.last().on.input("7", "  送る文\n2 行目 \n");
+  const from = t.log.length;
+  t.last().on.send("7");
+  // 欄を空に → POST → 下端へ（この順）。送るのは trim した下書き
+  assert.ok(inOrder(t.log.slice(from), ["draft 0", "POST /api/channels/7/messages", "talkTo end"]), t.log.slice(from).join(","));
+  assert.deepEqual(sent(t, "7").map((c) => c.body), [{ text: "送る文\n2 行目" }]);
+  assert.deepEqual([t.page.field, t.page.mirror], ["", ""]);
+  // 行の末尾に仮の行。押せない（送っている）。保存から消える
+  const rows = t.last().talk.rows;
+  assert.equal(rows.length, 3);
+  assert.deepEqual([rows.at(-1).kind, rows.at(-1).text, rows.at(-1).pending], ["me", "送る文\n2 行目", true]);
+  assert.deepEqual([formOf(t).gate, formOf(t).title], ["sending", "送っています"]);
+  assert.deepEqual(savedDrafts(t), {});
+  await post.release({ status: 202, body: { turnId: 50, link: null } });
+
+  // 最後の行が替わったかは仮の行も数える: 下端の近くに居て、データ層に送っている行が足されただけでも（この画面の［送る］を通らなくても）下端へ付く
+  const u = boot({ hash: "#/ch/7" }, { ...talkWorld().routes, "/api/channels/7/messages": held().route });
+  await flush();
+  u.page.box = NEAR();
+  const from2 = u.log.length;
+  void u.store.send("7", "データ層から");
+  assert.equal(u.last().talk.rows.at(-1).pending, true);
+  assert.ok(inOrder(u.log.slice(from2), ["talkBox", "draw", "talkTo end"]), u.log.slice(from2).join(","));
+  // 既読は turn だけを見る（仮の行で既読を進めない）
+  assert.equal(u.store.get().seen["7"], 11);
+});
+
+test("n-run: 読み返している最中に送っても下端へ送る", async () => {
+  const w = sendWorld();
+  const t = boot({ hash: "#/ch/7" }, w.routes);
+  await flush();
+  // 上を読み返している間に返事が届いた（「↓ 新しい返事」）
+  t.page.box = FAR();
+  t.last().on.scroll(FAR());
+  w.db["7"]?.push(row(12, "agent", "上に居る間に届いた。"));
+  await t.clock.advance(POLL.TURNS_IDLE);
+  assert.equal(t.last().talk.below, true);
+  const tos = t.page.tos.length;
+  t.last().on.input("7", "送る");
+  t.last().on.send("7");
+  // 下端へ送り、近いにして描き直す（「↓ 新しい返事」が残らない・既読が進む）
+  assert.deepEqual(t.page.tos.slice(tos), ["end"]);
+  assert.equal(t.last().talk.below, false);
+  assert.equal(t.store.get().seen["7"], 12);
+  await flush();
+  // 下端の近くとみている（次に届いた返事で下端へ付く）
+  t.page.box = NEAR();
+  const tos2 = t.page.tos.length;
+  w.db["7"]?.push(row(600, "agent", "返事です。"));
+  await t.clock.advance(POLL.TURNS_IDLE);
+  assert.deepEqual(t.page.tos.slice(tos2), ["end"]);
+});
+
+test("n-run: 202 で仮の行が本物の行に替わり、読み直しでサーバーの行になる", async () => {
+  const w = sendWorld();
+  const t = boot({ hash: "#/ch/7" }, w.routes);
+  await flush();
+  const drawn = t.draws.length;
+  t.last().on.input("7", "送る");
+  t.last().on.send("7");
+  await flush();
+  const after = t.draws.slice(drawn).map((p) => p.talk.rows.at(-1));
+  // 仮の行（s:）→ 仮の turn（202 の turnId）→ サーバーの行（同じ id）。行の数は増えたまま 3
+  assert.equal(after.some((r) => r.pending === true), true);
+  const last = t.last().talk.rows;
+  assert.equal(last.length, 3);
+  assert.deepEqual([last.at(-1).key, last.at(-1).kind, last.at(-1).text, "pending" in last.at(-1)], [501, "me", "送る", false]);
+  assert.equal(t.store.get().turns["7"].turns.at(-1).optimistic, undefined);
+  assert.equal(t.store.get().sends["7"], undefined);
+  // 送れる状態に戻る（欄は空）
+  assert.equal(formOf(t).gate, "empty");
+  assert.equal(t.page.field, "");
+});
+
+test("n-run: 送れなかったら文を欄に戻し、知らせを出す", async () => {
+  const w = talkWorld();
+  w.routes["/api/channels/7/messages"] = fail503;
+  const t = boot({ hash: "#/ch/7" }, w.routes);
+  await flush();
+  t.last().on.input("7", "送る文");
+  t.last().on.send("7");
+  await flush();
+  assert.deepEqual([t.page.field, t.page.mirror], ["送る文", "送る文"]);
+  assert.deepEqual([formOf(t).note, formOf(t).gate], ["送れませんでした。Bot が Discord につながっていません", "ok"]);
+  // 仮の行は消える（送れなかった行も描かない）・データ層にも残らない・保存に戻る
+  assert.deepEqual(t.last().talk.rows.map((r: Obj) => r.pending === true), [false, false]);
+  assert.equal(t.store.get().sends["7"], undefined);
+  assert.deepEqual(savedDrafts(t), { "7": "送る文" });
+  // 打つと知らせが消える
+  t.last().on.input("7", "送る文。");
+  assert.equal(formOf(t).note, null);
+  // つながらない（通信の失敗）でも同じ。送ると知らせは消えてから出直す
+  w.routes["/api/channels/7/messages"] = "throw";
+  t.http.routes.set("/api/channels/7/messages", "throw");
+  t.last().on.send("7");
+  assert.equal(formOf(t).note, null);
+  await flush();
+  assert.deepEqual([t.page.field, formOf(t).note], ["送る文。", "送れませんでした。サーバーにつながりません"]);
+});
+
+test("n-run: 送っている最中に打った字は、戻した文の後ろに残る", async () => {
+  const w = talkWorld();
+  const post = held();
+  w.routes["/api/channels/7/messages"] = post.route;
+  const t = boot({ hash: "#/ch/7" }, w.routes);
+  await flush();
+  t.last().on.input("7", "元の文");
+  t.last().on.send("7");
+  t.last().on.input("7", "打った字");
+  assert.deepEqual(savedDrafts(t), { "7": "打った字" });
+  await post.release(fail503);
+  assert.equal(t.page.field, "元の文\n打った字");
+  assert.deepEqual(savedDrafts(t), { "7": "元の文\n打った字" });
+});
+
+test("n-run: 送っている最中の 2 回目は送らない", async () => {
+  const w = talkWorld();
+  const post = held();
+  w.routes["/api/channels/7/messages"] = post.route;
+  const t = boot({ hash: "#/ch/7" }, w.routes);
+  await flush();
+  t.last().on.input("7", "一");
+  t.last().on.send("7");
+  // 押した直後の連打・送っている間に打った字の［送る］と Enter
+  t.last().on.send("7");
+  t.last().on.input("7", "二");
+  assert.equal(formOf(t).gate, "sending");
+  t.last().on.send("7");
+  assert.equal(t.last().on.key("7", ENTER), true);
+  assert.equal(sent(t, "7").length, 1);
+  assert.equal(post.waiting, 1);
+  // 返ったら送れる
+  await post.release({ status: 202, body: { turnId: 50, link: null } });
+  assert.equal(formOf(t).gate, "ok");
+  t.last().on.send("7");
+  assert.deepEqual(sent(t, "7").map((c) => c.body.text), ["一", "二"]);
+  await post.release({ status: 202, body: { turnId: 51, link: null } });
+});
+
+test("n-run: 1,900 字を超えた文・空の文は送らない", async () => {
+  const w = sendWorld();
+  const t = boot({ hash: "#/ch/7" }, w.routes);
+  await flush();
+  t.last().on.input("7", "あ".repeat(1901));
+  assert.deepEqual([formOf(t).gate, formOf(t).count], ["over", { text: "1,901 / 1,900", over: true }]);
+  t.last().on.send("7");
+  assert.equal(t.last().on.key("7", ENTER), true);
+  t.last().on.input("7", "   \n ");
+  assert.equal(formOf(t).gate, "empty");
+  t.last().on.send("7");
+  assert.equal(t.last().on.key("7", ENTER), true);
+  assert.equal(sent(t, "7").length, 0);
+  // 前後の空白は数えない（1,900 字は送れる）。欄も保存もそのまま
+  assert.equal(t.page.field, "");
+  assert.deepEqual(savedDrafts(t), { "7": "   \n " });
+  t.last().on.input("7", " " + "あ".repeat(1900) + "\n");
+  t.last().on.send("7");
+  assert.deepEqual(sent(t, "7").map((c) => c.body.text.length), [1900]);
+  await flush();
+});
+
+test("n-run: Enter はタッチが主でなければ送り、変換中は送らない", async () => {
+  const w = sendWorld();
+  const t = boot({ hash: "#/ch/7" }, w.routes);
+  await flush();
+  const cases: Array<[boolean, Obj, boolean]> = [
+    // [タッチが主, 鍵, 送るか]
+    [false, {}, true],
+    [false, { composing: true }, false],
+    [false, { shift: true }, false],
+    [false, { composing: true, ctrl: true }, false],
+    [true, {}, false],
+    [true, { composing: true }, false],
+    [true, { ctrl: true }, true],
+    [true, { meta: true }, true],
+  ];
+  for (const [touch, k, want] of cases) {
+    t.page.touching = touch;
+    t.last().on.input("7", "文");
+    const n = sent(t, "7").length;
+    assert.equal(t.last().on.key("7", { ...ENTER, ...k }), want, JSON.stringify([touch, k]));
+    assert.equal(sent(t, "7").length, n + (want ? 1 : 0), JSON.stringify([touch, k]));
+    await flush();
+    t.last().on.input("7", "");
+  }
+  // Enter のほかの鍵は聞かない。形の変な鍵も
+  t.last().on.input("7", "文");
+  for (const k of [{ ...ENTER, key: "a" }, null, "Enter"]) assert.equal(t.last().on.key("7", k), false, JSON.stringify(k));
+  assert.equal(sent(t, "7").length, 3);
+  // enterkeyhint は描いた時のタッチで決まる
+  t.page.touching = true;
+  t.last().on.input("7", "");
+  assert.equal(formOf(t).hint, "enter");
+  t.page.touching = false;
+  t.last().on.input("7", "x");
+  assert.equal(formOf(t).hint, "send");
+});
+
+test("n-run: 会話を替えた後に届いた「送る」は送らない", async () => {
+  const w = sendWorld();
+  const slow = held();
+  const base5 = w.routes["/api/channels/5/turns"] as (path: string) => unknown;
+  let hold5 = true;
+  w.routes["/api/channels/5/turns"] = (path: string) => (hold5 ? slow.route() : base5(path));
+  const t = boot({ hash: "#/ch/7", kept: { [DRAFTS_KEY]: JSON.stringify({ "5": "五の下書き", "404": "消えた所" }) } }, w.routes);
+  await flush();
+  t.last().on.input("7", "七");
+  // 5 を開いた（読み込み中）: 前の会話（7）からの「送る」・打つは聞かない。読み込み中の 5 の「送る」も送らない（欄が無い）
+  t.nav.type("#/ch/5");
+  t.app.routeChanged();
+  assert.equal(t.last().talk.state, "wait");
+  t.last().on.send("7");
+  assert.equal(t.last().on.key("7", ENTER), true);
+  t.last().on.send("5");
+  t.last().on.input("7", "七に足した");
+  t.last().on.input("5", "五に打った");
+  assert.deepEqual(savedDrafts(t), { "5": "五の下書き", "404": "消えた所", "7": "七" });
+  // 読めた後: 7 からの物は聞かない
+  hold5 = false;
+  await slow.release(base5("/api/channels/5/turns?limit=50"));
+  assert.equal(t.last().talk.state, "ready");
+  assert.equal(t.page.field, "五の下書き");
+  t.last().on.send("7");
+  t.last().on.input("7", "七にまた");
+  assert.deepEqual(savedDrafts(t), { "5": "五の下書き", "404": "消えた所", "7": "七" });
+  // 消えた話題の下書きも送らない
+  t.nav.type("#/ch/404");
+  t.app.routeChanged();
+  await flush();
+  assert.equal(t.last().talk.state, "missing");
+  t.last().on.send("404");
+  assert.equal(t.http.calls.filter((c) => c.method === "POST" && c.path.endsWith("/messages")).length, 0);
+  // 開いている 5 には送れる
+  t.nav.type("#/ch/5");
+  t.app.routeChanged();
+  t.last().on.send("5");
+  assert.deepEqual(sent(t, "5").map((c) => c.body.text), ["五の下書き"]);
+  await flush();
+});
+
+test("n-run: Claude Code のチャンネルには、覚えた下書きが在っても送らない", async () => {
+  const c = talkWorld();
+  const base = c.routes["/api/channels/5/turns"] as (path: string) => { status: number; body: Obj };
+  c.routes["/api/channels/5/turns"] = (path: string) => {
+    const r = base(path);
+    return { ...r, body: { ...r.body, channel: { ...r.body.channel, kind: "cc" } } };
+  };
+  const t = boot({ hash: "#/ch/5", kept: { [DRAFTS_KEY]: JSON.stringify({ "5": "端末へ" }) } }, c.routes);
+  await flush();
+  assert.equal(formOf(t).kind, "old");
+  t.last().on.send("5");
+  t.last().on.input("5", "x");
+  assert.equal(t.http.calls.filter((call) => call.method === "POST" && call.path.endsWith("/messages")).length, 0);
+  assert.deepEqual(savedDrafts(t), { "5": "端末へ" });
+});
+
+test("n-run: 会話を替えると、同じ描きの中で欄の字を入れ替える", async () => {
+  const w = talkWorld();
+  const t = boot({ hash: "#/ch/7", kept: { [DRAFTS_KEY]: JSON.stringify({ "7": "七の字", "5": "五の下書きだよ" }) } }, w.routes);
+  await flush();
+  /** 欄の字を書いた直前が描きか（同じ描きの中で、箱を送る前に書いた） */
+  const rightAfterDraw = (from: number, n: number): boolean => {
+    const items = t.log.slice(from);
+    const i = items.indexOf(`draft ${n}`);
+    return i > 0 && items[i - 1] === "draw" && items.slice(i).some((x) => x === "talkTo end");
+  };
+  assert.ok(rightAfterDraw(0, 3), t.log.join(","));
+  assert.equal(t.page.field, "七の字");
+  let from = t.log.length;
+  t.nav.type("#/ch/5");
+  t.app.routeChanged();
+  await flush();
+  assert.ok(rightAfterDraw(from, 7), t.log.slice(from).join(","));
+  assert.equal(t.page.field, "五の下書きだよ");
+  // 読んである 7 へ戻る: 最初の描きの直後に 7 の字
+  from = t.log.length;
+  t.nav.back();
+  t.app.routeChanged();
+  assert.ok(rightAfterDraw(from, 3), t.log.slice(from).join(","));
+  assert.equal(t.page.field, "七の字");
+  // 同じ会話を描き直しても書かない（打っている字を壊さない）
+  from = t.log.length;
+  t.last().on.input("7", "七の字に足す");
+  await t.clock.advance(POLL.STATUS);
+  assert.deepEqual(t.log.slice(from).filter((x) => x.startsWith("draft")), []);
+  // 下書きの無い会話へ替えると空にする
+  t.nav.type(`#/ch/${HAND}`);
+  t.app.routeChanged();
+  await flush();
+  assert.equal(t.page.field, "");
+});
+
+test("n-run: 送っている最中に会話を替えて失敗しても、開いている会話の欄は触らない", async () => {
+  const w = talkWorld();
+  const post = held();
+  w.routes["/api/channels/7/messages"] = post.route;
+  const t = boot({ hash: "#/ch/7" }, w.routes);
+  await flush();
+  t.last().on.input("7", "七を送る");
+  t.last().on.send("7");
+  t.nav.type("#/ch/5");
+  t.app.routeChanged();
+  await flush();
+  t.last().on.input("5", "五を打つ");
+  const from = t.log.length;
+  await post.release(fail503);
+  // 5 の欄には書かない・知らせも出ない
+  assert.deepEqual(t.log.slice(from).filter((x) => x.startsWith("draft")), []);
+  assert.equal(t.page.field, "");
+  assert.deepEqual([formOf(t).id, formOf(t).note, formOf(t).gate], ["5", null, "ok"]);
+  assert.deepEqual(savedDrafts(t), { "7": "七を送る", "5": "五を打つ" });
+  // 7 に戻ると文と知らせが在る
+  t.nav.back();
+  t.app.routeChanged();
+  assert.equal(t.page.field, "七を送る");
+  assert.deepEqual([formOf(t).id, formOf(t).note], ["7", "送れませんでした。Bot が Discord につながっていません"]);
+});
+
+test("n-run: 起動の時に保存の下書きを読む、ほかの窓が替えた分は開いていない会話だけ取り込む", async () => {
+  const t = boot({ hash: "#/ch/7", kept: { [DRAFTS_KEY]: JSON.stringify({ "7": "七", "5": "五" }) } }, talkWorld().routes);
+  await flush();
+  assert.deepEqual([t.page.field, formOf(t).gate], ["七", "ok"]);
+  // ほかの窓が両方替えた: 開いている 7 の欄は替えない・描かない
+  t.keep.map.set(DRAFTS_KEY, JSON.stringify({ "7": "別の窓の七", "5": "別の窓の五", "100": "右腕へ" }));
+  const draws = t.draws.length;
+  const from = t.log.length;
+  t.app.kept(DRAFTS_KEY);
+  assert.equal(t.draws.length, draws);
+  assert.deepEqual(t.log.slice(from), []);
+  assert.equal(t.page.field, "七");
+  // 開いていない会話は取り込んだ物
+  t.nav.type("#/ch/5");
+  t.app.routeChanged();
+  await flush();
+  assert.equal(t.page.field, "別の窓の五");
+  t.nav.type(`#/ch/${HAND}`);
+  t.app.routeChanged();
+  await flush();
+  assert.equal(t.page.field, "右腕へ");
+  // 7 はこの窓の字のまま
+  t.nav.type("#/ch/7");
+  t.app.routeChanged();
+  assert.equal(t.page.field, "七");
+  // 全部消された（key が null）: 開いている会話（5）のほかは無くなる。ほかの鍵では取り込まない
+  t.keep.map.clear();
+  t.app.kept("other");
+  t.nav.type("#/ch/5");
+  t.app.routeChanged();
+  assert.equal(t.page.field, "別の窓の五");
+  t.app.kept(null);
+  t.nav.type("#/ch/7");
+  t.app.routeChanged();
+  assert.equal(t.page.field, "");
+  t.nav.type("#/ch/5");
+  t.app.routeChanged();
+  assert.equal(t.page.field, "別の窓の五");
+  // 壊れた保存の字は空として読む
+  const u = boot({ hash: "#/ch/7", kept: { [DRAFTS_KEY]: "{" } }, talkWorld().routes);
+  await flush();
+  assert.deepEqual([u.page.field, formOf(u).gate], ["", "empty"]);
+});
+
+test("n-run: 変換中の Esc は押して入る画面を閉じない", async () => {
+  const t = boot({ hash: "#/look" });
+  await flush();
+  assert.equal(t.app.keyDown("Escape", true), false);
+  assert.deepEqual([t.nav.backs, t.nav.replaces.length], [0, 0]);
+  assert.deepEqual(t.last().route, push("look"));
+  assert.equal(t.app.keyDown("Escape", false), true);
+  assert.deepEqual(t.nav.replaces, [{ mark: null, hash: "" }]);
+});
+
+test("n-run: 401 で落ちたら文は戻し、知らせは出さない", async () => {
+  const w = talkWorld();
+  w.routes["/api/channels/7/messages"] = { status: 401, body: { error: "unauthorized" } };
+  const t = boot({ hash: "#/ch/7" }, w.routes);
+  await flush();
+  t.last().on.input("7", "送る文");
+  t.last().on.send("7");
+  await flush();
+  assert.equal(t.last().gate, true);
+  assert.deepEqual([t.page.field, formOf(t).note], ["送る文", null]);
+  assert.deepEqual(savedDrafts(t), { "7": "送る文" });
+});
+
+test("n-run: 右腕の会話には、その番号の id へ送る", async () => {
+  const w = sendWorld();
+  const t = boot({}, w.routes);
+  await flush();
+  assert.equal(t.nav.hash(), "");
+  t.last().on.input(HAND, "頼む");
+  t.last().on.send(HAND);
+  assert.deepEqual(t.http.calls.filter((c) => c.method === "POST" && c.path.endsWith("/messages")).map((c) => [c.path, c.body]), [[`/api/channels/${HAND}/messages`, { text: "頼む" }]]);
+  await flush();
+  assert.equal(t.last().talk.rows.at(-1).text, "頼む");
 });

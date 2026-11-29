@@ -42,8 +42,8 @@ test("n-send: 送れるかは 送っている → 空 → 超えた → 良い �
   assert.equal(sendGate({ text: chars(1901), sending: true }), "sending");
   // 超えたかは trim の後で見る
   assert.equal(sendGate({ text: " " + chars(1900) + " ", sending: false }), "ok");
-  // 真のほかは送っている最中とみない。変な引数は空
-  assert.equal(sendGate({ text: "はい", sending: 1 }), "ok");
+  // 真（true）のほかは、真とみなせる値でも送っている最中とみない。変な引数は空
+  for (const sending of [1, "yes", "true", {}, [], () => true]) assert.equal(sendGate({ text: "はい", sending }), "ok", String(sending));
   for (const v of [undefined, null, 1, {}, { text: 5 }]) assert.equal(sendGate(v), "empty", JSON.stringify(v));
 });
 
@@ -87,6 +87,9 @@ test("n-send: 失敗の字は code ごと、401 は出さない", () => {
   const cases: Array<[unknown, string | null]> = [
     [{ status: 401, code: "unauthorized" }, null],
     [{ status: 401, code: null }, null],
+    // 401 は、知っている code と一緒に来ても出さない
+    [{ status: 401, code: "bot_disconnected" }, null],
+    [{ status: 401, code: "not_found" }, null],
     [{ status: 503, code: "bot_disconnected" }, "送れませんでした。Bot が Discord につながっていません"],
     [{ status: 502, code: "echo_failed" }, "送れませんでした。Discord に投稿できません"],
     [{ status: 503, code: "stopping" }, "再起動中です。終わったら送ってください"],
@@ -123,10 +126,17 @@ test("n-send: 下書きの保存は、ほかの会話の分を保つ", () => {
   assert.deepEqual(JSON.parse(writeDrafts(null, "5", "五")), { "5": "五" });
   assert.deepEqual(JSON.parse(writeDrafts("{", "5", "五")), { "5": "五" });
   assert.equal(writeDrafts(null, "5", ""), "{}");
+  // 空白だけの下書きも保つ（送れないが、打った字は消さない）
+  assert.deepEqual(JSON.parse(writeDrafts(saved, "5", "  \n ")), { "5": "  \n ", "7": "七" });
   // 会話の id でない・字でない は替えない（読める分はそのまま）
   assert.deepEqual(JSON.parse(writeDrafts(saved, "abc", "x")), { "5": "五", "7": "七" });
   assert.deepEqual(JSON.parse(writeDrafts(saved, 5, "x")), { "5": "五", "7": "七" });
   assert.deepEqual(JSON.parse(writeDrafts(saved, "5", 1)), { "7": "七" });
+  // 変な id でも、壊れた保存の字をそのまま返さない（読めた分だけの JSON に直す）
+  for (const raw of ["{", "[1]", '"x"', "null", JSON.stringify({ "abc": "x", "5": 1 })]) {
+    for (const id of ["abc", 5, null]) assert.equal(writeDrafts(raw, id, "x"), "{}", `${raw} ${String(id)}`);
+  }
+  assert.equal(writeDrafts(JSON.stringify({ "5": "五", "abc": "x" }), "abc", "y"), JSON.stringify({ "5": "五" }));
   // 書いた字は今の画面と同じ形（{ "<id>": "<字>" }）で読み直せる
   assert.deepEqual(readDrafts(writeDrafts(writeDrafts(null, "5", "改行\nも"), "7", "七")), new Map([["5", "改行\nも"], ["7", "七"]]));
 });
