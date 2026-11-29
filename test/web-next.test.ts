@@ -66,7 +66,7 @@ const TOKEN_RULES: Array<{ at: string[]; selector: string }> = [
     { at: [], selector: `:root[data-color="${c}"][data-theme="dark"]` },
   ]),
   { at: ["@media (prefers-reduced-motion: reduce)"], selector: ":root" },
-  { at: [], selector: ":root[data-kb]" },
+  { at: [], selector: ".n-root[data-kb]" },
 ];
 /** 規則の番号（1 始まり）の宣言 */
 const rule = (n: number): Map<string, string> => declsOf(TOKENS[n - 1]);
@@ -139,8 +139,8 @@ function selectorProblems(name: string, text: string): string[] {
 /** 入口のほかの n-*.js が触ってはいけない語（語の単位で。コメントを除いて見る） */
 const SCREEN_WORDS = /\b(document|window|globalThis|location|history|localStorage|sessionStorage|navigator|matchMedia|fetch|setTimeout|setInterval|requestAnimationFrame)\b/g;
 
-/** n-app.js が見えている高さを根に書く形（この字のままの時だけ .style を許す） */
-const VVH_WRITES = ['root.style.setProperty("--vvh", ', 'root.style.removeProperty("--vvh")'];
+/** n-app.js が見えている所を根に書く文（値までこの字のままの時だけ .style を許す） */
+const VVH_WRITES = ['root.style.setProperty("--vvh", f.h + "px")', 'root.style.setProperty("--vvt", f.top + "px")', 'root.style.removeProperty("--vvh")', 'root.style.removeProperty("--vvt")'];
 
 /** n-*.js の決まり: 入口のほかは画面と時計の語が無い。どれも色の値・.style・style= が無く、import は ./n-*.js と ./c-lib.js だけ（動的な import も無い） */
 function jsProblems(name: string, text: string): string[] {
@@ -148,7 +148,7 @@ function jsProblems(name: string, text: string): string[] {
   const problems: string[] = [];
   if (!ENTRY_JS.has(name)) for (const m of js.matchAll(SCREEN_WORDS)) problems.push(`${name}: ${m[1]}`);
   if (COLOR_VALUE.test(js)) problems.push(`${name}: 色の値`);
-  // 入口だけ、見えている高さを根に書く 2 つの形は許す（§4.6 の N1b-4。名前と既定値は n-tokens.css に在る。ほかの .style は拾う）
+  // 入口だけ、見えている所を根に書く 4 つの文は許す（§4.6 の N1b-4。名前と既定値は n-tokens.css に在る。ほかの .style は拾う）
   const styled = name === "n-app.js" ? VVH_WRITES.reduce((s, w) => s.split(w).join(""), js) : js;
   if (/\.style\b/.test(styled)) problems.push(`${name}: .style`);
   if (/\bstyle=/.test(js)) problems.push(`${name}: style=`);
@@ -344,9 +344,10 @@ test("web next: n-tokens.css の規則は決めた 14 個だけで、宣言は -
   assert.equal(rule(1).get("color-scheme"), "light");
   assert.equal(rule(2).get("color-scheme"), "dark");
   assert.equal(rule(3).get("color-scheme"), "dark");
-  // 14 はソフトキーボードが出ている間だけ下の安全域を足さない（根の高さの既定値は今までの 100%）
+  // 14 はソフトキーボードが出ている間だけ下の安全域を足さない（根の高さの既定値は今までの 100%・上のずれは 0px）
   assert.deepEqual([...rule(14)], [["--safe-b", "0px"]]);
   assert.equal(rule(1).get("--vvh"), "100%");
+  assert.equal(rule(1).get("--vvt"), "0px");
 });
 
 test("web next: n-tokens.css の暗の 2 つの書き方（OS・指定）は、名前も値も同じ", () => {
@@ -644,8 +645,12 @@ test("web next: 見張りが効く事（悪い CSS・JS を渡すと問題を拾
   assert.deepEqual(jsProblems(part, 'const m = import("./n-x.js");'), [`${part}: 動的な import`]);
   assert.deepEqual(jsProblems(part, '// document #fff\nimport { html } from "./c-lib.js";\nimport { a } from "./n-calc.js";'), []);
   assert.deepEqual(jsProblems("n-app.js", "render(x, document.getElementById(id));"), []);
-  // 見えている高さ: n-app.js の決めた 2 つの形だけ通す（ほかの書き方・ほかのファイルの同じ行は拾う）
-  assert.deepEqual(jsProblems("n-app.js", 'if (f.h === null) root.style.removeProperty("--vvh");\nelse root.style.setProperty("--vvh", f.h + "px");'), []);
+  // 見えている所: n-app.js の決めた 4 つの文だけ通す（値の違う書き方・ほかの書き方・ほかのファイルの同じ行は拾う）
+  assert.deepEqual(
+    jsProblems("n-app.js", 'root.style.setProperty("--vvh", f.h + "px");\nroot.style.setProperty("--vvt", f.top + "px");\nroot.style.removeProperty("--vvh");\nroot.style.removeProperty("--vvt");'),
+    [],
+  );
+  assert.deepEqual(jsProblems("n-app.js", 'root.style.setProperty("--vvh", "320px");'), ["n-app.js: .style"]);
   assert.deepEqual(jsProblems("n-app.js", "root.style.color = x;"), ["n-app.js: .style"]);
   assert.deepEqual(jsProblems("n-run.js", 'root.style.setProperty("--vvh", f.h + "px");'), ["n-run.js: .style"]);
   // from の無い import・動的な import・n-boot.js の import
