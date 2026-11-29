@@ -10,8 +10,10 @@
 // 押した瞬間に欄を空にして仮の行を出し、下端へ送る。送れなかったら文を欄に戻し（送っている間に打った字はその後ろ）、その会話の知らせに理由を 1 行。textarea は制御せず、字を書くのは page.draft だけ
 // 枠の高さと焦点（§4.6 の N1b-3）: 箱の高さが scroll 無しに替わる時（打つ・知らせ・下のタブ・窓の大きさ）は、替わる前に下端の近くに居たなら下端へ付け直し、居なかったなら測り直すだけ（settle）。
 // タッチが主の端末で入力欄に焦点が在る間は下のタブを隠す（PC は隠さない）。焦点が失われた時だけ行き先を決める（page.refocus）。タッチが主の端末では、配線から入力欄へ焦点を送らない（キーボードを勝手に出さない）
+// ソフトキーボード（§4.6 の N1b-4。今の画面の fitViewport と同じ見方）: タッチが主の端末で、見えている高さが幅ごとの最大よりキーボードの分 低い間だけ、根をその高さにして（page.fit）、ずらされたページを毎回 戻す（page.pin）。
+// ピンチで広げている最中は書かず、最大にも入れず、少し後に 1 回 見直す。PC・キーボードが出ていない時は何も書かない
 import { BAND_HOLD_MS, bandOf } from "./n-band.js";
-import { OLDER_PX, canMarkRead, handChannel, keepTop, lastRowId, nearEnd, newBelow } from "./n-calc.js";
+import { OLDER_PX, PINCH_RECHECK_MS, PINCH_SLACK, canMarkRead, handChannel, keepTop, lastRowId, nearEnd, newBelow, viewFit } from "./n-calc.js";
 import { COLOR_KEY, THEME_KEY, colorOf, rootAttrs, themeOf } from "./n-pref.js";
 import { baseOf, hashOf, parseRoute } from "./n-route.js";
 import { DRAFTS_KEY, composeView, readDrafts, restoreDraft, sendGate, sendKey, sendNote, writeDrafts } from "./n-send.js";
@@ -23,10 +25,11 @@ export const PUSH_LEAVE_MS = 400;
 
 /**
  * env = { store, draw(props), nav: { hash, mark, push, replace, back, toOld, reopen }, keep: { get, set }, clock: { now, set, clear },
- * page: { visible, paint(attrs), holdFocus, backFocus, focusPush, focusTitle, talkBox, talkTo(top), touch, draft(text), grow(text), refocus(to), inInput } }（keep は投げない。読めなければ null。talkBox は会話の箱の { scrollTop, clientHeight, scrollHeight } か null、talkTo は "end" か数。
+ * page: { visible, paint(attrs), holdFocus, backFocus, focusPush, focusTitle, talkBox, talkTo(top), touch, draft(text), grow(text), refocus(to), inInput, view, fit(f), pin } }（keep は投げない。読めなければ null。talkBox は会話の箱の { scrollTop, clientHeight, scrollHeight } か null、talkTo は "end" か数。
  * touch はタッチが主の端末か、draft は入力欄の字と伸びの写しを書く・grow は写しだけ書く（どちらも入力欄が無ければ何もしない）。
- * refocus は焦点が失われている時だけ、"input" なら入力欄（無ければ題）・ほかは題へ送る。inInput は今 焦点が入力欄に在るか）。
- * 返す口は start・on・routeChanged・keyDown(key, composing)・kept(key)・shown・schemeChanged・resized（n-app.js がイベントにつなぐ）
+ * refocus は焦点が失われている時だけ、"input" なら入力欄（無ければ題）・ほかは題へ送る。inInput は今 焦点が入力欄に在るか。
+ * view は見えている所の { height, width, scale }（無ければ null）、fit は viewFit の答えを根に書く、pin はずらされたページを上へ戻す）。
+ * 返す口は start・on・routeChanged・keyDown(key, composing)・kept(key)・shown・schemeChanged・resized・viewport（n-app.js がイベントにつなぐ）
  */
 export function createApp(env) {
   const { store, nav, keep, clock, page } = env;
@@ -84,6 +87,12 @@ export function createApp(env) {
    * 何にも焦点が無い時も「失われた」と見えるので）。読み足しが終わった後の描き・会話が替わった・ほかのタブや押して入る画面へ移った時に消す
    */
   let olderPressed = null;
+  /** 幅（px）ごとの最大の見えている高さ（ピンチの最中の高さは入れない） */
+  const fullHeights = new Map();
+  /** 最後に根に書いた見えている高さ（{ h, kb }。何も書いていない間は h が null） */
+  let shownFit = { h: null, kb: false };
+  /** ピンチの後に見直す予約（生きているのは 1 つだけ） */
+  let pinchTimer = null;
 
   const sameRoute = (a, b) => hashOf(a) === hashOf(b) && a.kind === b.kind;
   const pushed = () => S.route.kind === "push";
@@ -690,10 +699,40 @@ export function createApp(env) {
     settle(S.near);
   }
 
+  /**
+   * 見えている所の大きさ・位置が替わった（visualViewport の resize・scroll と起動の時）。生きている見直しの予約は外す。
+   * 書く物が替わった時だけ、替わる前の下端の近さを測ってから根に書き、近かったなら下端へ付け直す。キーボードが出ている間は、同じ値でも毎回ページを戻す（iOS は焦点でページを上へ送る）
+   */
+  function viewport() {
+    if (pinchTimer !== null) {
+      clock.clear(pinchTimer);
+      pinchTimer = null;
+    }
+    if (!page.touch()) return;
+    const v = page.view();
+    if (v === null || typeof v !== "object") return;
+    const width = Math.round(v.width);
+    const full = Math.max(fullHeights.get(width) || 0, v.height);
+    const f = viewFit({ height: v.height, full, scale: v.scale });
+    if (f === null) {
+      // ピンチの最中: 高さを最大に入れず、scale が 1 に戻った後の状態を拾い直す
+      if (Number.isFinite(v.scale) && Math.abs(v.scale - 1) > PINCH_SLACK) pinchTimer = clock.set(viewport, PINCH_RECHECK_MS);
+      return;
+    }
+    fullHeights.set(width, full);
+    if (f.h !== shownFit.h || f.kb !== shownFit.kb) {
+      const was = nearBefore();
+      shownFit = f;
+      page.fit(f);
+      settle(was);
+    }
+    if (f.kb) page.pin();
+  }
+
   /** OS の明暗が変わった（theme-color を付け直す。描き直さない） */
   function schemeChanged() {
     applyPref();
   }
 
-  return { start, on, routeChanged: reread, keyDown, kept, shown, schemeChanged, resized };
+  return { start, on, routeChanged: reread, keyDown, kept, shown, schemeChanged, resized, viewport };
 }

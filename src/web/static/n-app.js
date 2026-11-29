@@ -132,6 +132,22 @@ const app = createApp({
       const el = document.activeElement;
       return !!el && el.classList.contains("n-compose-ta");
     },
+    /** 見えている所の大きさと拡大（測るだけ。visualViewport が無ければ null） */
+    view() {
+      const vv = window.visualViewport;
+      return vv ? { height: vv.height, width: vv.width, scale: vv.scale } : null;
+    },
+    /** 見えている高さを根に書く（h が null なら外す）。kb の間は根に data-kb（n-tokens.css が下の安全域を足さない） */
+    fit(f) {
+      if (f.h === null) root.style.removeProperty("--vvh");
+      else root.style.setProperty("--vvh", f.h + "px");
+      if (f.kb) root.setAttribute("data-kb", "");
+      else root.removeAttribute("data-kb");
+    },
+    /** ずらされたページを上へ戻す（ずれていなければ何もしない） */
+    pin() {
+      if (window.scrollY !== 0) window.scrollTo(0, 0);
+    },
   },
 });
 
@@ -145,4 +161,11 @@ if (app.start()) {
   addEventListener("resize", app.resized);
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", app.schemeChanged);
   document.addEventListener("visibilitychange", app.shown);
+  // スマホのキーボード（今の画面の bindViewport と同じ。在る時だけつなぎ、起動の時に 1 回 見る）
+  const vv = window.visualViewport;
+  if (vv) {
+    vv.addEventListener("resize", () => app.viewport());
+    vv.addEventListener("scroll", () => app.viewport());
+    app.viewport();
+  }
 }
