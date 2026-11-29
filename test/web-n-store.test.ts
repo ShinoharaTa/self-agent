@@ -2321,10 +2321,11 @@ test("n-store: 画面の物・時計・タイマーの字が無く、import は 
     assert.match(line, /^(\/\/|\/\*\*|import \{ |export (const|function) |const |function |\}|\);)/, line);
   }
   assert.deepEqual(Object.keys(ns).sort(), ["POLL", "createStore", "pollMs"]);
-  // 部品は store を直に呼ばない（今は n-store.js を読むファイルが 1 つも無い）
-  for (const name of readdirSync(STATIC_DIR).filter((n) => /\.(?:js|html)$/.test(n) && n !== "n-store.js")) {
+  // 部品は store を直に呼ばない（n-store の字が在って良いのは n-store.js と入口の n-app.js だけ。n-app.js は実際に ./n-store.js を import している）
+  for (const name of readdirSync(STATIC_DIR).filter((n) => /\.(?:js|html)$/.test(n) && n !== "n-store.js" && n !== "n-app.js")) {
     assert.equal(read(name).includes("n-store"), false, name);
   }
+  assert.match(read("n-app.js"), /^import \{ createStore \} from "\.\/n-store\.js";$/m);
 });
 
 // test/web-static.test.ts の stringLiterals の写し（コメントを除いた二重引用符の文字列）
