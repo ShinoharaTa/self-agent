@@ -282,7 +282,16 @@
   background: var(--surface-2);
 }
 
-/* 「↓ 新しい返事」: 箱の下端の上に重ねて真ん中に（箱と一緒に送られない。--surface-3 の上の字は --ink だけ） */
+/* 上端のボタンの読み込み中: 押せそうに見えない字だけ（読み込み中・消えた話題の文と同じ色。焦点は保つ） */
+.n-conv-wait,
+.n-conv-wait:active {
+  transform: none;
+  background: none;
+  color: var(--mute);
+  cursor: default;
+}
+
+/* 「↓ 新しい返事」: 箱の下端の上に重ねて真ん中に（箱と一緒に送られない。--surface-3 の上の字は --ink だけ。影で下の行と分ける） */
 .n-conv-new {
   position: absolute;
   inset-inline: 0;
@@ -295,6 +304,7 @@
   background: var(--surface-3);
   color: var(--ink);
   font-size: var(--t-s);
+  box-shadow: var(--shadow);
   transition: transform var(--d-fast) var(--eo);
 }
 
