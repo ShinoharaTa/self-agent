@@ -2,7 +2,7 @@
 // 通信・時計・タイマー・「画面が表に出ているか」は createStore の引数で受ける（画面の物に触らない）。読み込んだだけでは何も起きない。import は n-calc.js だけ。
 // 持ち越した決まり: api.js（要求の頭・失敗の形・間隔の倍々・会話の行の読み方・実行中のターンの差・既読の送り方）・topics.js（話題の一覧の確かめ・ピンの世代・既読の取り込み）。
 // 画面に出す言葉は持たない（つながりの文・失敗の文は入口が conn と code から作る）
-import { backoff, emptyTurns, mergeReads, mergeTurns, optimisticTurn, realTurns, seenUpTo, topicsBusy, turnsPath } from "./n-calc.js";
+import { TURNS_KEEP, backoff, emptyTurns, mergeReads, mergeTurns, optimisticTurn, realTurns, seenUpTo, topicsBusy, turnsPath } from "./n-calc.js";
 
 /** 読み直しの間隔（ms。設計書 §5.4 の「A. 磨いた後」。TOPICS_BUSY は 1 回の重さを測るまで今と同じ 10 秒） */
 export const POLL = Object.freeze({
@@ -48,7 +48,7 @@ const listOf = (data, key) => (data && Array.isArray(data[key]) ? data[key] : []
 
 /**
  * 種類ごとの次の読みまでの間隔（ms。予約しない種類は null）。純粋。
- * state は createStore の状態の形（conn・topics・running）、needs は読む種類の配列。再起動中の status は RESTART_PROBE
+ * state は createStore の状態の形（conn・topics・running）、needs は読む種類の配列。再起動中・つながらない間の status は RESTART_PROBE
  */
 export function pollMs(kind, state, needs) {
   const s = state !== null && typeof state === "object" ? state : {};
@@ -57,7 +57,7 @@ export function pollMs(kind, state, needs) {
   const isRunning = (channelId) => runs.some((r) => r !== null && typeof r === "object" && r.channelId === channelId);
   const channelId = turnsId(kind);
   if (channelId !== null) return isRunning(channelId) ? POLL.TURNS_BUSY : POLL.TURNS_IDLE;
-  if (kind === "status") return s.conn === "restarting" ? POLL.RESTART_PROBE : POLL.STATUS;
+  if (kind === "status") return s.conn === "restarting" || s.conn === "offline" ? POLL.RESTART_PROBE : POLL.STATUS;
   if (kind === "today") return POLL.TODAY;
   if (kind === "topics") return topicsBusy(s.topics && Array.isArray(s.topics.topics) ? s.topics : null) ? POLL.TOPICS_BUSY : POLL.TOPICS_IDLE;
   if (kind === "running") {
@@ -117,6 +117,10 @@ export function createStore(env) {
   /** 前の 50 件を読んでいる最中の会話 */
   const olderReads = new Map();
   const subs = new Map();
+  /** need から外れた会話（外れたのが新しい順。TURNS_KEEP を超えた古い方の行は消す） */
+  let released = [];
+  /** status の読みが 5xx を返した（真の間の offline は、status の 2xx でだけ戻す） */
+  let statusDown = false;
 
   // ===== 状態と購読 =====
 
@@ -195,6 +199,36 @@ export function createStore(env) {
     patch({ conn }, ["conn"]);
   }
 
+  /** 会話の行と、その種類の失敗の数を消す（購読者には turns:<id> を知らせる） */
+  function forget(ids) {
+    if (ids.length === 0) return;
+    const turns = { ...state.turns };
+    const fails = { ...state.fails };
+    for (const id of ids) {
+      delete turns[id];
+      delete fails["turns:" + id];
+    }
+    patch({ turns, fails }, ids.map((id) => "turns:" + id));
+  }
+
+  /** need から外れた会話を並びの頭に置き、TURNS_KEEP を超えた古い方を消す。開けなかった会話（missing）は残さずすぐ消す */
+  function release(ids) {
+    const gone = [];
+    for (const id of ids) {
+      released = released.filter((x) => x !== id);
+      if (state.turns[id] && state.turns[id].missing) gone.push(id);
+      else released.unshift(id);
+    }
+    gone.push(...released.slice(TURNS_KEEP));
+    released = released.slice(0, TURNS_KEEP);
+    forget(gone);
+  }
+
+  /** 会話が need に無く、手元にも無い（消した後に届いた応答で作り直さない） */
+  function dropped(channelId) {
+    return !needs.includes("turns:" + channelId) && !state.turns[channelId];
+  }
+
   // ===== 予約 =====
 
   /** 画面が表に出ているか（隠れている間は読まない。この判定はここだけ） */
@@ -234,13 +268,13 @@ export function createStore(env) {
     return KINDS.includes(kind);
   }
 
-  /** 読みが終わった後の予約を 1 つ掛ける（続けて失敗した数で倍々。再起動中は倍にしない） */
+  /** 読みが終わった後の予約を 1 つ掛ける（続けて失敗した数で倍々。再起動中と、つながらない間の status は倍にしない） */
   function arm(kind) {
     clearTimer(kind);
     if (!canRead(kind)) return;
     const base = pollMs(kind, state, needs);
     if (base === null) return;
-    const ms = state.conn === "restarting" ? base : backoff(base, state.fails[kind] || 0);
+    const ms = state.conn === "restarting" || (state.conn === "offline" && kind === "status") ? base : backoff(base, state.fails[kind] || 0);
     timers.set(
       kind,
       env.timer.set(() => {
@@ -319,9 +353,22 @@ export function createStore(env) {
     throw { status: res.status, code: data && typeof data.error === "string" ? data.error : null, data };
   }
 
-  /** 2xx が返った: つながらない状態から戻す（auth・再起動中からは戻さない） */
-  function reached() {
-    if (state.conn === "offline") setConn("ok");
+  /**
+   * 2xx が返った（kind は読んだ種類。POST は無し）: つながらない状態から戻し、need のほかの種類をすぐ読む（倍々で先になった予約を待たない）。
+   * auth・再起動中からは戻さない。status の 5xx で入った offline は、status の 2xx でだけ戻す
+   */
+  function reached(kind) {
+    if (kind === "status") statusDown = false;
+    if (state.conn !== "offline" || statusDown) return;
+    setConn("ok");
+    for (const k of needs) if (k !== kind && k !== "status") read(k);
+  }
+
+  /** つながらない: status を倍々にせず RESTART_PROBE おきに（読んでいる最中なら、その終わりの arm が掛ける） */
+  function toOffline() {
+    if (state.conn !== "ok") return;
+    setConn("offline");
+    if (needs.includes("status") && !inflight.has("status")) arm("status");
   }
 
   /** 401: 全部の予約を消し、以後読まない */
@@ -338,14 +385,19 @@ export function createStore(env) {
     if (!inflight.has("status")) arm("status");
   }
 
-  async function get(path) {
+  /** kind は読む種類。offline に入るのは、通信そのものの失敗（どの種類でも）と status の 5xx だけ（ほかの種類の 5xx は、その種類の倍々だけ） */
+  async function get(path, kind) {
     try {
       const data = await request("GET", path);
-      reached();
+      reached(kind);
       return data;
     } catch (err) {
       if (err.status === 401) toAuth();
-      else if ((err.status === 0 || err.status >= 500) && state.conn === "ok") setConn("offline");
+      else if (err.status === 0) toOffline();
+      else if (kind === "status" && err.status >= 500) {
+        statusDown = true;
+        toOffline();
+      }
       throw err;
     }
   }
@@ -366,7 +418,7 @@ export function createStore(env) {
 
   const loaders = {
     async status() {
-      const data = await get("/api/status");
+      const data = await get("/api/status", "status");
       patch({ status: data }, ["status"]);
       if (data && data.stopping === true) toRestarting();
       else if (state.conn === "restarting") {
@@ -378,7 +430,7 @@ export function createStore(env) {
       return true;
     },
     async today() {
-      const data = await get("/api/usage?last=1");
+      const data = await get("/api/usage?last=1", "today");
       const date = data && data.date;
       if (typeof date !== "string" || !DATE_RE.test(date)) return false;
       patch({ today: date }, ["today"]);
@@ -386,7 +438,7 @@ export function createStore(env) {
     },
     async topics() {
       const gen = pinGen;
-      const next = await get("/api/topics");
+      const next = await get("/api/topics", "topics");
       if (!next || !Array.isArray(next.groups) || !Array.isArray(next.topics) || !Array.isArray(next.turnIds) || !Array.isArray(next.rightHands)) return false;
       let data = next;
       // 読んでいる間にピンの操作があれば、古い応答の pins・pinMax・handPins は今の手元の値に置き換える
@@ -404,7 +456,7 @@ export function createStore(env) {
       return true;
     },
     async running() {
-      const data = await get("/api/running");
+      const data = await get("/api/running", "running");
       const next = listOf(data, "turns")
         .filter((r) => r !== null && typeof r === "object" && typeof r.channelId === "string")
         .map((r) => ({
@@ -419,27 +471,27 @@ export function createStore(env) {
       return true;
     },
     async tasks() {
-      const data = await get("/api/tasks");
+      const data = await get("/api/tasks", "tasks");
       patch({ tasks: listOf(data, "tasks"), taskCounts: data && data.counts && typeof data.counts === "object" ? data.counts : null }, ["tasks"]);
       return true;
     },
     async "tasks:done"() {
-      const data = await get("/api/tasks?status=done");
+      const data = await get("/api/tasks?status=done", "tasks:done");
       patch({ doneTasks: listOf(data, "tasks") }, ["tasks:done"]);
       return true;
     },
     async reminders() {
-      const data = await get("/api/reminders");
+      const data = await get("/api/reminders", "reminders");
       patch({ reminders: listOf(data, "reminders") }, ["reminders"]);
       return true;
     },
     async notices() {
-      const data = await get("/api/notices?last=" + PAGE);
+      const data = await get("/api/notices?last=" + PAGE, "notices");
       patch({ notices: listOf(data, "notices"), recent24h: data && typeof data.recent24h === "number" ? data.recent24h : 0 }, ["notices"]);
       return true;
     },
     async github() {
-      const data = await get("/api/github?last=" + PAGE);
+      const data = await get("/api/github?last=" + PAGE, "github");
       const github = {
         status: data && data.status && typeof data.status === "object" ? data.status : null,
         notifications: listOf(data, "notifications"),
@@ -459,12 +511,17 @@ export function createStore(env) {
     }
   }
 
-  /** まだ読んでいない・本物の行が 0 なら最新の 50 件、その後は最後の本物の行より後を、50 件ちょうど返る間（最大 4 回）。404 は開けない会話 */
+  /**
+   * まだ読んでいない・本物の行が 0 なら最新の 50 件、その後は最後の本物の行より後を、50 件ちょうど返る間（最大 4 回）。404 は開けない会話。
+   * 読んでいる間に need から外れて消した会話には書かない
+   */
   async function loadTurns(channelId) {
+    const kind = "turns:" + channelId;
     const first = state.turns[channelId] || emptyTurns();
     try {
       if (!first.loaded || realTurns(first).length === 0) {
-        const data = await get(turnsPath(channelId, "limit=" + PAGE));
+        const data = await get(turnsPath(channelId, "limit=" + PAGE), kind);
+        if (dropped(channelId)) return true;
         const turns = listOf(data, "turns");
         const cur = state.turns[channelId] || emptyTurns();
         // 最新の取得では hasMore は返らないので、件数で前があるかを決める
@@ -473,7 +530,9 @@ export function createStore(env) {
       }
       for (let i = 0; i < AFTER_MAX; i++) {
         const real = realTurns(state.turns[channelId]);
-        const data = await get(turnsPath(channelId, "after=" + real[real.length - 1].id + "&limit=" + PAGE));
+        const data = await get(turnsPath(channelId, "after=" + real[real.length - 1].id + "&limit=" + PAGE), kind);
+        // 消した会話（外れた後か、外れて入り直した後。入り直した方は終わった後の読み直しが最初から読む）には足さない
+        if (!state.turns[channelId]) return true;
         const turns = listOf(data, "turns");
         const cur = state.turns[channelId];
         setTurns(channelId, { ...cur, channel: data && data.channel ? data.channel : cur.channel, turns: turns.length > 0 ? mergeTurns(cur.turns, turns) : cur.turns });
@@ -482,6 +541,8 @@ export function createStore(env) {
       return true;
     } catch (err) {
       if (err.status !== 404) throw err;
+      // need から外れた会話は開けないと覚えない（残した行のまま。開き直すと読み直す）
+      if (!needs.includes(kind)) return true;
       setTurns(channelId, { ...(state.turns[channelId] || emptyTurns()), missing: true, loaded: true });
       return true;
     }
@@ -652,10 +713,13 @@ export function createStore(env) {
       subs.get(kind).add(call);
       return () => {
         const set = subs.get(kind);
-        if (set) set.delete(call);
+        if (!set) return;
+        set.delete(call);
+        // 空の集まりを残さない（会話ごとの種類が溜まらない）
+        if (set.size === 0) subs.delete(kind);
       };
     },
-    /** 読む種類の集まりを入れ替える。新しく入った種類はすぐ 1 回読み、外れた種類は予約を消す */
+    /** 読む種類の集まりを入れ替える。新しく入った種類はすぐ 1 回読み、外れた種類は予約を消す。外れた会話の行は TURNS_KEEP だけ残す */
     need(kinds) {
       if (stopped || state.conn === "auth") return;
       const next = Array.isArray(kinds) ? [...new Set(kinds.filter((k) => typeof k === "string"))] : [];
@@ -668,6 +732,9 @@ export function createStore(env) {
         clearTimer(kind);
         again.delete(kind);
       }
+      const back = added.map(turnsId).filter((id) => id !== null);
+      released = released.filter((id) => !back.includes(id));
+      release(removed.map(turnsId).filter((id) => id !== null));
       for (const kind of added) read(kind);
     },
     /** その種類を今すぐ読む（読んでいる最中なら、終わった後にもう 1 回だけ） */
@@ -678,10 +745,12 @@ export function createStore(env) {
       const t = state.turns[id];
       if (stopped || state.conn === "auth" || !shown() || !t || !t.loaded || !t.hasMore || t.turns.length === 0) return Promise.resolve();
       if (olderReads.has(id)) return olderReads.get(id);
-      const p = get(turnsPath(id, "before=" + t.turns[0].id + "&limit=" + PAGE))
+      const p = get(turnsPath(id, "before=" + t.turns[0].id + "&limit=" + PAGE), "turns:" + id)
         .then(
           (data) => {
             const cur = state.turns[id];
+            // 読んでいる間に消した会話には足さない
+            if (!cur) return;
             setTurns(id, { ...cur, turns: mergeTurns(listOf(data, "turns"), cur.turns), hasMore: !!data && data.hasMore === true });
           },
           () => undefined,
@@ -690,12 +759,17 @@ export function createStore(env) {
       olderReads.set(id, p);
       return p;
     },
-    /** 画面が表に戻った: need の全種類を待たずに 1 回読む */
+    /** 画面が表に戻った: need の全種類を待たずに 1 回読む。開けなかった会話（missing）も最初から読み直す */
     wake() {
       // 再起動中は status だけ（ほかの種類は canRead が止める）
       if (state.conn === "restarting") {
         read("status");
         return;
+      }
+      for (const kind of needs) {
+        const channelId = turnsId(kind);
+        const t = channelId !== null ? state.turns[channelId] : null;
+        if (t && t.missing) setTurns(channelId, { ...t, missing: false, loaded: false });
       }
       for (const kind of needs) read(kind);
     },

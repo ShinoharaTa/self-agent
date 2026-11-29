@@ -221,7 +221,8 @@ test("n-store (1): pollMs は種類と状態ごとに決めた間隔を返す", 
   assert.ok(Object.isFrozen(POLL));
   const st = (o: Obj = {}): Obj => ({ conn: "ok", topics: null, running: [], ...o });
   assert.equal(pollMs("status", st(), []), 10000);
-  assert.equal(pollMs("status", st({ conn: "offline" }), []), 10000);
+  // つながらない間の status も 3 秒（戻ったと早く分かるため）
+  assert.equal(pollMs("status", st({ conn: "offline" }), []), 3000);
   assert.equal(pollMs("status", st({ conn: "restarting" }), []), 3000);
   assert.equal(pollMs("today", st(), []), 300000);
   // topics: 止まった物の外に番が在る・作業中の話題が在る → 10 秒。何も無い・止まった番だけ・まだ読んでいない・形が違う → 30 秒
@@ -399,25 +400,27 @@ test("n-store (1): topics は前の読みから 2 秒空くまで待つ", async 
 // ===== 2. 失敗 =====
 
 test("n-store (2): 失敗が続くと間隔が倍々になり 60 秒で止まり、成功で元に戻る", async () => {
+  // status の 5xx はつながらない状態にして 3 秒おきに読むので、間隔の同じ running で見る（ほかの種類の 5xx は conn を変えず、倍々だけ）
   const h = harness();
-  h.routes.set("/api/status", { status: 500, body: { error: "boom" } });
-  h.store.need(["status"]);
+  h.routes.set("/api/running", { status: 500, body: { error: "boom" } });
+  h.store.need(["running"]);
   await h.flush();
-  assert.equal(h.store.get().fails.status, 1);
+  assert.equal(h.store.get().fails.running, 1);
   await h.advance(20000);
-  assert.equal(h.store.get().fails.status, 2);
+  assert.equal(h.store.get().fails.running, 2);
   await h.advance(40000);
-  assert.equal(h.store.get().fails.status, 3);
+  assert.equal(h.store.get().fails.running, 3);
   await h.advance(59999);
-  assert.equal(h.store.get().fails.status, 3);
+  assert.equal(h.store.get().fails.running, 3);
   await h.advance(1);
-  assert.equal(h.store.get().fails.status, 4);
-  h.routes.set("/api/status", { status: 200, body: { stopping: false } });
+  assert.equal(h.store.get().fails.running, 4);
+  h.routes.set("/api/running", { status: 200, body: { turns: [] } });
   await h.advance(60000);
-  assert.equal(h.store.get().fails.status, 0);
+  assert.equal(h.store.get().fails.running, 0);
   await h.advance(10000);
   // 10 秒 → 20 → 40 → 60（80 を 60 で止める）→ 60 → 成功 → 10 秒
-  assert.deepEqual(h.times("/api/status"), [0, 20000, 60000, 120000, 180000, 190000]);
+  assert.deepEqual(h.times("/api/running"), [0, 20000, 60000, 120000, 180000, 190000]);
+  assert.equal(h.store.get().conn, "ok");
   // 種類ごとに数える（status の失敗は tasks の間隔を変えない）
   const h2 = harness();
   h2.routes.set("/api/status", "throw");
@@ -684,18 +687,44 @@ test("n-store (5): つながらない間は offline、次の成功で ok", async
   await h.flush();
   assert.equal(h.store.get().conn, "offline");
   h.routes.set("/api/status", { status: 502, body: null });
-  await h.advance(20000);
+  await h.advance(3000);
   assert.equal(h.store.get().conn, "offline");
   h.routes.set("/api/status", { status: 200, body: { stopping: false } });
-  await h.advance(40000);
+  await h.advance(3000);
   assert.equal(h.store.get().conn, "ok");
   assert.deepEqual(conns, ["offline", "ok"]);
-  // GET の 500 ちょうども offline
+  assert.deepEqual(h.times("/api/status"), [0, 3000, 6000]);
+  // status の 500 ちょうども offline
+  const h4 = harness();
+  h4.routes.set("/api/status", { status: 500 });
+  h4.store.need(["status"]);
+  await h4.flush();
+  assert.equal(h4.store.get().conn, "offline");
+  // 通信そのものの失敗は、どの種類でも offline（会話の行・前の行の読みも）
+  for (const kind of ["today", "topics", "running", "tasks", "tasks:done", "reminders", "notices", "turns:5"]) {
+    const hk = harness();
+    hk.routes.set("/api/usage", "throw");
+    for (const path of ["/api/topics", "/api/running", "/api/tasks", "/api/tasks?status=done", "/api/reminders", "/api/notices?last=50", TURNS5]) hk.routes.set(path, "throw");
+    hk.store.need([kind]);
+    await hk.flush();
+    assert.equal(hk.store.get().conn, "offline", kind);
+  }
+  // ほかの種類の 5xx は offline にしない（その種類が倍々になるだけ）
   const h5 = harness();
   h5.routes.set("/api/tasks", { status: 500 });
   h5.store.need(["tasks"]);
   await h5.flush();
-  assert.equal(h5.store.get().conn, "offline");
+  assert.equal(h5.store.get().conn, "ok");
+  assert.equal(h5.store.get().fails.tasks, 1);
+  for (const [kind, path] of [["topics", "/api/topics"], ["turns:5", TURNS5], ["github", "/api/github?last=50"]]) {
+    const hk = harness();
+    hk.routes.set("/api/status", { status: 200, body: { stopping: false, github: { enabled: true } } });
+    hk.routes.set(path as string, { status: 503 });
+    hk.store.need(["status", kind as string]);
+    await hk.flush();
+    assert.equal(hk.store.get().conn, "ok", kind);
+    assert.equal(hk.store.get().fails[kind as string], 1, kind);
+  }
   // stopping が true でなければ再起動中にしない
   const h6 = harness();
   h6.routes.set("/api/status", { status: 200, body: { stopping: "yes" } });
@@ -718,12 +747,131 @@ test("n-store (5): つながらない間は offline、次の成功で ok", async
   h3.store.need(["tasks"]);
   await h3.flush();
   assert.equal(h3.store.get().conn, "offline");
+  // （戻った時に need の tasks をすぐ読み直すので、tasks も通す）
+  h3.routes.delete("/api/tasks");
   h3.routes.delete("POST /api/sessions/5/wait");
   await h3.store.wait("5");
   assert.equal(h3.store.get().conn, "ok");
   // 応答の json が読めなくても 2xx は成功（値は null）
   h3.routes.set("POST /api/sessions/6/wait", { status: 204 });
   assert.equal(await h3.store.wait("6"), null);
+});
+
+test("n-store: offline の間、status は 3 秒おきで、戻ったらほかの種類をすぐ読む", async () => {
+  const h = harness();
+  // 倍々で先になった予約を作る（running は 10 秒 → 20 秒 → 40 秒。次は 60000）
+  h.routes.set("/api/running", { status: 500 });
+  h.store.need(["status", "running"]);
+  await h.flush();
+  await h.advance(20000);
+  assert.equal(h.store.get().fails.running, 2);
+  assert.equal(h.store.get().conn, "ok");
+  h.routes.delete("/api/running");
+  // status が通信ごと落ちる（30000）→ offline。その後は 3 秒おき（倍々にしない）
+  h.routes.set("/api/status", "throw");
+  await h.advance(10000);
+  assert.equal(h.store.get().conn, "offline");
+  await h.advance(9000);
+  assert.deepEqual(h.times("/api/status"), [0, 10000, 20000, 30000, 33000, 36000, 39000]);
+  assert.equal(h.store.get().fails.status, 4);
+  // ほかの種類は倍々のまま（running は 60000 の予約のまま）
+  assert.deepEqual(h.times("/api/running"), [0, 20000]);
+  // status を 200 に戻す → ok。その時、need の running をすぐ読む（60000 を待たない）
+  h.routes.delete("/api/status");
+  await h.advance(3000);
+  assert.equal(h.store.get().conn, "ok");
+  assert.deepEqual(h.times("/api/running"), [0, 20000, 42000]);
+  // ok に戻った後の status は 10 秒おき
+  await h.advance(10000);
+  assert.deepEqual(h.times("/api/status").slice(-2), [42000, 52000]);
+  // ほかの種類の通信の失敗で offline に入った時も、status の予約を 3 秒後に掛け直す（10 秒を待たない）
+  const h2 = harness();
+  h2.store.need(["status", "tasks"]);
+  await h2.flush();
+  await h2.advance(1000);
+  h2.routes.set("/api/tasks", "throw");
+  await h2.store.refresh("tasks");
+  assert.equal(h2.store.get().conn, "offline");
+  h2.routes.delete("/api/tasks");
+  await h2.advance(3000);
+  assert.deepEqual(h2.times("/api/status"), [0, 4000]);
+  assert.equal(h2.store.get().conn, "ok");
+  assert.deepEqual(h2.times("/api/tasks"), [0, 1000, 4000]);
+  // 読んでいる最中に offline に入った status は、その読みの終わりに 3 秒で掛ける
+  const h3 = harness();
+  const d = deferred();
+  h3.routes.set("/api/status", () => d.promise);
+  h3.routes.set("/api/tasks", "throw");
+  h3.store.need(["status", "tasks"]);
+  await h3.flush();
+  assert.equal(h3.store.get().conn, "offline");
+  d.resolve({ status: 502 });
+  await h3.flush();
+  h3.routes.set("/api/status", { status: 502 });
+  await h3.advance(9000);
+  assert.deepEqual(h3.times("/api/status"), [0, 3000, 6000, 9000]);
+  // status が need に無ければ、offline に入っても status を読まない
+  const h4 = harness();
+  h4.routes.set("/api/tasks", "throw");
+  h4.store.need(["tasks"]);
+  await h4.flush();
+  assert.equal(h4.store.get().conn, "offline");
+  await h4.advance(30000);
+  assert.equal(h4.count("/api/status"), 0);
+});
+
+test("n-store: status の 5xx で入った offline は、ほかの種類の 2xx では戻らない", async () => {
+  const conns: string[] = [];
+  const h = harness();
+  h.store.subscribe("conn", () => conns.push(h.store.get().conn));
+  h.routes.set("/api/status", { status: 502 });
+  h.store.need(["status", "tasks", "turns:5"]);
+  await h.flush();
+  assert.equal(h.store.get().conn, "offline");
+  // status は 502 のまま、tasks・会話は 200 を返し続ける（会話は 5 秒おき、tasks は refresh）
+  for (let i = 0; i < 6; i++) {
+    void h.store.refresh("tasks");
+    await h.advance(5000);
+  }
+  assert.ok(h.count("/api/tasks") >= 6);
+  assert.ok(h.countStart("/api/channels/5/turns") >= 6);
+  // POST の 2xx でも戻らない
+  await h.store.wait("5");
+  assert.equal(h.store.get().conn, "offline");
+  assert.deepEqual(conns, ["offline"]);
+  h.routes.set("/api/status", { status: 200, body: { stopping: false } });
+  await h.advance(3000);
+  assert.equal(h.store.get().conn, "ok");
+  assert.deepEqual(conns, ["offline", "ok"]);
+  // 通信の失敗で入った offline は、ほかの種類の 2xx で戻る（status が 5xx を返していない時）
+  const h2 = harness();
+  h2.routes.set("/api/tasks", "throw");
+  h2.store.need(["status", "tasks"]);
+  await h2.flush();
+  assert.equal(h2.store.get().conn, "offline");
+  h2.routes.delete("/api/tasks");
+  await h2.store.refresh("tasks");
+  assert.equal(h2.store.get().conn, "ok");
+});
+
+test("n-store: 1 つの口の 5xx では conn が動かない", async () => {
+  const conns: string[] = [];
+  const h = harness();
+  h.store.subscribe("conn", () => conns.push(h.store.get().conn));
+  h.routes.set("/api/tasks", { status: 500 });
+  h.routes.set("/api/channels/5/turns?limit=50", { status: 502 });
+  h.store.need(["status", "tasks", "turns:5"]);
+  await h.flush();
+  for (let i = 0; i < 12; i++) {
+    void h.store.refresh("tasks");
+    await h.advance(5000);
+  }
+  assert.deepEqual(conns, []);
+  assert.equal(h.store.get().conn, "ok");
+  assert.ok(h.store.get().fails.tasks >= 12);
+  assert.ok(h.store.get().fails["turns:5"] >= 3);
+  // status は 10 秒おきのまま
+  assert.deepEqual(h.times("/api/status"), [0, 10000, 20000, 30000, 40000, 50000, 60000]);
 });
 
 // ===== 6. 操作の直後 =====
@@ -1181,7 +1329,7 @@ test("n-store: turns は最初に 50 件、その後は after で読み、50 件
   assert.deepEqual(h4.paths(), ["/api/channels/a%20b/turns?limit=50"]);
 });
 
-test("n-store: turns の 404 で missing になり、その会話はもう読まない", async () => {
+test("n-store: turns の 404 で missing になり、need に在る間はもう読まない", async () => {
   const h = harness();
   h.routes.set("/api/channels/5/turns?limit=50", { status: 404, body: { error: "not_found" } });
   h.routes.set("/api/running", { status: 200, body: { turns: [run("5")] } });
@@ -1196,9 +1344,12 @@ test("n-store: turns の 404 で missing になり、その会話はもう読ま
   await h.store.refresh("turns:5");
   h.routes.set("/api/running", { status: 200, body: { turns: [] } });
   await h.advance(60000);
+  assert.equal(h.countStart("/api/channels/5/turns"), 1);
+  // 表に戻った時（wake）だけ最初から読み直す（「n-store: wake は missing の会話を読み直す」）
   h.store.wake();
   await h.flush();
-  assert.equal(h.countStart("/api/channels/5/turns"), 1);
+  assert.equal(h.countStart("/api/channels/5/turns"), 2);
+  assert.equal(h.store.get().turns["5"].missing, true);
   // 後の after の読みの 404 でも同じ
   const h2 = harness();
   await loaded5(h2, ["turns:5"]);
@@ -1233,6 +1384,237 @@ test("n-store: turns の 404 で missing になり、その会話はもう読ま
   h4.routes.set("/api/channels/5/turns?limit=50", { status: 200, body: { turns: [{ id: 8, kind: "agent" }] } });
   await h4.advance(5000);
   assert.deepEqual(h4.store.get().turns["5"].turns, [{ id: 8, kind: "agent" }]);
+});
+
+test("n-store: need から外れた会話は新しい順に 3 つ残し、古い物を消す", async () => {
+  const h = harness();
+  for (const id of ["1", "2", "3", "4", "5", "6"]) h.routes.set("/api/channels/" + id + "/turns?limit=50", { status: 200, body: { turns: [{ id: 10, kind: "agent" }] } });
+  h.routes.set("/api/channels/1/turns?limit=50", { status: 500 });
+  h.routes.set("/api/topics", { status: 200, body: topicsBody({ topics: [{ id: "ch:1" }, { id: "ch:2" }], reads: { "1": 4, "2": 7 } }) });
+  h.store.need(["topics", "turns:1"]);
+  await h.flush();
+  assert.equal(h.store.get().fails["turns:1"], 1);
+  assert.deepEqual(h.store.get().seen, { "1": 4, "2": 7 });
+  const told: string[] = [];
+  for (const id of ["1", "2", "3", "4", "5", "6"]) h.store.subscribe("turns:" + id, () => told.push(id));
+  // 1 → 2 → 3 → 4 → 5 と順に開いて外す（今開いているのは 5）
+  for (const id of ["2", "3", "4", "5"]) {
+    h.store.need(["topics", "turns:" + id]);
+    await h.flush();
+  }
+  assert.deepEqual(Object.keys(h.store.get().turns).sort(), ["2", "3", "4", "5"]);
+  // 1 は消えた（行は読めていなかったが、失敗の数も消える）。消す時は購読者に知らせる
+  assert.equal("turns:1" in h.store.get().fails, false);
+  h.routes.set("/api/channels/2/turns?limit=50", { status: 500 });
+  h.store.need(["topics", "turns:6"]);
+  await h.flush();
+  // 外れたのは 5・4・3・2 の順。2 が 4 つ目なので消える
+  assert.deepEqual(Object.keys(h.store.get().turns).sort(), ["3", "4", "5", "6"]);
+  assert.ok(told.includes("2"));
+  // seen は消えない
+  assert.deepEqual(h.store.get().seen, { "1": 4, "2": 7 });
+  // 入り直した会話は並びから抜ける（3 を開き直して外すと、3 が一番新しい）
+  h.store.need(["topics", "turns:3"]);
+  await h.flush();
+  assert.deepEqual(Object.keys(h.store.get().turns).sort(), ["3", "4", "5", "6"]);
+  h.store.need(["topics", "turns:1"]);
+  await h.flush();
+  // 外れた順: 3・6・5（4 は消える）
+  assert.deepEqual(Object.keys(h.store.get().turns).sort(), ["3", "5", "6"]);
+  // 残した会話に帰ると、読み込み中を挟まず after で新しい分だけ足す
+  told.length = 0;
+  h.store.need(["topics", "turns:5"]);
+  await h.flush();
+  assert.equal(h.store.get().turns["5"].loaded, true);
+  assert.deepEqual(h.paths().slice(-1), ["/api/channels/5/turns?after=10&limit=50"]);
+  // need に在る会話は、外れた並びが 3 を超えても消さない（開き直した 5 を開いたまま、ほかを 4 つ開いて外す）
+  for (const id of ["9", "4", "7", "8"]) {
+    h.store.need(["topics", "turns:5", "turns:" + id]);
+    await h.flush();
+  }
+  assert.equal(h.store.get().turns["5"].loaded, true);
+  assert.deepEqual(Object.keys(h.store.get().turns).sort(), ["4", "5", "7", "8", "9"]);
+  // 一度に 2 つ外しても、合わせて 3 つ
+  const h2 = harness();
+  h2.store.need(["turns:1", "turns:2", "turns:3", "turns:4"]);
+  await h2.flush();
+  h2.store.need([]);
+  assert.equal(Object.keys(h2.store.get().turns).length, 3);
+});
+
+test("n-store: 消した会話に遅れて届いた応答で作り直さない", async () => {
+  const h = harness();
+  const d = deferred();
+  h.routes.set("/api/channels/1/turns?limit=50", () => d.promise);
+  h.store.need(["turns:1"]);
+  await h.flush();
+  const told: string[] = [];
+  h.store.subscribe("turns:1", () => told.push("1"));
+  for (const id of ["2", "3", "4", "5"]) {
+    h.store.need(["turns:" + id]);
+    await h.flush();
+  }
+  d.resolve({ status: 200, body: { turns: [{ id: 3, kind: "agent" }] } });
+  await h.flush();
+  assert.equal(h.store.get().turns["1"], undefined);
+  assert.deepEqual(told, []);
+  // after の読みの途中に消した会話にも書かない（行を足さない）
+  const h2 = harness();
+  await loaded5(h2, ["turns:5"]);
+  const d2 = deferred();
+  h2.routes.set("/api/channels/5/turns?after=2&limit=50", () => d2.promise);
+  await h2.advance(5000);
+  for (const id of ["6", "7", "8", "9"]) {
+    h2.store.need(["turns:" + id]);
+    await h2.flush();
+  }
+  assert.equal(h2.store.get().turns["5"], undefined);
+  d2.resolve({ status: 200, body: { turns: [{ id: 3, kind: "agent" }] } });
+  await h2.flush();
+  assert.equal(h2.store.get().turns["5"], undefined);
+  // 失敗としても数えない（消した失敗の数を作り直さない）
+  assert.equal("turns:5" in h2.store.get().fails, false);
+  // older の途中に消した会話にも書かない
+  const h3 = harness();
+  h3.routes.set(TURNS5, { status: 200, body: { turns: rows(51, 50) } });
+  h3.store.need(["turns:5"]);
+  await h3.flush();
+  const d3 = deferred();
+  h3.routes.set("/api/channels/5/turns?before=51&limit=50", () => d3.promise);
+  const p = h3.store.older("5");
+  for (const id of ["6", "7", "8", "9"]) {
+    h3.store.need(["turns:" + id]);
+    await h3.flush();
+  }
+  d3.resolve({ status: 200, body: { turns: rows(1, 50), hasMore: true } });
+  await p;
+  assert.equal(h3.store.get().turns["5"], undefined);
+  // 3 つの内でも、まだ手元に無かった会話は、外れた後に届いた最初の読みで作らない
+  const h4 = harness();
+  const d4 = deferred();
+  h4.routes.set("/api/channels/1/turns?limit=50", () => d4.promise);
+  h4.store.need(["turns:1"]);
+  await h4.flush();
+  h4.store.need(["turns:2"]);
+  await h4.flush();
+  d4.resolve({ status: 200, body: { turns: [{ id: 3, kind: "agent" }] } });
+  await h4.flush();
+  assert.equal(h4.store.get().turns["1"], undefined);
+  // 手元に残した会話（3 つの内）には、外れた後に届いた after の応答を足す
+  const h5 = harness();
+  await loaded5(h5, ["turns:5"]);
+  const d5 = deferred();
+  h5.routes.set("/api/channels/5/turns?after=2&limit=50", () => d5.promise);
+  await h5.advance(5000);
+  h5.store.need(["turns:6"]);
+  d5.resolve({ status: 200, body: { turns: [{ id: 3, kind: "agent" }] } });
+  await h5.flush();
+  assert.deepEqual(h5.store.get().turns["5"].turns.map((r: Obj) => r.id), [1, 2, 3]);
+});
+
+test("n-store: missing の会話は外れたら消え、開き直すと読み直す", async () => {
+  const h = harness();
+  h.routes.set(TURNS5, { status: 404, body: { error: "not_found" } });
+  h.store.need(["turns:5"]);
+  await h.flush();
+  assert.equal(h.store.get().turns["5"].missing, true);
+  const told: string[] = [];
+  h.store.subscribe("turns:5", () => told.push("5"));
+  h.store.need(["turns:6"]);
+  await h.flush();
+  assert.equal(h.store.get().turns["5"], undefined);
+  assert.deepEqual(told, ["5"]);
+  h.routes.set(TURNS5, { status: 200, body: { turns: [{ id: 1, kind: "agent" }] } });
+  h.store.need(["turns:5"]);
+  await h.flush();
+  assert.equal(h.store.get().turns["5"].missing, false);
+  assert.deepEqual(h.store.get().turns["5"].turns, [{ id: 1, kind: "agent" }]);
+  // 消えた会話は 3 つの数に入らない（6 は残り、外れた 3 つを足しても 6 が消えるのは 4 つ目の時）
+  for (const id of ["7", "8"]) {
+    h.store.need(["turns:" + id]);
+    await h.flush();
+  }
+  assert.deepEqual(Object.keys(h.store.get().turns).sort(), ["5", "6", "7", "8"]);
+  // 外れた後に 404 が届いた会話は missing と覚えない（開き直すと読む）
+  const h2 = harness();
+  await loaded5(h2, ["turns:5"]);
+  const d = deferred();
+  h2.routes.set("/api/channels/5/turns?after=2&limit=50", () => d.promise);
+  await h2.advance(5000);
+  h2.store.need(["turns:6"]);
+  d.resolve({ status: 404 });
+  await h2.flush();
+  assert.equal(h2.store.get().turns["5"].missing, false);
+  h2.routes.set("/api/channels/5/turns?after=2&limit=50", { status: 200, body: { turns: [{ id: 3, kind: "agent" }] } });
+  h2.store.need(["turns:5"]);
+  await h2.flush();
+  assert.deepEqual(h2.store.get().turns["5"].turns.map((r: Obj) => r.id), [1, 2, 3]);
+});
+
+test("n-store: wake は missing の会話を読み直す", async () => {
+  const h = harness();
+  h.routes.set(TURNS5, { status: 404, body: { error: "not_found" } });
+  h.store.need(["status", "turns:5"]);
+  await h.flush();
+  assert.equal(h.store.get().turns["5"].missing, true);
+  await h.advance(5000);
+  assert.equal(h.countStart("/api/channels/5/turns"), 1);
+  h.routes.set(TURNS5, { status: 200, body: { turns: [{ id: 1, kind: "agent" }], channel: { id: "5" } } });
+  const seen: Obj[] = [];
+  h.store.subscribe("turns:5", () => seen.push(h.store.get().turns["5"]));
+  h.store.wake();
+  // 読み直す間は読み込み中（missing も loaded も偽）
+  assert.equal(seen[0]?.missing, false);
+  assert.equal(seen[0]?.loaded, false);
+  await h.flush();
+  const t = h.store.get().turns["5"];
+  assert.equal(t.missing, false);
+  assert.equal(t.loaded, true);
+  assert.deepEqual(t.turns, [{ id: 1, kind: "agent" }]);
+  assert.equal(h.countStart("/api/channels/5/turns"), 2);
+  // また読み直しの予約に乗る（5 秒後に after）
+  await h.advance(5000);
+  assert.equal(h.count("/api/channels/5/turns?after=1&limit=50"), 1);
+  // 再起動中の wake は status だけ（missing は残す）
+  const h2 = harness();
+  h2.routes.set(TURNS5, { status: 404 });
+  h2.store.need(["status", "turns:5"]);
+  await h2.flush();
+  h2.routes.set("/api/status", { status: 200, body: { stopping: true } });
+  await h2.store.refresh("status");
+  assert.equal(h2.store.get().conn, "restarting");
+  h2.store.wake();
+  await h2.flush();
+  assert.equal(h2.store.get().turns["5"].missing, true);
+  assert.equal(h2.countStart("/api/channels/5/turns"), 1);
+});
+
+test("n-store: 外した購読者の種類は空の集まりを残さない", async () => {
+  // 中の Map は覗かず、振る舞いだけ見る: 外した後に同じ種類が変わっても呼ばれず、付け直した購読者は呼ばれる
+  const h = harness();
+  const calls: string[] = [];
+  const off1 = h.store.subscribe("turns:5", () => calls.push("a"));
+  const off2 = h.store.subscribe("turns:5", () => calls.push("b"));
+  off1();
+  off2();
+  off2();
+  await loaded5(h, ["turns:5"]);
+  assert.equal(calls.length, 0);
+  const off3 = h.store.subscribe("turns:5", () => calls.push("c"));
+  // 前の外す関数をもう一度呼んでも、新しい購読者は外れない
+  off1();
+  h.routes.set("/api/channels/5/turns?after=2&limit=50", { status: 200, body: { turns: [{ id: 3, kind: "agent" }] } });
+  await h.advance(5000);
+  assert.deepEqual(calls, ["c"]);
+  off3();
+  // 外した後も、older・need は今までどおり動く
+  h.store.get().turns["5"].hasMore = true;
+  await h.store.older("5");
+  assert.equal(h.countStart("/api/channels/5/turns?before=1"), 1);
+  h.store.need(["turns:6"]);
+  await h.flush();
+  assert.equal(h.store.get().turns["6"].loaded, true);
+  assert.deepEqual(calls, ["c"]);
 });
 
 test("n-store: running で終わった会話は、すぐと 2.5 秒後に turns を読む", async () => {
