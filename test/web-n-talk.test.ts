@@ -50,8 +50,6 @@ test("n-talk: 読む前は wait、404 は missing、読めたら ready", () => {
   assert.equal(view({ id: null, topics: null }).state, "wait");
   const none = view({ id: null, topics: { topics: [], rightHands: [] } });
   assert.deepEqual([none.state, none.id, none.canHand, none.title], ["missing", null, false, "会話"]);
-  // 行が無ければ「↓ 新しい返事」は出ない
-  assert.equal(empty.below, false);
 });
 
 test("n-talk: 面の題は 一覧の題 → チャンネルの題 → 名前 →「会話」", () => {
@@ -92,23 +90,25 @@ test("n-talk: 前の行を読み足している間は older が busy（前が無
   assert.equal(view({ turns: undefined, olderBusy: true }).older, "none");
 });
 
-test("n-talk: below は 下端の近くでない・最後の本物の行が返事・seenId より新しい の 3 つが揃った時だけ", () => {
-  const me = turn({ kind: "owner", text: "質問" });
-  const ai = turn({ text: "返事" });
-  const rows = [me, ai];
-  assert.equal(view({ turns: loaded(rows), near: false, seenId: me.id }).below, true);
-  assert.equal(view({ turns: loaded(rows), near: true, seenId: me.id }).below, false, "下端の近く");
-  assert.equal(view({ turns: loaded(rows), near: false, seenId: ai.id }).below, false, "もう見た");
-  assert.equal(view({ turns: loaded([ai, turn({ kind: "owner", text: "次" })]), near: false, seenId: 0 }).below, false, "最後が自分の行");
-  // 仮の行（送った直後の自分の行）は数えない
-  assert.equal(view({ turns: loaded([me, ai, { ...turn({ kind: "owner", text: "仮" }), optimistic: true }]), near: false, seenId: me.id }).below, true);
-  // 見た印が無い会話も新しい。near を渡さない時は近いとみる（出さない）
-  assert.equal(view({ turns: loaded(rows), near: false }).below, true);
-  assert.equal(view({ turns: loaded(rows), seenId: 0 }).below, false);
-  // 壊れた行が混じっても投げない。読めていない・消えた話題は出さない
-  assert.equal(view({ turns: loaded([me, null, ai]), near: false, seenId: 0 }).below, true);
-  assert.equal(view({ turns: undefined, near: false, seenId: 0 }).below, false);
-  assert.equal(view({ turns: { channel: null, turns: [ai], hasMore: false, loaded: true, missing: true }, near: false, seenId: 0 }).below, false);
+test("n-talk: 面の形に種類（chan）が在り、below は無い", () => {
+  const rows = [turn({ kind: "owner", text: "質問" }), turn({ text: "返事" })];
+  assert.equal(view({ turns: loaded(rows) }).chan, "session");
+  for (const kind of ["inbox", "tasks", "cc", "x"]) assert.equal(view({ turns: loaded(rows, { channel: { id: "5", kind, name: "n", title: "" } }) }).chan, kind, kind);
+  // channel.kind が無い・字でない・channel が無い は null
+  for (const channel of [{ id: "5", name: "n", title: "" }, { id: "5", kind: 1, name: "n", title: "" }, null]) {
+    assert.equal(view({ turns: loaded(rows, { channel }) }).chan, null, JSON.stringify(channel));
+  }
+  // 読み込み中・消えた話題・会話が決まらない面にも在る（読めていなければ null）
+  assert.equal(view({ turns: undefined }).chan, null);
+  assert.equal(view({ turns: { channel: null, turns: [], hasMore: false, loaded: true, missing: true } }).chan, null);
+  assert.equal(view({ id: null, topics: { topics: [], rightHands: [] } }).chan, null);
+  // 「↓ 新しい返事」は配線（n-run.js）が描くたびに足す。面の形には無く、下端の近さ・見た行を渡しても替わらない
+  const a = view({ turns: loaded(rows) });
+  const b = view({ turns: loaded(rows), near: false, seenId: 0 });
+  assert.equal("below" in a, false);
+  assert.equal("below" in b, false);
+  assert.deepEqual(a, b);
+  assert.equal("below" in view({ turns: undefined }), false);
 });
 
 test("n-talk: 右腕の頭は名前と 1 文、話題の頭は 人格・場所・始めた日 と題", () => {
