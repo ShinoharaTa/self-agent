@@ -20,8 +20,8 @@
   border-radius: var(--r2);
 }
 
-/* 焦点の輪は箱が出す（textarea の輪は消す） */
-.n-compose-box:focus-within {
+/* 焦点の輪は、textarea に焦点が在る時だけ箱が出す（textarea の輪は消す。［送る］に焦点が在る時はボタンの輪だけで、二重にしない） */
+.n-compose-box:has(.n-compose-ta:focus) {
   box-shadow: 0 0 0 var(--ol-off) var(--accent);
 }
 
@@ -83,6 +83,14 @@
   border-radius: var(--r1);
   background: var(--accent);
   color: var(--on-accent);
+  transition: transform var(--d-fast) var(--eo);
+}
+
+/* 押した時は「↓ 新しい返事」と同じだけ縮む（押せない時・動きを減らす設定では動かさない） */
+@media (prefers-reduced-motion: no-preference) {
+  .n-compose-send[aria-disabled="false"]:active {
+    transform: scale(.97);
+  }
 }
 
 /* 押せない時（透かさない。暗い側でも形が見える） */

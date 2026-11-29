@@ -15,8 +15,8 @@ export const TAB_TITLE = Object.freeze({ talk: "会話", topics: "話題", turn:
 
 /**
  * route は今の経路、base はその下に在るタブの経路（n-route.js の baseOf）、leaving は押して入る画面の出の最中、band は帯の字か null、
- * gate が真ならつなぎ直しの面だけ、pref = { theme, color }、badges はタブの印（N0b は null）、talk は会話の面の形（n-talk.js の talkView。会話のタブの時だけ使う）。
- * on = { tab(id), look(), back(), gone(), theme(id), color(id), reopen(), open(id), hand(), older(), end(), scroll(box) }
+ * gate が真ならつなぎ直しの面だけ、pref = { theme, color }、badges はタブの印（N0b は null）、talk は会話の面の形（n-talk.js の talkView に配線が below・compose を足した物。会話のタブの時だけ使う）。
+ * on = { tab(id), look(), back(), gone(), theme(id), color(id), reopen(), open(id), hand(), older(), end(), scroll(box), input(id, text), send(id), key(id, k) → boolean }
  */
 export function Shell({ route, base, leaving, band, gate, pref, badges, talk, on }) {
   const h = on || {};
@@ -27,6 +27,17 @@ export function Shell({ route, base, leaving, band, gate, pref, badges, talk, on
   const tab = base && Object.hasOwn(TAB_TITLE, base.tab) ? base.tab : "talk";
   const pushed = !!route && route.kind === "push" && Object.hasOwn(PUSH_TITLE, route.name);
   const p = pref || {};
+  // 会話の面の口（鍵は Enter で送ったかを返す。返した真で部品が改行を止める）
+  const talkOn = {
+    open: (id) => call("open", id),
+    hand: () => call("hand"),
+    older: () => call("older"),
+    end: () => call("end"),
+    scroll: (box) => call("scroll", box),
+    input: (id, text) => call("input", id, text),
+    send: (id) => call("send", id),
+    key: (id, k) => typeof h.key === "function" && h.key(id, k) === true,
+  };
   const body = pushed && route.name === "look"
     ? html`<${Look} theme=${p.theme} color=${p.color} onTheme=${(id) => call("theme", id)} onColor=${(id) => call("color", id)} />`
     : html`<p class="n-soon-text">この画面は準備中です。</p>`;
@@ -34,7 +45,7 @@ export function Shell({ route, base, leaving, band, gate, pref, badges, talk, on
     <${Band} text=${band} />
     <main class="n-main" inert=${pushed}>
       ${tab === "talk"
-        ? html`<${Conv} view=${talk} on=${{ open: (id) => call("open", id), hand: () => call("hand"), older: () => call("older"), end: () => call("end"), scroll: (box) => call("scroll", box) }} />`
+        ? html`<${Conv} view=${talk} on=${talkOn} />`
         : html`<${View} title=${TAB_TITLE[tab]}><${Soon} onLook=${() => call("look")} /><//>`}
     </main>
     <${Tabs} current=${tab} badges=${badges} onTab=${(id) => call("tab", id)} inert=${pushed} />
