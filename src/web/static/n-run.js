@@ -3,9 +3,11 @@
 // 会話のタブ（§4.6 の N1a-4）: #/ch/<id> はその会話、空の経路は右腕（一覧が届いてから決める）。ほかのタブから会話のタブへ戻ると、この画面で最後に開いていた会話（覚えるのはこの画面の間だけ）。
 // 会話のタブが下に在る間だけ、その会話の行を読み、その会話の変化だけで描く。札・［右腕を開く］は履歴に積む。
 // タブは履歴を置き換え、押して入る画面は履歴に積む（戻るで元のタブに帰る）。表に無い経路は、同じ hash を付けて今の入口 / へ送る。
+// 会話を読む（§4.6 の N1a-5）: 開いた時・会話が替わった時は下端へ。下端の近くに居れば新しい行で下端へ付き、上端の近くまで送るか［前の会話を読む］で前の 50 行を読み足して見ていた位置を保つ。
+// 既読は 表に出ていて・会話のタブで・押して入る画面とつなぎ直しの面が重ならず・下端の近くに居る時だけ送る（設計書 §3.2 の案 A。maybeRead）。上を読み返している間の返事は「↓ 新しい返事」。scroll のたびには描かない
 // 新しい入口は ?query を使わない。hash が空になる時（会話のタブを押す・会話へ閉じる）は道だけに置き換えるので落ちる（hash の在るタブ・押して入る画面では残る）。落ちて良いと決めた。保つ仕掛けは作らない
 import { BAND_HOLD_MS, bandOf } from "./n-band.js";
-import { handChannel } from "./n-calc.js";
+import { OLDER_PX, canMarkRead, handChannel, keepTop, lastRowId, nearEnd } from "./n-calc.js";
 import { COLOR_KEY, THEME_KEY, colorOf, rootAttrs, themeOf } from "./n-pref.js";
 import { baseOf, hashOf, parseRoute } from "./n-route.js";
 import { talkView } from "./n-talk.js";
@@ -16,7 +18,7 @@ export const PUSH_LEAVE_MS = 400;
 
 /**
  * env = { store, draw(props), nav: { hash, mark, push, replace, back, toOld, reopen }, keep: { get, set }, clock: { now, set, clear },
- * page: { visible, paint(attrs), holdFocus, backFocus, focusPush, focusTitle } }（keep は投げない。読めなければ null）。
+ * page: { visible, paint(attrs), holdFocus, backFocus, focusPush, focusTitle, talkBox, talkTo(top) } }（keep は投げない。読めなければ null。talkBox は会話の箱の { scrollTop, clientHeight, scrollHeight } か null、talkTo は "end" か数）。
  * 返す口は start・on・routeChanged・keyDown(key)・kept(key)・shown・schemeChanged（n-app.js がイベントにつなぐ）
  */
 export function createApp(env) {
@@ -40,6 +42,12 @@ export function createApp(env) {
     offlineHeld: false,
     /** 会話のタブの経路の id（最後に決まった物。空の経路 = 右腕と、消えた話題の面を描いた会話は null）。ほかのタブから会話のタブへ戻る時に開く */
     talkId: null,
+    /** 前の行を読み足している会話の id（無ければ null。同じ会話には同時に 1 つ） */
+    olderBusy: null,
+    /** 会話の箱が下端の近くに居るか（scroll で決める。会話が替わったら真） */
+    near: true,
+    /** 会話のタブを離れた時の箱（{ id, top, near }。帰ったら、近くに居たなら下端・居なかったなら top へ。覚えるのは今の会話の 1 つだけ） */
+    talkTop: null,
   };
   let leaveTimer = null;
   let bandTimer = null;
@@ -47,6 +55,8 @@ export function createApp(env) {
   let talkSub = null;
   /** 会話の面の形の使い回し（入力が同じなら前の結果） */
   let memo = null;
+  /** 最後に描いた会話の面（{ view, first, last }。会話のタブを描かなかった時は null）。描いた後に箱をどこへ送るかを決める */
+  let shownTalk = null;
 
   const sameRoute = (a, b) => hashOf(a) === hashOf(b) && a.kind === b.kind;
   const pushed = () => S.route.kind === "push";
@@ -97,6 +107,12 @@ export function createApp(env) {
     if (prev !== id) {
       if (talkSub) talkSub.off();
       talkSub = id === null ? null : { id, off: store.subscribe("turns:" + id, () => turnsChanged(id)) };
+      // 開いた会話は下端から。ほかのタブから帰った同じ会話だけ、離れた時のまま（覚えた位置はほかの会話では使わない）
+      if (id !== null) {
+        const back = prev === null && S.talkTop && S.talkTop.id === id ? S.talkTop : null;
+        if (back === null) S.talkTop = null;
+        S.near = back ? back.near : true;
+      }
     }
     store.need(id === null ? ["status", "topics"] : ["status", "topics", "turns:" + id]);
     return base !== null && prev !== null && prev !== id && S.route.kind === "tab" && S.next === null;
@@ -108,7 +124,7 @@ export function createApp(env) {
     draw();
   }
 
-  /** 会話の面の形（talk の入力が前と同じ object・同じ id・同じゾーン・同じ日なら、前の結果をそのまま返す） */
+  /** 会話の面の形（talk の入力が前と同じ object・同じ id・同じゾーン・同じ日・同じ 読み足し中・下端の近さ・見た行 なら、前の結果をそのまま返す） */
   function talkOf(st) {
     const id = talkSub ? talkSub.id : null;
     const turns = id === null ? undefined : st.turns[id];
@@ -116,9 +132,80 @@ export function createApp(env) {
     const zone = st.status && typeof st.status.timeZone === "string" ? st.status.timeZone : null;
     const now = clock.now();
     const day = zoned(now, zone)?.date ?? "";
-    if (memo && memo.id === id && memo.turns === turns && memo.topics === topics && memo.zone === zone && memo.day === day) return memo.view;
-    memo = { id, turns, topics, zone, day, view: talkView({ id, turns, topics, zone, now }) };
+    const olderBusy = id !== null && S.olderBusy === id;
+    const near = S.near;
+    const seenId = id === null || !st.seen ? undefined : st.seen[id];
+    if (memo && memo.id === id && memo.turns === turns && memo.topics === topics && memo.zone === zone && memo.day === day && memo.olderBusy === olderBusy && memo.near === near && memo.seenId === seenId) return memo.view;
+    memo = { id, turns, topics, zone, day, olderBusy, near, seenId, view: talkView({ id, turns, topics, zone, now, olderBusy, near, seenId }) };
     return memo.view;
+  }
+
+  /** 今の会話の行（読めていなければ null） */
+  function readyTurns() {
+    const id = talkSub ? talkSub.id : null;
+    const t = id === null ? null : store.get().turns[id];
+    return t && t.loaded && !t.missing ? t : null;
+  }
+
+  /** 会話の面の最初と最後の行の id（描いた後に、上に足されたか・下に足されたかを比べる） */
+  function edgesOf(view) {
+    const t = view.state === "ready" ? readyTurns() : null;
+    const first = t && t.turns.length > 0 && t.turns[0] ? t.turns[0].id : null;
+    return { view, first, last: t ? lastRowId(t.turns) : null };
+  }
+
+  /**
+   * 描いた後に箱を送る。prev は前に描いた会話の面（会話のタブを描いていなければ null）、before は描く直前の箱（同じ会話を続けて描いた時だけ）。
+   * 読めた最初の描き・会話が替わった時は下端（ほかのタブから帰った同じ会話は、離れた時の所）。同じ会話で上に足されたら見ていた位置を保ち、下に足されたら直前に下端の近くだった時だけ下端へ
+   */
+  function placeTalk(prev, cur, before) {
+    if (cur.view.state !== "ready") return;
+    if (prev === null) {
+      const back = S.talkTop;
+      S.talkTop = null;
+      if (back && back.id === cur.view.id && !back.near) page.talkTo(back.top);
+      else toEnd();
+      return;
+    }
+    if (prev.view.id !== cur.view.id || prev.view.state !== "ready") {
+      toEnd();
+      return;
+    }
+    if (before === null) return;
+    if (cur.first !== prev.first) page.talkTo(keepTop(before, page.talkBox()));
+    else if (cur.last !== prev.last && nearEnd(before)) toEnd();
+  }
+
+  /** 下端へ送る（近くに居ないとみていたなら、近いにして描き直す。「↓ 新しい返事」を残さない） */
+  function toEnd() {
+    page.talkTo("end");
+    if (S.near) return;
+    S.near = true;
+    draw();
+  }
+
+  /** 既読を進めて良い時だけ、最後の行まで見たことにする（設計書 §3.2 の案 A。N1a の surface は常に会話そのもの） */
+  function maybeRead() {
+    const base = talkBase();
+    const t = base ? readyTurns() : null;
+    if (!t) return;
+    const covered = pushed() || store.get().conn === "auth";
+    if (!canMarkRead({ visible: page.visible(), main: base.tab, surface: "talk", covered, nearEnd: S.near })) return;
+    store.markSeen(talkSub.id, lastRowId(t.turns));
+  }
+
+  /** 前の 50 行を読み足す（同時に 1 つ。前が無い・読めていない会話では読まない）。始めたら true。終わったら成功でも失敗でも描き直す */
+  function loadOlder() {
+    const t = readyTurns();
+    if (!t || t.hasMore !== true || S.olderBusy !== null) return false;
+    const id = talkSub.id;
+    S.olderBusy = id;
+    draw();
+    store.older(id).finally(() => {
+      if (S.olderBusy === id) S.olderBusy = null;
+      draw();
+    });
+    return true;
   }
 
   /** 経路が変わった後: 会話を合わせて描き、タブの上で会話が替わったら題へ焦点 */
@@ -130,10 +217,23 @@ export function createApp(env) {
 
   // ===== 描く =====
 
+  /**
+   * 描く。会話の面が前と替わる時は、描く直前に箱を測り（同じ会話を続けて描く時だけ）、描いた後に箱を送ってから既読を見る。
+   * 会話のタブを離れる時は、描く前に箱の位置を覚える
+   */
   function draw() {
     const st = store.get();
     const since = S.offlineAt === null ? 0 : clock.now() - S.offlineAt;
     const offlineMs = S.offlineHeld ? Math.max(BAND_HOLD_MS, since) : since;
+    const talk = talkBase() ? talkOf(st) : null;
+    const prev = shownTalk;
+    let before = null;
+    if (prev !== null && talk === null) {
+      const box = prev.view.state === "ready" ? page.talkBox() : null;
+      S.talkTop = box ? { id: prev.view.id, top: box.scrollTop, near: S.near } : null;
+    } else if (prev !== null && talk !== null && talk !== prev.view && prev.view.state === "ready" && talk.state === "ready" && talk.id === prev.view.id) {
+      before = page.talkBox();
+    }
     env.draw({
       route: S.route,
       base: baseOf(S.next || S.route, S.under),
@@ -142,9 +242,17 @@ export function createApp(env) {
       gate: st.conn === "auth",
       pref: S.pref,
       badges: null,
-      talk: talkBase() ? talkOf(st) : null,
+      talk,
       on,
     });
+    if (talk === null) {
+      shownTalk = null;
+      return;
+    }
+    const cur = talk === (prev && prev.view) ? prev : edgesOf(talk);
+    shownTalk = cur;
+    if (cur !== prev) placeTalk(prev, cur, before);
+    maybeRead();
   }
 
   // ===== 経路 =====
@@ -263,6 +371,23 @@ export function createApp(env) {
     theme: (id) => setPref(THEME_KEY, id),
     color: (id) => setPref(COLOR_KEY, id),
     reopen: () => nav.reopen(),
+    older() {
+      loadOlder();
+    },
+    /** 「↓ 新しい返事」: すぐ下端へ（着いた後の scroll で既読が進み、ボタンが消える） */
+    end() {
+      if (talkBase() && readyTurns()) page.talkTo("end");
+    },
+    /** 会話の箱が送られた: 下端の近さが替わった時だけ描き直し、上端の近くなら前を読み足す */
+    scroll(box) {
+      if (!talkBase() || !readyTurns()) return;
+      const near = nearEnd(box);
+      const top = box && typeof box.scrollTop === "number" ? box.scrollTop : null;
+      const moved = near !== S.near;
+      S.near = near;
+      if (top !== null && top < OLDER_PX && loadOlder()) return;
+      if (moved) draw();
+    },
   };
 
   // ===== 起動とイベント =====
@@ -299,6 +424,8 @@ export function createApp(env) {
       draw();
     });
     store.subscribe("status", draw);
+    // 既読が進んだ（ここで送った・ほかの窓や端末で読んだ）:「↓ 新しい返事」を消す
+    store.subscribe("seen", draw);
     // 一覧が届いた: 空の経路なら、ここで右腕に決める
     store.subscribe("topics", () => {
       sync();
@@ -324,7 +451,9 @@ export function createApp(env) {
 
   /** 画面が表に戻ったら、待たずに読み直す */
   function shown() {
-    if (page.visible()) store.wake();
+    if (!page.visible()) return;
+    store.wake();
+    maybeRead();
   }
 
   /** OS の明暗が変わった（theme-color を付け直す。描き直さない） */
