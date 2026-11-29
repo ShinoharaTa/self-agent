@@ -81,6 +81,13 @@ const app = createApp({
       const back = push.querySelector(".n-back");
       if (back) back.focus();
     },
+    /** 下のタブの面の題へ（会話を替えた時。押した札は画面から消えるので行き先を決めておく。題は焦点を受けないので -1 を付ける） */
+    focusTitle() {
+      const title = document.querySelector(".n-main .n-view-title");
+      if (!title) return;
+      title.setAttribute("tabindex", "-1");
+      title.focus();
+    },
   },
 });
 
