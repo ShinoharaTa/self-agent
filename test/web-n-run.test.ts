@@ -1117,15 +1117,180 @@ test("n-run: 上を読み返している間は既読を送らず「↓ 新しい
   assert.equal(readPosts(t, "7"), 1);
   assert.equal(t.last().talk.below, true);
   assert.equal(t.page.tos.length, tos);
-  // 押すとすぐ下端へ（着いた後の scroll で既読が進み、ボタンが消える）
+  // 押すとすぐ下端へ行き、近いにして描き直すので、既読が進んでボタンが消える。着いた後の scroll では何も増えない
   pressIn(t, "n-conv-new");
   assert.deepEqual(t.page.tos.slice(tos), ["end"]);
-  assert.equal(readPosts(t, "7"), 1);
-  t.last().on.scroll(t.page.box as Box);
   await flush();
   assert.equal(readPosts(t, "7"), 2);
   assert.equal(t.last().talk.below, false);
   assert.deepEqual(find(shellOf(t.last()), "n-conv-new"), []);
+  t.last().on.scroll(t.page.box as Box);
+  await flush();
+  assert.equal(readPosts(t, "7"), 2);
+});
+
+test("n-run: 「↓ 新しい返事」は、もう下端に居て scroll が来なくても既読を進めて消える", async () => {
+  const w = talkWorld();
+  const t = boot({ hash: "#/ch/7" }, w.routes);
+  await flush();
+  t.page.box = FAR();
+  t.last().on.scroll(FAR());
+  w.db["7"]?.push(row(12, "agent", "届いた。"));
+  await t.clock.advance(POLL.TURNS_IDLE);
+  assert.equal(t.last().talk.below, true);
+  // 枠が伸びて下端に着いた（scroll は来ない。下端へ送っても位置は替わらない）
+  t.page.box = { scrollTop: 300, clientHeight: 1700, scrollHeight: 2000 };
+  pressIn(t, "n-conv-new");
+  await flush();
+  assert.equal(t.last().talk.below, false);
+  assert.equal(readPosts(t, "7"), 2);
+  assert.equal(t.store.get().seen["7"], 12);
+});
+
+test("n-run: scroll が来ないまま箱が下端から離れた時は、描く直前に測った箱で決める", async () => {
+  const w = talkWorld();
+  const t = boot({ hash: "#/ch/7" }, w.routes);
+  await flush();
+  // 下端で読んでいた（近い scroll）。その後 <details> を開いた・枠が縮んだので、scroll 無しで下端から離れた
+  t.page.box = NEAR();
+  t.last().on.scroll(NEAR());
+  assert.equal(readPosts(t, "7"), 1);
+  t.page.box = FAR();
+  const tos = t.page.tos.length;
+  w.db["7"]?.push(row(12, "agent", "見えていない返事。"));
+  await t.clock.advance(POLL.TURNS_IDLE);
+  assert.equal(t.last().talk.rows.length, 3);
+  // 下端へ付かず、既読も進めず、「↓ 新しい返事」を出す
+  assert.deepEqual(t.page.tos.slice(tos), []);
+  assert.equal(readPosts(t, "7"), 1);
+  assert.equal(t.store.get().seen["7"], 11);
+  assert.equal(t.last().talk.below, true);
+  // 逆: 遠い scroll の後に scroll 無しで下端へ戻っていた（枠が伸びた）: 届いた行で下端へ付き、既読を送る
+  t.page.box = { scrollTop: 300, clientHeight: 1700, scrollHeight: 2000 };
+  w.db["7"]?.push(row(13, "agent", "下端で届いた返事。"));
+  await t.clock.advance(POLL.TURNS_IDLE);
+  assert.deepEqual(t.page.tos.slice(tos), ["end"]);
+  assert.equal(readPosts(t, "7"), 2);
+  assert.equal(t.last().talk.below, false);
+});
+
+test("n-run: ほかのタブに居る間に前の行が足されていたら、帰った時に見ていた行の位置を保つ", async () => {
+  const w = longWorld();
+  const t = boot({ hash: "#/ch/5" }, w.routes);
+  await flush();
+  // 上端で読み足しを始め、応答の前にタスクのタブへ（離れる時の箱: 上から 10・高さ 2000）
+  t.page.box = { scrollTop: 10, clientHeight: 600, scrollHeight: 2000 };
+  t.last().on.scroll({ scrollTop: 10, clientHeight: 600, scrollHeight: 2000 });
+  assert.equal(t.last().talk.older, "busy");
+  t.last().on.tab("tasks");
+  await flush();
+  assert.equal(t.store.get().turns["5"].turns.length, 60);
+  // 帰ると箱は 10 行ぶん高い（2000 → 3500）。覚えた 10 のままでなく、足された分だけ下げる
+  t.page.box = { scrollTop: 0, clientHeight: 600, scrollHeight: 3500 };
+  const tos = t.page.tos.length;
+  t.last().on.tab("talk");
+  assert.deepEqual(t.page.tos.slice(tos), [1510]);
+  assert.equal(t.last().talk.older, "none");
+  // 足されていなければ、覚えた位置そのまま
+  t.page.box = { scrollTop: 300, clientHeight: 600, scrollHeight: 3500 };
+  t.last().on.scroll(t.page.box as Box);
+  t.last().on.tab("tasks");
+  t.page.box = { scrollTop: 0, clientHeight: 600, scrollHeight: 3500 };
+  t.last().on.tab("talk");
+  assert.deepEqual(t.page.tos.slice(tos), [1510, 300]);
+});
+
+test("n-run: 読み足しの最中は会話ごと。ほかの会話へ移ると、そこでも読み足せる", async () => {
+  const w = longWorld();
+  w.db["7"] = Array.from({ length: 60 }, (_, i) => row(100 + i, i % 2 === 0 ? "owner" : "agent", `${100 + i} 番目`));
+  const t = boot({ hash: "#/ch/7" }, w.routes);
+  await flush();
+  t.nav.type("#/ch/5");
+  t.app.routeChanged();
+  await flush();
+  // 5 の読み足しは、検査が放すまで終わらない（データ層の older を包む。配線は env.store の口を呼ぶ）
+  let release: () => void = () => undefined;
+  const pending = new Promise<void>((done) => {
+    release = done;
+  });
+  const store = t.env.store as Obj;
+  const older = store.older as (id: string) => Promise<void>;
+  store.older = (id: string) => (id === "5" ? pending.then(() => older(id)) : older(id));
+  t.page.box = { scrollTop: 10, clientHeight: 600, scrollHeight: 2000 };
+  t.last().on.scroll(t.page.box as Box);
+  assert.equal(t.last().talk.older, "busy");
+  // 7 へ移る: 7 は busy でなく、［前の会話を読む］で 7 の前の行を読む
+  t.last().on.open("7");
+  await flush();
+  assert.deepEqual([t.last().talk.id, t.last().talk.older], ["7", "more"]);
+  pressIn(t, "n-conv-btn");
+  assert.equal(t.last().talk.older, "busy");
+  await flush();
+  assert.ok(t.http.calls.some((c) => c.path === "/api/channels/7/turns?before=110&limit=50"), t.http.calls.map((c) => c.path).join(","));
+  assert.equal(t.last().talk.older, "none");
+  // 5 の応答が後から届いても、7 の面と箱は替わらない
+  const view = t.last().talk;
+  const tos = t.page.tos.length;
+  release();
+  await flush();
+  assert.ok(t.http.calls.some((c) => c.path === "/api/channels/5/turns?before=11&limit=50"));
+  assert.equal(t.last().talk, view);
+  assert.equal(t.page.tos.length, tos);
+});
+
+test("n-run: 上端から 64px 未満で読み足し、64px では読まない", async () => {
+  const t = boot({ hash: "#/ch/5" }, longWorld().routes);
+  await flush();
+  const befores = (): number => t.http.calls.filter((c) => c.path.includes("before=")).length;
+  t.last().on.scroll({ scrollTop: 64, clientHeight: 600, scrollHeight: 2000 });
+  await flush();
+  assert.equal(befores(), 0);
+  t.last().on.scroll({ scrollTop: 63, clientHeight: 600, scrollHeight: 2000 });
+  await flush();
+  assert.equal(befores(), 1);
+});
+
+test("n-run: 読み返していた所へ帰った後は、scroll が来るまで下端の近くとみない", async () => {
+  const w = talkWorld();
+  const t = boot({ hash: "#/ch/7" }, w.routes);
+  await flush();
+  t.page.box = FAR();
+  t.last().on.scroll(FAR());
+  w.db["7"]?.push(row(12, "agent", "上に居る間に届いた。"));
+  await t.clock.advance(POLL.TURNS_IDLE);
+  assert.equal(t.last().talk.below, true);
+  t.last().on.tab("tasks");
+  // 帰った時の箱は測れない（null）: 離れた時の近さのまま
+  t.page.box = null;
+  t.last().on.tab("talk");
+  await flush();
+  assert.equal(readPosts(t, "7"), 1);
+  assert.equal(t.last().talk.below, true);
+  // scroll 無しで行が足されても（箱は測れない）既読を送らない
+  w.db["7"]?.push(row(13, "agent", "もう 1 つ。"));
+  await t.clock.advance(POLL.TURNS_IDLE);
+  assert.equal(t.last().talk.rows.length, 4);
+  assert.equal(readPosts(t, "7"), 1);
+  assert.equal(t.last().talk.below, true);
+});
+
+test("n-run: 読み返していた位置は、ほかの会話では使わない", async () => {
+  const w = talkWorld();
+  const t = boot({ hash: "#/ch/5" }, w.routes);
+  await flush();
+  // 5 を読んだ後に 7 を開き、7 で読み返したままタスクのタブへ
+  t.nav.type("#/ch/7");
+  t.app.routeChanged();
+  await flush();
+  t.page.box = FAR();
+  t.last().on.scroll(FAR());
+  t.last().on.tab("tasks");
+  // 読めている 5 を経路で開く: 7 で覚えた位置へは送らず、下端へ
+  const tos = t.page.tos.length;
+  t.nav.type("#/ch/5");
+  t.app.routeChanged();
+  assert.deepEqual([t.last().talk.id, t.last().talk.state], ["5", "ready"]);
+  assert.deepEqual(t.page.tos.slice(tos), ["end"]);
 });
 
 test("n-run: 画面が隠れている間は既読を送らず、表に戻ると送る", async () => {

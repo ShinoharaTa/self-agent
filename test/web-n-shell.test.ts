@@ -757,10 +757,35 @@ test("n-conv: 上端の行は more でボタン・busy で読み込み中・none
   // 上端の行は面の中の最初（頭・行より前）
   const conv = find(more.tree, "n-conv")[0] as El;
   assert.deepEqual(classOf(conv.children.find((c): c is El => typeof c !== "string") as El), ["n-conv-top"]);
-  const busy = convOf(ready({ older: "busy", rows })).tree;
-  assert.deepEqual(find(busy, "n-conv-top").length, 1);
-  assert.deepEqual(find(find(busy, "n-conv-top"), "n-conv-msg").map((e) => [e.type, textOf(e), e.props["aria-busy"]]), [["p", "読み込み中", "true"]]);
-  assert.deepEqual(find(busy, "n-conv-btn"), []);
+  // more のボタンの形（type・class・押す口だけ）
+  assert.deepEqual(shapeOf(btn), [["button", { type: "button", class: "n-conv-btn", onClick: "fn" }, ["前の会話を読む"]]]);
+  // busy: 同じ button のまま（焦点を保つ）字を「読み込み中」にし、aria-disabled（disabled は付けない）。押す口は無い
+  const busy = convOf(ready({ older: "busy", rows }));
+  assert.deepEqual(find(busy.tree, "n-conv-top").length, 1);
+  const wait = find(find(busy.tree, "n-conv-top"), "n-conv-btn");
+  assert.deepEqual(shapeOf(wait), [["button", { type: "button", class: "n-conv-btn n-conv-wait", "aria-disabled": "true" }, ["読み込み中"]]]);
+  assert.equal(wait[0]?.props.disabled, undefined);
+  assert.equal(wait[0]?.props.onClick, undefined);
+  assert.deepEqual(busy.calls, []);
+  assert.deepEqual(find(busy.tree, "n-conv-msg"), []);
+  // 同じ要素を使い回す（more と busy で同じ key）
+  const keyOf = (o: string): unknown => {
+    const top = Conv({ view: ready({ older: o, rows }), on: {} }) as { props: { children: unknown } };
+    const found: unknown[] = [];
+    const walk = (n: unknown): void => {
+      if (Array.isArray(n)) return n.forEach(walk);
+      if (n && typeof n === "object" && "props" in n) {
+        const v = n as { type: unknown; key?: unknown; props: Record<string, unknown> };
+        if (v.type === "button" && String(v.props.class ?? "").includes("n-conv-btn")) found.push(v.key);
+        if (typeof v.type === "function") walk((v.type as (p: unknown) => unknown)(v.props));
+        else walk(v.props.children);
+      }
+    };
+    walk(top);
+    return found;
+  };
+  assert.deepEqual(keyOf("more"), ["older"]);
+  assert.deepEqual(keyOf("busy"), ["older"]);
   for (const older of ["none", undefined, "x"]) assert.deepEqual(find(convOf(ready({ older, rows })).tree, "n-conv-top"), [], String(older));
   // 手が無くても投げない
   press(find(expand(Conv({ view: ready({ older: "more", rows }) })), "n-conv-btn")[0]);
