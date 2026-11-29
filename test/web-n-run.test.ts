@@ -22,6 +22,7 @@ type App = {
   kept(key: string | null): void;
   shown(): void;
   schemeChanged(): void;
+  resized(): void;
 };
 // 素の JS で型が無いので、URL を変数にして型の解決を避ける（test/web-vendor.test.ts と同じ）
 const load = async (name: string): Promise<Obj> => (await import(new URL(`../src/web/static/${name}`, import.meta.url).href)) as Obj;
@@ -2262,4 +2263,414 @@ test("n-run: 右腕の会話には、その番号の id へ送る", async () => 
   assert.deepEqual(t.http.calls.filter((c) => c.method === "POST" && c.path.endsWith("/messages")).map((c) => [c.path, c.body]), [[`/api/channels/${HAND}/messages`, { text: "頼む" }]]);
   await flush();
   assert.equal(t.last().talk.rows.at(-1).text, "頼む");
+});
+
+// ===== 枠の高さと焦点（§4.6 の N1b-3）。箱は page.box、焦点は page.lost（失われているか）と page.inside（欄に在るか） =====
+/** 下のタブが木に在るか */
+const tabsShown = (t: { last(): Obj }): boolean => find(shellOf(t.last()), "n-tabs").length > 0;
+/** from より後の log の talkTo end の数 */
+const ends = (t: { log: string[] }, from: number): number => t.log.slice(from).filter((x) => x === "talkTo end").length;
+
+test("n-run: 下端の近くで打つと、伸びた分だけ下端へ付け直す", async () => {
+  const t = boot({ hash: "#/ch/7" }, talkWorld().routes);
+  await flush();
+  t.page.box = NEAR();
+  t.last().on.scroll(NEAR());
+  // 欄が伸びて箱が縮んだ（scroll は来ない）。今 測ると下端から 100 離れているが、打つ前は近くに居た
+  t.page.box = { scrollTop: 1400, clientHeight: 500, scrollHeight: 2000 };
+  const from = t.log.length;
+  const drawn = t.draws.length;
+  t.last().on.input("7", "1 行目\n2 行目");
+  assert.ok(inOrder(t.log.slice(from), ["grow 9", "talkTo end"]), t.log.slice(from).join(","));
+  // 形が替わらない打ち足しでも毎回付け直し、描かない（伸びたかは測らない）
+  const drawn2 = t.draws.length;
+  const from2 = t.log.length;
+  t.last().on.input("7", "1 行目\n2 行目\n3 行目");
+  assert.deepEqual(t.log.slice(from2), ["grow 14", "talkTo end"]);
+  assert.equal(t.draws.length, drawn2);
+  assert.equal(drawn2, drawn + 1);
+
+  // 上を読んでいる時は動かさない（測り直すだけ。近さは替わらないので描かない）
+  const u = boot({ hash: "#/ch/7" }, talkWorld().routes);
+  await flush();
+  u.page.box = FAR();
+  u.last().on.scroll(FAR());
+  u.last().on.input("7", "あ");
+  const from3 = u.log.length;
+  const drawn3 = u.draws.length;
+  u.last().on.input("7", "あい");
+  assert.deepEqual(u.log.slice(from3), ["grow 2", "talkBox"]);
+  assert.equal(u.draws.length, drawn3);
+  assert.equal(u.page.tos.includes("end"), true, "開いた時の下端");
+  assert.equal(ends(u, from3), 0);
+});
+
+test("n-run: 上を読んでいる時に箱が広がって下端に届いたら、既読を送る", async () => {
+  const w = talkWorld();
+  const t = boot({ hash: "#/ch/7" }, w.routes);
+  await flush();
+  t.page.box = FAR();
+  t.last().on.scroll(FAR());
+  w.db["7"]?.push(row(12, "agent", "上に居る間に届いた。"));
+  await t.clock.advance(POLL.TURNS_IDLE);
+  assert.equal(t.last().talk.below, true);
+  const posts = readPosts(t, "7");
+  // 窓が縦に伸びて、scroll が来ないまま下端に届いた
+  t.page.box = { scrollTop: 300, clientHeight: 1700, scrollHeight: 2000 };
+  const from = t.log.length;
+  t.app.resized();
+  assert.deepEqual([t.last().talk.below, ends(t, from)], [false, 0]);
+  await flush();
+  assert.equal(readPosts(t, "7"), posts + 1);
+  assert.equal(t.store.get().seen["7"], 12);
+});
+
+test("n-run: 窓の大きさが替わったら、近かった時だけ下端へ", async () => {
+  const t = boot({ hash: "#/ch/7" }, talkWorld().routes);
+  await flush();
+  t.page.box = NEAR();
+  t.last().on.scroll(NEAR());
+  const drawn = t.draws.length;
+  let from = t.log.length;
+  t.app.resized();
+  assert.deepEqual(t.log.slice(from), ["talkTo end"]);
+  // 読み返している時は動かさず、近さが替わらなければ描かない
+  t.page.box = FAR();
+  t.last().on.scroll(FAR());
+  const drawn2 = t.draws.length;
+  from = t.log.length;
+  t.app.resized();
+  assert.deepEqual(t.log.slice(from), ["talkBox"]);
+  assert.equal(t.draws.length, drawn2);
+  assert.equal(drawn2, drawn + 1);
+  // ほかのタブ・読み込み中の会話では何もしない（近かったとみていても）
+  t.page.box = NEAR();
+  t.last().on.scroll(NEAR());
+  t.last().on.tab("tasks");
+  from = t.log.length;
+  const drawn3 = t.draws.length;
+  t.app.resized();
+  assert.deepEqual([t.log.slice(from), t.draws.length], [[], drawn3]);
+  const slow = held();
+  const u = boot({ hash: "#/ch/7" }, { ...talkWorld().routes, "/api/channels/7/turns": slow.route });
+  assert.equal(u.last().talk.state, "wait");
+  from = u.log.length;
+  u.app.resized();
+  assert.deepEqual(u.log.slice(from), []);
+  await slow.release({ status: 503, body: { error: "x" } });
+});
+
+test("n-run: タッチで入力欄に入ると下のタブを隠し、出ると 1 拍 置いて戻す", async () => {
+  const t = boot({ hash: "#/ch/7", touch: true }, talkWorld().routes);
+  await flush();
+  assert.deepEqual([t.last().typing, tabsShown(t)], [false, true]);
+  const drawn = t.draws.length;
+  const from = t.log.length;
+  t.last().on.focus();
+  assert.equal(t.draws.length, drawn + 1);
+  assert.deepEqual([t.last().typing, tabsShown(t)], [true, false]);
+  // 隠すと箱が伸びる: 近くに居たので描いた後に下端へ
+  assert.ok(inOrder(t.log.slice(from), ["draw", "talkTo end"]), t.log.slice(from).join(","));
+  // 2 回目は何もしない
+  t.last().on.focus();
+  assert.equal(t.draws.length, drawn + 1);
+  // 出る: すぐには戻さず、0 の予約を 1 つ
+  const sets = t.clock.app.sets.length;
+  t.last().on.blur();
+  assert.deepEqual(t.clock.app.sets.slice(sets).map((j) => j.ms), [0]);
+  assert.deepEqual([t.last().typing, t.draws.length], [true, drawn + 1]);
+  const from2 = t.log.length;
+  await t.clock.ring(t.clock.app.sets.at(-1)!.id);
+  assert.deepEqual([t.last().typing, tabsShown(t)], [false, true]);
+  assert.ok(inOrder(t.log.slice(from2), ["draw", "talkTo end"]), t.log.slice(from2).join(","));
+  // 打っていない時の blur は予約しない
+  const sets2 = t.clock.app.sets.length;
+  t.last().on.blur();
+  assert.equal(t.clock.app.sets.length, sets2);
+
+  // PC（タッチが主でない）は隠さない
+  const u = boot({ hash: "#/ch/7" }, talkWorld().routes);
+  await flush();
+  const udrawn = u.draws.length;
+  u.last().on.focus();
+  u.last().on.blur();
+  assert.deepEqual([u.draws.length, u.last().typing, tabsShown(u)], [udrawn, false, true]);
+  assert.equal(u.clock.app.sets.filter((j) => j.ms === 0).length, 0);
+});
+
+test("n-run: 焦点が 1 度外れても欄に戻っていれば、タブを戻さない", async () => {
+  const t = boot({ hash: "#/ch/7", touch: true }, talkWorld().routes);
+  await flush();
+  t.last().on.focus();
+  t.last().on.blur();
+  // ［送る］を押して 1 度外れ、鳴る前に欄へ戻った
+  t.page.inside = true;
+  const drawn = t.draws.length;
+  await t.clock.ring(t.clock.app.sets.at(-1)!.id);
+  assert.deepEqual([t.last().typing, t.draws.length, tabsShown(t)], [true, drawn, false]);
+  // 本当に外れた時は戻す
+  t.page.inside = false;
+  t.last().on.blur();
+  await t.clock.ring(t.clock.app.sets.at(-1)!.id);
+  assert.equal(t.last().typing, false);
+});
+
+test("n-run: 入力欄が無くなったら、打っている間を終える", async () => {
+  const w = talkWorld();
+  const slow = held();
+  const base5 = w.routes["/api/channels/5/turns"] as (path: string) => unknown;
+  let hold5 = true;
+  w.routes["/api/channels/5/turns"] = (path: string) => (hold5 ? slow.route() : base5(path));
+  const t = boot({ hash: "#/ch/7", touch: true }, w.routes);
+  await flush();
+  // 会話を替えた（読み込み中で欄が無い）: その描きで終える
+  t.last().on.focus();
+  assert.equal(t.last().typing, true);
+  t.nav.type("#/ch/5");
+  t.app.routeChanged();
+  assert.deepEqual([t.last().talk.state, t.last().typing, tabsShown(t)], ["wait", false, true]);
+  // 後から blur の 1 拍が鳴っても描かない
+  t.last().on.blur();
+  const drawn = t.draws.length;
+  for (const j of t.clock.app.sets.filter((x) => x.ms === 0)) await t.clock.ring(j.id);
+  assert.equal(t.draws.length, drawn);
+  hold5 = false;
+  await slow.release({ status: 503, body: { error: "x" } });
+  // ほかのタブ
+  t.nav.type("#/ch/7");
+  t.app.routeChanged();
+  await flush();
+  t.last().on.focus();
+  t.last().on.tab("tasks");
+  assert.equal(t.last().typing, false);
+  // 帰っても、焦点が入るまでは打っている間でない
+  t.last().on.tab("talk");
+  assert.deepEqual([t.last().typing, tabsShown(t)], [false, true]);
+  // 押して入る画面（設定）が重なった
+  t.last().on.focus();
+  t.last().on.look();
+  assert.equal(t.last().typing, false);
+  t.last().on.back();
+  t.app.routeChanged();
+  await t.clock.advance(PUSH_LEAVE_MS);
+  // つなぎ直しの面
+  t.last().on.focus();
+  assert.equal(t.last().typing, true);
+  t.http.routes.set("/api/status", { status: 401, body: { error: "unauthorized" } });
+  await t.clock.advance(POLL.STATUS);
+  assert.deepEqual([t.last().gate, t.last().typing], [true, false]);
+});
+
+test("n-run: 「↓ 新しい返事」の後の焦点は、PC は入力欄・タッチは題", async () => {
+  for (const [touch, to] of [[false, "input"], [true, "title"]] as const) {
+    const w = talkWorld();
+    const t = boot({ hash: "#/ch/7", touch }, w.routes);
+    await flush();
+    t.page.box = FAR();
+    t.last().on.scroll(FAR());
+    w.db["7"]?.push(row(12, "agent", "届いた。"));
+    await t.clock.advance(POLL.TURNS_IDLE);
+    assert.equal(t.last().talk.below, true);
+    // 押したボタンが消えて焦点が失われる
+    t.page.lost = true;
+    const from = t.log.length;
+    pressIn(t, "n-conv-new");
+    assert.ok(inOrder(t.log.slice(from), ["talkTo end", `refocus ${to}`]), t.log.slice(from).join(","));
+    assert.deepEqual(t.log.slice(from).filter((x) => x.startsWith("refocus")), [`refocus ${to}`]);
+    assert.equal(t.page.inside, to === "input");
+  }
+  // 入力欄の無い会話（Claude Code）は PC でも題
+  const c = talkWorld();
+  const base = c.routes["/api/channels/5/turns"] as (path: string) => { status: number; body: Obj };
+  c.routes["/api/channels/5/turns"] = (path: string) => {
+    const r = base(path);
+    return { ...r, body: { ...r.body, channel: { ...r.body.channel, kind: "cc" } } };
+  };
+  const u = boot({ hash: "#/ch/5" }, c.routes);
+  await flush();
+  assert.equal(formOf(u).kind, "old");
+  const from = u.log.length;
+  u.last().on.end();
+  assert.deepEqual(u.log.slice(from).filter((x) => x.startsWith("refocus")), ["refocus title"]);
+});
+
+/** n 行の会話 "5"（id 1〜n）と、60 行の会話 "7"（id 101〜160） */
+function olderWorld(n: number) {
+  const w = talkWorld();
+  w.db["5"] = Array.from({ length: n }, (_, i) => row(i + 1, i % 2 === 0 ? "owner" : "agent", `${i + 1} 番目`));
+  w.db["7"] = Array.from({ length: 60 }, (_, i) => row(101 + i, i % 2 === 0 ? "owner" : "agent", `${101 + i} 番目`));
+  return w;
+}
+/** from より後の log の refocus */
+const refocuses = (t: { log: string[] }, from: number): string[] => t.log.slice(from).filter((x) => x.startsWith("refocus"));
+const TOP_BOX = (): Box => ({ scrollTop: 10, clientHeight: 600, scrollHeight: 2000 });
+
+test("n-run: ［前の会話を読む］を押して前が尽きたら題へ、まだ在れば動かさない", async () => {
+  // 60 行: 押して読み足すと前が尽きる（焦点は押したボタンと一緒に失われる）
+  const t = boot({ hash: "#/ch/5" }, longWorld().routes);
+  await flush();
+  assert.equal(t.last().talk.older, "more");
+  let from = t.log.length;
+  pressIn(t, "n-conv-btn");
+  await flush();
+  assert.equal(t.last().talk.older, "none");
+  assert.deepEqual(refocuses(t, from), ["refocus title"]);
+  // 120 行: 押して読み足してもまだ前が在る（ボタンは残る）
+  const u = boot({ hash: "#/ch/5" }, olderWorld(120).routes);
+  await flush();
+  from = u.log.length;
+  pressIn(u, "n-conv-btn");
+  await flush();
+  assert.deepEqual([u.last().talk.older, u.last().talk.rows.length], ["more", 100]);
+  assert.deepEqual(refocuses(u, from), []);
+  // その後 scroll で読み足して尽きても、押した覚えは残っていない
+  from = u.log.length;
+  u.page.box = TOP_BOX();
+  u.last().on.scroll(TOP_BOX());
+  await flush();
+  assert.deepEqual([u.last().talk.older, u.last().talk.rows.length], ["none", 120]);
+  assert.deepEqual(refocuses(u, from), []);
+  // 押して失敗した後も、覚えは残らない（次の scroll の読み足しで尽きても動かさない）
+  const w = longWorld();
+  const ok = w.routes["/api/channels/5/turns"] as (path: string) => unknown;
+  let fail = true;
+  w.routes["/api/channels/5/turns"] = (path: string) => (fail && path.includes("before=") ? { status: 500, body: { error: "x" } } : ok(path));
+  const v = boot({ hash: "#/ch/5" }, w.routes);
+  await flush();
+  pressIn(v, "n-conv-btn");
+  await flush();
+  assert.equal(v.last().talk.older, "more");
+  fail = false;
+  from = v.log.length;
+  v.page.box = TOP_BOX();
+  v.last().on.scroll(TOP_BOX());
+  await flush();
+  assert.equal(v.last().talk.older, "none");
+  assert.deepEqual(refocuses(v, from), []);
+});
+
+test("n-run: scroll で読み足して前が尽きても、焦点を動かさない", async () => {
+  const t = boot({ hash: "#/ch/5" }, longWorld().routes);
+  await flush();
+  // 何にも焦点が無い（失われているのと同じに見える）
+  t.page.lost = true;
+  const from = t.log.length;
+  t.page.box = TOP_BOX();
+  t.last().on.scroll(TOP_BOX());
+  await flush();
+  assert.equal(t.last().talk.older, "none");
+  assert.deepEqual(refocuses(t, from), []);
+  assert.equal(t.page.lost, true);
+});
+
+test("n-run: ［前の会話を読む］を押した後に会話を替えたら、題へ送らない", async () => {
+  const w = olderWorld(60);
+  const t = boot({ hash: "#/ch/7" }, w.routes);
+  await flush();
+  t.nav.type("#/ch/5");
+  t.app.routeChanged();
+  await flush();
+  // 5 の読み足しは、検査が放すまで終わらない
+  let release: () => void = () => undefined;
+  const pending = new Promise<void>((done) => {
+    release = done;
+  });
+  const store = t.env.store as Obj;
+  const older = store.older as (id: string) => Promise<void>;
+  store.older = (id: string) => (id === "5" ? pending.then(() => older(id)) : older(id));
+  pressIn(t, "n-conv-btn");
+  assert.equal(t.last().talk.older, "busy");
+  // 7 へ移り、scroll で読み足して 7 の前が尽きる（押したのは 5）
+  t.last().on.open("7");
+  await flush();
+  assert.deepEqual([t.last().talk.id, t.last().talk.older], ["7", "more"]);
+  const from = t.log.length;
+  t.page.box = TOP_BOX();
+  t.last().on.scroll(TOP_BOX());
+  await flush();
+  assert.deepEqual([t.last().talk.id, t.last().talk.older], ["7", "none"]);
+  // 5 の読み足しが後から終わって前が尽きても、7 の面では送らない
+  release();
+  await flush();
+  assert.deepEqual(refocuses(t, from), []);
+  // 5 へ戻っても、押した覚えは残っていない
+  t.nav.type("#/ch/5");
+  t.app.routeChanged();
+  await flush();
+  assert.equal(t.last().talk.older, "none");
+  assert.deepEqual(refocuses(t, from), []);
+
+  // 押した会話から離れて、読み足しの最中に戻ってきた: 離れた時に覚えを消したので、尽きても送らない
+  const u = boot({ hash: "#/ch/5" }, olderWorld(60).routes);
+  await flush();
+  let release2: () => void = () => undefined;
+  const pending2 = new Promise<void>((done) => {
+    release2 = done;
+  });
+  const store2 = u.env.store as Obj;
+  const older2 = store2.older as (id: string) => Promise<void>;
+  store2.older = (id: string) => (id === "5" ? pending2.then(() => older2(id)) : older2(id));
+  pressIn(u, "n-conv-btn");
+  u.last().on.open("7");
+  await flush();
+  u.nav.type("#/ch/5");
+  u.app.routeChanged();
+  await flush();
+  assert.deepEqual([u.last().talk.id, u.last().talk.older], ["5", "busy"]);
+  const from2 = u.log.length;
+  release2();
+  await flush();
+  assert.equal(u.last().talk.older, "none");
+  assert.deepEqual(refocuses(u, from2), []);
+});
+
+test("n-run: 送れなかった時、近ければ下端へ付け直す", async () => {
+  const w = talkWorld();
+  const post = held();
+  w.routes["/api/channels/7/messages"] = post.route;
+  const t = boot({ hash: "#/ch/7" }, w.routes);
+  await flush();
+  t.page.box = NEAR();
+  t.last().on.scroll(NEAR());
+  t.last().on.input("7", "送る文\n2 行目");
+  t.last().on.send("7");
+  // 文が欄に戻ると欄が伸び、箱が縮む（scroll は来ない）。戻る前は近くに居た
+  t.page.box = () => ({ scrollTop: 1400, clientHeight: t.page.field === "" ? 600 : 400, scrollHeight: 2000 });
+  const from = t.log.length;
+  await post.release(fail503);
+  assert.equal(formOf(t).note, "送れませんでした。Bot が Discord につながっていません");
+  assert.ok(inOrder(t.log.slice(from), ["draft 8", "draw", "talkTo end"]), t.log.slice(from).join(","));
+  // 読み返している時は動かさない
+  const u = boot({ hash: "#/ch/7" }, { ...talkWorld().routes, "/api/channels/7/messages": fail503 });
+  await flush();
+  u.last().on.input("7", "送る文");
+  u.last().on.send("7");
+  u.page.box = FAR();
+  u.last().on.scroll(FAR());
+  const from2 = u.log.length;
+  await flush();
+  assert.equal(formOf(u).note, "送れませんでした。Bot が Discord につながっていません");
+  assert.equal(ends(u, from2), 0);
+});
+
+test("n-run: ［送る］を押した後、焦点が失われていれば PC は欄へ戻し、タッチは動かさない", async () => {
+  for (const touch of [false, true]) {
+    const t = boot({ hash: "#/ch/7", touch }, sendWorld().routes);
+    await flush();
+    t.last().on.input("7", "送る");
+    t.page.lost = true;
+    const from = t.log.length;
+    t.last().on.send("7");
+    const refocus = t.log.slice(from).filter((x) => x.startsWith("refocus"));
+    assert.deepEqual(refocus, touch ? [] : ["refocus input"], String(touch));
+    if (!touch) assert.ok(inOrder(t.log.slice(from), ["talkTo end", "refocus input"]), t.log.slice(from).join(","));
+    assert.equal(t.page.inside, !touch);
+    await flush();
+  }
+  // 送らなかった時（空）は動かさない
+  const u = boot({ hash: "#/ch/7" }, sendWorld().routes);
+  await flush();
+  const from = u.log.length;
+  u.last().on.send("7");
+  assert.deepEqual(u.log.slice(from), []);
 });

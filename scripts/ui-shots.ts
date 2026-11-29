@@ -7756,12 +7756,63 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
             if (long.grow === null || long.grow.height <= long.hit || long.grow.height > long.max + 0.5) problems.push(`1,880 字: 欄の高さが ${String(long.grow?.height)}（${long.hit} より高く ${long.max} 以下のはず）`);
             if (long.count !== "1,880 / 1,900") problems.push(`1,880 字: 字数が ${String(long.count)}`);
             if (long.send?.disabled !== "false" || (long.send?.title ?? "") !== "") problems.push(`1,880 字: ［送る］が ${JSON.stringify(long.send)}（押せるはず）`);
-            // 焦点の輪（打っている時の箱の輪）は絵に入れない
+            // 焦点の輪（打っている時の箱の輪）は絵に入れない。タッチが主の形では打っている間 下のタブが隠れるので、焦点を外して戻った後にも重ならない事を見る（§4.6 の N1b-3）
             await blurAll(page);
+            await settled(page);
+            problems.push(...composeProblems(await composeOf(page), "1,880 字・焦点の外"));
             if (problems.length === 0) await shot(page, "phone-dark-next-compose");
           } finally {
             // 下書きを残さない（同じ文脈の後の段に出さない）
             await ta.fill("").catch(() => undefined);
+            await off();
+          }
+          finish(label, from, problems);
+        });
+
+        // 枠の高さと下のタブ（§4.6 の N1b-3。絵は撮らない）: 下端に居て 6 行 打つと、箱の下端が最後の行に付いたまま。
+        // タッチが主の形（(pointer: coarse) and (hover: none)）で入力欄に焦点が在る間だけ下のタブが無く、焦点を外すと戻る（偽の形では見られないので 1 行 出して飛ばす）
+        await step("next-typing", ["phone-dark-next-compose"], async () => {
+          const from = logLines.length;
+          const problems: string[] = [];
+          const off = await handRows(page);
+          const ta = page.locator(".n-main .n-compose-ta");
+          try {
+            await open(page);
+            const start = await composeOf(page);
+            if (start.atEnd === null || start.atEnd > 1) problems.push(`打つ前: 箱が下端でない（残り ${String(start.atEnd)}）`);
+            const coarse = await page.evaluate(() => matchMedia("(pointer: coarse) and (hover: none)").matches);
+            await ta.focus();
+            await settled(page);
+            const focused = await composeOf(page);
+            if (coarse) {
+              if (focused.tabs !== null) problems.push("焦点の中: 下のタブが在る（タッチが主の形で打っている間は無いはず）");
+              const kids = await page.evaluate(() => [...(document.querySelector(".n-shell")?.children ?? [])].map((e) => e.classList[0] ?? ""));
+              if (kids.join(",") !== "n-main") problems.push(`焦点の中: 骨の子が ${kids.join(",")}（n-main だけのはず）`);
+            } else {
+              console.log(`[${label}] この形では (pointer: coarse) and (hover: none) が偽なので、打っている間に下のタブが無い事は見られない（飛ばす）`);
+            }
+            problems.push(...composeProblems(focused, "焦点の中"));
+            if (focused.atEnd === null || focused.atEnd > 1) problems.push(`焦点の中: 箱が下端でない（残り ${String(focused.atEnd)}）`);
+            // 1 行ずつ 6 行まで打つ（打つたびに欄が伸び、箱が縮む。scroll は来ない）
+            const lines = ["1 行目", "2 行目", "3 行目", "4 行目", "5 行目", "6 行目"];
+            for (let i = 1; i <= lines.length; i++) await ta.fill(lines.slice(0, i).join("\n"));
+            await settled(page);
+            const six = await composeOf(page);
+            problems.push(...composeProblems(six, "6 行"));
+            if (six.grow === null || focused.grow === null || six.grow.height <= focused.grow.height) problems.push(`6 行: 欄が伸びていない（${String(focused.grow?.height)} → ${String(six.grow?.height)}）`);
+            if (six.atEnd === null || six.atEnd > 1) problems.push(`6 行: 箱の下端が最後の行から離れた（残り ${String(six.atEnd)}）`);
+            if (six.lastRow === null || six.body === null || six.lastRow.bottom > six.body.bottom + 0.5) problems.push(`6 行: 最後の行が箱の下に隠れる（${String(six.lastRow?.bottom)} > ${String(six.body?.bottom)}）`);
+            if (coarse && six.tabs !== null) problems.push("6 行: 下のタブが在る");
+            // 焦点を外すと下のタブが戻り、重ならない
+            await blurAll(page);
+            await settled(page);
+            const out = await composeOf(page);
+            if (out.tabs === null) problems.push("焦点の外: 下のタブが戻らない");
+            problems.push(...composeProblems(out, "焦点の外"));
+          } finally {
+            // 下書きを残さない（同じ文脈の後の段に出さない）
+            await ta.fill("").catch(() => undefined);
+            await blurAll(page).catch(() => undefined);
             await off();
           }
           finish(label, from, problems);
@@ -8004,6 +8055,35 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
           await page.keyboard.press("Escape");
           await page.waitForSelector('[role="dialog"]', { state: "detached" });
           await page.setViewportSize(VIEWPORTS.pc.viewport);
+          // PC の形で［送る］を押した後も、焦点は入力欄に在る（mousedown の止め。§4.6 の N1b-3）。下のタブは隠さない。POST は作り物のサーバーに届かせない
+          const sendPaths: string[] = [];
+          const sendHandler = async (route: Route): Promise<void> => {
+            sendPaths.push(new URL(route.request().url()).pathname);
+            await route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "bot_disconnected" }) });
+          };
+          const sendFrom = logLines.length;
+          await page.route(SEND_POST, sendHandler);
+          try {
+            await page.locator(".n-tab").nth(0).click();
+            await settled(page);
+            const pcTa = page.locator(".n-main .n-compose-ta");
+            await pcTa.fill("PC から送る");
+            const typing = await composeOf(page);
+            if (typing.tabs === null) problems.push("PC: 打っている間に下のタブが隠れた");
+            await page.locator(".n-main .n-compose-send").click();
+            await page.waitForSelector(".n-main .n-compose-note", { timeout: 5000 }).catch(() => undefined);
+            await settled(page);
+            const sentPc = await composeOf(page);
+            if (sentPc.focus !== "n-compose-ta") problems.push(`PC: ［送る］の後の焦点が ${String(sentPc.focus)}（欄のはず）`);
+            if (sentPc.tabs === null) problems.push("PC: ［送る］の後に下のタブが無い");
+            await pcTa.fill("");
+            await blurAll(page);
+          } finally {
+            await page.unroute(SEND_POST, sendHandler);
+          }
+          // わざと起こした失敗（503 の要求とその console.error）の 2 行だけを外す。数が違えば残して知らせる
+          const sendDropped = sendPaths[0] === undefined ? 0 : dropSendFail(label, sendFrom, sendPaths[0]);
+          if (sendPaths.length !== 1 || sendDropped !== 2) problems.push(`PC: 送った POST が ${sendPaths.length} 回・失敗の行が ${sendDropped} 行（1 回・2 行のはず）`);
           finish(label, from, problems);
         });
       } finally {

@@ -39,7 +39,8 @@ export const shellOf = (props: Obj): Tree[] => expand(Shell(props));
  * 返す物: env（createApp に渡す）・http（道 → 応答の表と要求の記録）・clock（app = 配線が掛けた予約・store = データ層が掛けた予約）・nav・keep・page・draws（env.draw に渡った props）・log（画面と履歴の口の呼ばれた順）・errors（データ層の onError）・drawFail（次の n 回の描きを投げさせる）・counter（wakes = store.wake の回数）。
  * 会話の箱は page.box（検査が決める。関数なら測るたびに呼ぶ。null なら箱が無い）。page.talkTo は記録し（page.tos）、box が object なら scrollTop を書く（"end" は scrollHeight - clientHeight）。
  * 入力欄（§4.6 の N1b-2）: touch はタッチが主か（page.touching を書き換えられる）。page.draft は欄の字（page.field）と写し（page.mirror）を、page.grow は写しだけを書き、log には字数だけを残す（本文は書かない）。
- * http.calls の各要素の body は POST の本文を解いた物（GET は null）
+ * http.calls の各要素の body は POST の本文を解いた物（GET は null）。
+ * 焦点（§4.6 の N1b-3）: page.refocus は log に "refocus <to>" を残し、page.lost（焦点が失われているか。書き換えられる）が真なら行き先へ移す（lost を偽に、"input" なら page.inside を真に）。page.inInput は page.inside を返す
  */
 export function fakeEnv(o: { hash?: string; mark?: Mark; kept?: Record<string, string>; visible?: boolean; touch?: boolean } = {}) {
   // ===== 通信 =====
@@ -130,7 +131,7 @@ export function fakeEnv(o: { hash?: string; mark?: Mark; kept?: Record<string, s
     },
   };
 
-  /** 画面と履歴の口が呼ばれた順（draw・paint・holdFocus・backFocus・focusPush・focusTitle・talkBox・talkTo・draft・grow・push・replace・back・POST の道） */
+  /** 画面と履歴の口が呼ばれた順（draw・paint・holdFocus・backFocus・focusPush・focusTitle・talkBox・talkTo・draft・grow・refocus・push・replace・back・POST の道） */
   const log: string[] = [];
 
   // ===== 履歴（積んだ物と今の位置。back は 1 つ前に戻して記録するだけで、routeChanged は検査が呼ぶ） =====
@@ -201,6 +202,9 @@ export function fakeEnv(o: { hash?: string; mark?: Mark; kept?: Record<string, s
     /** 入力欄の字（page.draft だけが書く）と、伸びの写し（draft と grow が書く） */
     field: "",
     mirror: "",
+    /** 焦点が失われているか・焦点が入力欄に在るか */
+    lost: false,
+    inside: false,
     visible: (): boolean => page.shown,
     touch: (): boolean => page.touching,
     draft(text: string): void {
@@ -212,6 +216,13 @@ export function fakeEnv(o: { hash?: string; mark?: Mark; kept?: Record<string, s
       log.push(`grow ${text.length}`);
       page.mirror = text;
     },
+    refocus(to: string): void {
+      log.push(`refocus ${to}`);
+      if (!page.lost) return;
+      page.lost = false;
+      page.inside = to === "input";
+    },
+    inInput: (): boolean => page.inside,
     paint(attrs: Obj): void {
       log.push("paint");
       page.paints.push(attrs);
