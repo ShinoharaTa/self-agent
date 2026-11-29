@@ -69,7 +69,8 @@ export function pollMs(kind, state, needs) {
 }
 
 /**
- * データ層を 1 つ作る。env = { http(path, init) => Promise<{ status, json() }>, now() => ms, timer: { set(fn, ms) => 札, clear(札) }, visible() => 真偽 }。
+ * データ層を 1 つ作る。env = { http(path, init) => Promise<{ status, json() }>, now() => ms, timer: { set(fn, ms) => 札, clear(札) }, visible() => 真偽, onError?(err) }。
+ * onError は任意: 購読者が投げた時に、その err で呼ぶ（無ければ何もしない）
  * 返す口は get・subscribe・need・refresh・older・wake・stop・markSeen と書く操作（docs/plan/web-ui-home.md §4.4）
  */
 export function createStore(env) {
@@ -119,6 +120,16 @@ export function createStore(env) {
 
   // ===== 状態と購読 =====
 
+  /** 購読者が投げた err を env.onError に渡す（無い・onError が投げても止めない） */
+  function reportError(err) {
+    if (typeof env.onError !== "function") return;
+    try {
+      env.onError(err);
+    } catch {
+      // 知らせる先の失敗も読み直しを止めない
+    }
+  }
+
   function notify(kind) {
     const set = subs.get(kind);
     if (!set) return;
@@ -127,14 +138,17 @@ export function createStore(env) {
       if (!set.has(fn)) continue;
       try {
         fn();
-      } catch {
-        // 購読者の失敗で読み直しの予約を落とさない
+      } catch (err) {
+        // 購読者の失敗で読み直しの予約を落とさない（入口が知りたければ onError で受ける）
+        reportError(err);
       }
     }
   }
 
   /** 変わった鍵だけ新しい状態に入れ、1 つでも変われば kinds の購読者を呼ぶ */
   function patch(changes, kinds) {
+    // stop の後に届いた応答では状態を変えず、購読者も呼ばない
+    if (stopped) return false;
     let next = null;
     for (const [key, value] of Object.entries(changes)) {
       if (same(state[key], value)) continue;
@@ -149,7 +163,7 @@ export function createStore(env) {
 
   /** 1 つの会話の行を入れ替える（同じなら何もしない） */
   function setTurns(channelId, t) {
-    if (same(state.turns[channelId], t)) return;
+    if (stopped || same(state.turns[channelId], t)) return;
     state = { ...state, turns: { ...state.turns, [channelId]: t } };
     notify("turns:" + channelId);
   }
@@ -157,7 +171,7 @@ export function createStore(env) {
   /** 1 つの会話の送っている行を入れ替える（空なら鍵ごと消す） */
   function setSends(channelId, list) {
     const value = list.length > 0 ? list : undefined;
-    if (same(state.sends[channelId], value)) return;
+    if (stopped || same(state.sends[channelId], value)) return;
     const next = { ...state.sends };
     if (value === undefined) delete next[channelId];
     else next[channelId] = value;
@@ -166,7 +180,7 @@ export function createStore(env) {
   }
 
   function setFails(kind, n) {
-    if ((state.fails[kind] || 0) === n) return;
+    if (stopped || (state.fails[kind] || 0) === n) return;
     state = { ...state, fails: { ...state.fails, [kind]: n } };
   }
 
@@ -205,11 +219,14 @@ export function createStore(env) {
     return !!(state.status && state.status.github && state.status.github.enabled === true);
   }
 
-  /** 今その種類を読んで良いか（止めた・auth・need に無い・再起動中のほかの種類・隠れている・GitHub が無効・開けない会話は false） */
+  /**
+   * 今その種類を読んで良いか（止めた・auth・need に無い・隠れている・GitHub が無効・開けない会話は false）。
+   * 再起動中は status だけ（戻ったと分かるための確かめなので、need に無くても読む）
+   */
   function canRead(kind) {
     if (stopped || state.conn === "auth") return false;
+    if (state.conn === "restarting") return kind === "status" && shown();
     if (!needs.includes(kind)) return false;
-    if (state.conn === "restarting" && kind !== "status") return false;
     if (!shown()) return false;
     if (kind === "github" && !githubOn()) return false;
     const channelId = turnsId(kind);
@@ -484,6 +501,8 @@ export function createStore(env) {
   // ===== 既読（api.js の sendRead と同じ。1 会話に同時に 1 つ） =====
 
   function sendRead(channelId) {
+    // auth の間は送らない（401 は「断られた」に入らないので、送るたびに 401 になる）
+    if (state.conn === "auth") return;
     if (!ID_RE.test(channelId) || reading.has(channelId) || refused.has(channelId)) return;
     const lastId = Number(state.seen[channelId]) || 0;
     if (!(lastId >= 1)) return;
@@ -511,24 +530,26 @@ export function createStore(env) {
 
   /**
    * 押した印（pending[key]）を付けて送る。同じ鍵を押している間は送らずに同じ Promise を返す。
-   * before は先に手元を変え、だめだった時に戻す関数（err を受ける）を返す。after は通った応答を取り込む。通った後に kinds を読む（need に無い種類は読まない）
+   * before は先に手元を変え、だめだった時に戻す関数（err を受ける）を返す。after は通った応答を取り込む。終わった後に（通っても、だめでも）kinds を読む（need に無い種類は読まない）
    */
   function act(key, path, body, kinds, before, after) {
     if (acts.has(key)) return acts.get(key);
     setPending(key, true);
     const undo = before ? before() : null;
+    // 鍵と印を先に消す（after・undo が投げても、同じ鍵をまた送れるように）。だめだった時も kinds を読み直す（サーバーでは済んでいる事が在る）
     const p = post(path, body).then(
       (data) => {
-        if (after) after(data);
         acts.delete(key);
         setPending(key, false);
+        if (after) after(data);
         for (const kind of kinds) read(kind);
         return data;
       },
       (err) => {
-        if (undo) undo(err);
         acts.delete(key);
         setPending(key, false);
+        if (undo) undo(err);
+        for (const kind of kinds) read(kind);
         throw err;
       },
     );
@@ -565,8 +586,8 @@ export function createStore(env) {
       patch({ topics: { ...data, [field]: next } }, ["topics"]);
       const mine = state.topics[field];
       return () => {
+        // 世代は進めない（読んでいる最中の応答がサーバーの値を持って来たら、それを取り込む）
         if (!state.topics || state.topics[field] !== mine) return;
-        pinGen++;
         patch({ topics: { ...state.topics, [field]: prev } }, ["topics"]);
       };
     };
@@ -642,6 +663,8 @@ export function createStore(env) {
       const removed = needs.filter((k) => !next.includes(k));
       needs = next;
       for (const kind of removed) {
+        // 再起動中の status の確かめは need から外しても続ける
+        if (kind === "status" && state.conn === "restarting") continue;
         clearTimer(kind);
         again.delete(kind);
       }
@@ -669,6 +692,11 @@ export function createStore(env) {
     },
     /** 画面が表に戻った: need の全種類を待たずに 1 回読む */
     wake() {
+      // 再起動中は status だけ（ほかの種類は canRead が止める）
+      if (state.conn === "restarting") {
+        read("status");
+        return;
+      }
       for (const kind of needs) read(kind);
     },
     /** 予約を全部消し、以後は読まない */
@@ -678,6 +706,7 @@ export function createStore(env) {
     },
     /** id まで見たことにして送る。進んだら true（既読にして良いかは入口が決める） */
     markSeen(channelId, id) {
+      if (stopped) return false;
       const key = String(channelId);
       const next = seenUpTo(state.seen, key, id);
       if (next === state.seen) return false;
@@ -719,8 +748,10 @@ export function createStore(env) {
     wait: (channelId) => onChannel(channelId, (id) => "wait:" + id, (id) => "/api/sessions/" + id + "/wait", {}, () => ["topics"]),
     renew: (channelId) => onChannel(channelId, (id) => "renew:" + id, (id) => "/api/channels/" + id + "/renew", {}, (id) => ["turns:" + id, "topics"]),
     // : は % にしない（サーバーはデコード前の道に当てる）
-    pin: (channelId, on) =>
-      onChannel(channelId, (id) => "pin:" + id, (id) => "/api/topics/ch:" + id + "/pin", { on: on === true }, () => ["topics"], (id) => pinBefore(id, on === true), pinAfter),
+    pin(channelId, on) {
+      if (typeof on !== "boolean") return bad("bad_arg");
+      return onChannel(channelId, (id) => "pin:" + id, (id) => "/api/topics/ch:" + id + "/pin", { on }, () => ["topics"], (id) => pinBefore(id, on), pinAfter);
+    },
     place: (channelId, place) => onChannel(channelId, (id) => "place:" + id, (id) => "/api/topics/ch:" + id + "/place", { place }, (id) => ["topics", "turns:" + id]),
     mode: (channelId, mode) => onChannel(channelId, (id) => "mode:" + id, (id) => "/api/topics/ch:" + id + "/mode", { mode }, (id) => ["topics", "turns:" + id]),
     start: (body) => act("start", "/api/topics", body, ["topics"], null, null),

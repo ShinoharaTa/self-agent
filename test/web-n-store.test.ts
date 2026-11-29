@@ -48,6 +48,7 @@ type Env = {
   now(): number;
   timer: { set(fn: () => void, ms: number): number; clear(t: number): void };
   visible(): boolean;
+  onError?(err: unknown): void;
 };
 type NStore = {
   POLL: Readonly<Record<string, number>>;
@@ -59,7 +60,8 @@ const storeUrl = new URL("../src/web/static/n-store.js", import.meta.url).href;
 const ns = (await import(storeUrl)) as NStore;
 
 // ===== 偽の通信・時計・タイマー =====
-type Reply = { status: number; body?: unknown } | "throw";
+/** raw: body を JSON に通さずにそのまま返す（取り込みの関数が投げる道を作るため） */
+type Reply = { status: number; body?: unknown; raw?: boolean } | "throw";
 type Route = Reply | ((path: string, init: Init) => Reply | Promise<Reply>);
 const T0 = Date.parse("2026-11-28T00:00:00.000Z");
 
@@ -98,7 +100,7 @@ function deferred(): { promise: Promise<Reply>; resolve(r: Reply): void } {
  * 偽の物をそろえて store を作る。道の応答は routes に「"POST /道"」「"/道?問い"」「"/道"」の順で引く（関数なら呼ぶ。"throw" は通信が投げる）。
  * タイマーは set で { fn, at } を覚え、advance(ms) で時刻を進めて順に呼ぶ（now も同じ時刻を返す）
  */
-function harness(o: { visible?: boolean } = {}) {
+function harness(o: { visible?: boolean; onError?: (err: unknown) => void } = {}) {
   let now = T0;
   let seq = 0;
   let visible = o.visible ?? true;
@@ -115,7 +117,7 @@ function harness(o: { visible?: boolean } = {}) {
         status: r.status,
         json: async () => {
           if (r.body === undefined) throw new SyntaxError("no body");
-          return JSON.parse(JSON.stringify(r.body));
+          return r.raw === true ? r.body : JSON.parse(JSON.stringify(r.body));
         },
       };
     },
@@ -132,6 +134,7 @@ function harness(o: { visible?: boolean } = {}) {
     },
     visible: () => visible,
   };
+  if (o.onError) env.onError = o.onError;
   const store = ns.createStore(env);
   async function flush(): Promise<void> {
     for (let i = 0; i < 300; i++) await Promise.resolve();
@@ -963,6 +966,23 @@ test("n-store (7): github は status で有効と分かるまで読まない", a
   // 分かった後は status のたびではなく 60 秒おき
   await h.advance(60000);
   assert.deepEqual(h.times("/api/github?last=50"), [70000, 130000]);
+  // 予約の時刻に無効だった（読まなかった）後に有効に戻れば、次の status ですぐ読む
+  h.routes.set("/api/status", { status: 200, body: { stopping: false, github: { enabled: false } } });
+  await h.advance(10000);
+  await h.advance(60000);
+  assert.deepEqual(h.times("/api/github?last=50"), [70000, 130000]);
+  h.routes.set("/api/status", { status: 200, body: { stopping: false, github: { enabled: true } } });
+  await h.advance(10000);
+  assert.deepEqual(h.times("/api/github?last=50"), [70000, 130000, 210000]);
+  // github を読んでいる最中の status では、もう 1 回を頼まない
+  const gd = deferred();
+  h.routes.set("/api/github?last=50", () => gd.promise);
+  await h.advance(60000);
+  assert.equal(h.count("/api/github?last=50"), 4);
+  await h.advance(10000);
+  gd.resolve({ status: 200, body: { notifications: [] } });
+  await h.flush();
+  assert.equal(h.count("/api/github?last=50"), 4);
   // enabled が true でなければ読まない
   const h2 = harness();
   h2.routes.set("/api/status", { status: 200, body: { stopping: false, github: { enabled: "true" } } });
@@ -1006,7 +1026,8 @@ test("n-store (8): 変わった種類の購読者だけが呼ばれる", async (
   assert.deepEqual(seen, ["seen"]);
   seen.length = 0;
   await h.store.send("5", "x");
-  assert.deepEqual(seen, ["sends:5", "pending", "sends:5", "pending"]);
+  // 鍵と印を先に消してから応答を取り込む
+  assert.deepEqual(seen, ["sends:5", "pending", "pending", "sends:5"]);
 });
 
 test("n-store (8): 応答が前と同じなら購読者を呼ばない", async () => {
@@ -1066,6 +1087,20 @@ test("n-store (8): 外した購読者は呼ばれない", async () => {
   h.routes.set("/api/tasks", { status: 200, body: { tasks: [{ id: 2 }], counts: {} } });
   await h.store.refresh("tasks");
   assert.deepEqual(got, ["a", "b", "c", "c", "b", "c"]);
+  // 呼ばれている最中に足された購読者は、その回には呼ばれない
+  const h3 = harness();
+  const late: string[] = [];
+  let added = false;
+  h3.store.subscribe("tasks", () => {
+    late.push("first");
+    if (!added) {
+      added = true;
+      h3.store.subscribe("tasks", () => late.push("late"));
+    }
+  });
+  h3.store.need(["tasks"]);
+  await h3.flush();
+  assert.deepEqual(late, ["first"]);
   // 呼ばれている最中に外された購読者は、その回から呼ばれない。購読者が投げても読み直しは続く
   const h2 = harness();
   const order: string[] = [];
@@ -1182,6 +1217,22 @@ test("n-store: turns の 404 で missing になり、その会話はもう読ま
   assert.equal(h3.store.get().fails["turns:5"], 1);
   await h3.advance(10000);
   assert.equal(h3.countStart("/api/channels/5/turns"), 2);
+  // 403 も開けない会話ではない
+  h3.routes.set("/api/channels/5/turns?limit=50", { status: 403 });
+  await h3.advance(20000);
+  assert.equal(h3.store.get().turns["5"], undefined);
+  assert.equal(h3.countStart("/api/channels/5/turns"), 3);
+  // 最初の読み（limit=50）は、手元の行をサーバーの行で置き換える（api.js と同じ）
+  const h4 = harness();
+  h4.routes.set("/api/channels/5/turns?limit=50", { status: 200, body: { turns: [] } });
+  h4.store.need(["turns:5"]);
+  await h4.flush();
+  h4.routes.set("POST /api/channels/5/messages", { status: 202, body: { turnId: 9 } });
+  await h4.store.send("5", "a");
+  assert.deepEqual(h4.store.get().turns["5"].turns.map((r: Obj) => r.id), [9]);
+  h4.routes.set("/api/channels/5/turns?limit=50", { status: 200, body: { turns: [{ id: 8, kind: "agent" }] } });
+  await h4.advance(5000);
+  assert.deepEqual(h4.store.get().turns["5"].turns, [{ id: 8, kind: "agent" }]);
 });
 
 test("n-store: running で終わった会話は、すぐと 2.5 秒後に turns を読む", async () => {
@@ -1207,6 +1258,8 @@ test("n-store: running で終わった会話は、すぐと 2.5 秒後に turns 
   // その後は動いていない会話の間隔（5 秒）
   await h.advance(5000);
   assert.deepEqual(after(), [end, end + 2500, end + 7500]);
+  // 2.5 秒後の読み直しは turns だけ（topics は読まない）
+  assert.deepEqual(h.times("/api/topics").filter((x) => x > end), []);
   // 前のターンが終わって次が始まった（turnSeq が違う）も終わったと見る。手順が進んだだけなら読まない
   const h2 = harness();
   h2.routes.set("/api/running", { status: 200, body: { turns: [run("5", 1)] } });
@@ -1793,6 +1846,14 @@ test("n-store: older は最初の行の前を 50 件足し、hasMore は応答�
   await h.store.older("5");
   await h.store.older("6");
   assert.equal(h.countStart(base + "before="), 2);
+  // 前の行と同じ id が返っても、今の行を残す
+  const h3 = harness();
+  h3.routes.set(base + "limit=50", { status: 200, body: { turns: rows(51, 50) } });
+  h3.store.need(["turns:5"]);
+  await h3.flush();
+  h3.routes.set(base + "before=51&limit=50", { status: 200, body: { turns: [{ id: 50, kind: "agent" }, { id: 51, kind: "old" }], hasMore: false } });
+  await h3.store.older("5");
+  assert.deepEqual(h3.store.get().turns["5"].turns.slice(0, 2), [{ id: 50, kind: "agent" }, { id: 51, kind: "agent" }]);
   // 失敗しても reject しない
   const h2 = harness();
   h2.routes.set(base + "limit=50", { status: 200, body: { turns: rows(51, 50) } });
@@ -1823,6 +1884,411 @@ test("n-store: stop の後は予約が無く、何も読まない", async () => 
   await h.advance(600000);
   assert.equal(h.calls.length, n);
   assert.equal(h.jobs(), 0);
+});
+
+// ===== レビューの後の直し（#553） =====
+
+test("n-store: 再起動中は need に status が無くても status だけを 3 秒おきに読み、戻ったら読み続けない", async () => {
+  const h = harness();
+  h.store.need(["topics", "running"]);
+  await h.flush();
+  h.routes.set("POST /api/channels/5/messages", { status: 503, body: { error: "stopping" } });
+  h.routes.set("/api/status", { status: 200, body: { stopping: true } });
+  await rejected(h.store.send("5", "hi"));
+  assert.equal(h.store.get().conn, "restarting");
+  const n = h.calls.length;
+  await h.advance(9000);
+  assert.deepEqual(h.times("/api/status"), [3000, 6000, 9000]);
+  assert.equal(h.calls.length, n + 3);
+  // wake・refresh でも status だけ
+  h.store.wake();
+  void h.store.refresh("topics");
+  await h.flush();
+  assert.deepEqual(h.calls.slice(n).map((c) => c.path), ["/api/status", "/api/status", "/api/status", "/api/status"]);
+  // 隠れている間は読まない
+  h.show(false);
+  await h.advance(30000);
+  assert.equal(h.count("/api/status"), 4);
+  h.show(true);
+  h.store.wake();
+  await h.flush();
+  assert.equal(h.count("/api/status"), 5);
+  // 戻ったら ok にし、need の種類を読み、その後は need に無い status を読まない
+  h.routes.set("/api/status", { status: 200, body: { stopping: false } });
+  await h.advance(3000);
+  assert.equal(h.store.get().conn, "ok");
+  const back = h.calls.length;
+  assert.deepEqual(h.calls.slice(back - 3).map((c) => c.path).sort(), ["/api/running", "/api/status", "/api/topics"]);
+  await h.advance(60000);
+  assert.equal(h.count("/api/status"), 6);
+  // need に在った status を再起動中に need から外しても、確かめは止まらない
+  const h2 = harness();
+  h2.store.need(["status", "tasks"]);
+  await h2.flush();
+  h2.routes.set("POST /api/sessions/5/wait", { status: 503, body: { error: "stopping" } });
+  h2.routes.set("/api/status", { status: 200, body: { stopping: true } });
+  await rejected(h2.store.wait("5"));
+  h2.store.need(["tasks"]);
+  await h2.advance(9000);
+  assert.deepEqual(h2.times("/api/status"), [0, 3000, 6000, 9000]);
+  assert.equal(h2.count("/api/tasks"), 1);
+});
+
+test("n-store: 書く操作がだめだった時も、その種類を読み直し、サーバーの値に合わせる", async () => {
+  // S1: 最中の読み直しで既に外れていたら、409 の後に戻しても、読み直しでサーバーの値になる
+  const h = harness();
+  h.routes.set("/api/tasks", { status: 200, body: { tasks: [{ id: 1 }, { id: 2 }], counts: {} } });
+  h.store.need(["tasks", "reminders", "tasks:done"]);
+  await h.flush();
+  const d = deferred();
+  h.routes.set("POST /api/tasks/1/complete", () => d.promise);
+  const p = h.store.taskDone(1);
+  h.routes.set("/api/tasks", { status: 200, body: { tasks: [{ id: 2 }], counts: {} } });
+  await h.store.refresh("tasks");
+  assert.deepEqual(h.store.get().tasks, [{ id: 2 }]);
+  const n = h.calls.length;
+  d.resolve({ status: 409, body: { error: "stale" } });
+  await rejected(p);
+  await h.flush();
+  // 直後に kinds（tasks・reminders・tasks:done）を 1 回ずつ読む
+  assert.deepEqual(h.calls.slice(n).map((c) => c.path).sort(), ["/api/reminders", "/api/tasks", "/api/tasks?status=done"]);
+  assert.deepEqual(h.store.get().tasks, [{ id: 2 }]);
+  // reminderCancel も同じ道
+  h.routes.set("/api/reminders", { status: 200, body: { reminders: [{ id: 3 }, { id: 4 }] } });
+  await h.store.refresh("reminders");
+  h.routes.set("POST /api/reminders/4/cancel", { status: 500 });
+  h.routes.set("/api/reminders", { status: 200, body: { reminders: [{ id: 3 }] } });
+  const m = h.calls.length;
+  await rejected(h.store.reminderCancel(4));
+  await h.flush();
+  assert.deepEqual(h.calls.slice(m).map((c) => c.path), ["/api/reminders/4/cancel", "/api/reminders"]);
+  assert.deepEqual(h.store.get().reminders, [{ id: 3 }]);
+  // S2: ピンの POST が通信の失敗（サーバーでは留まった）でも、読んでいる最中の応答の pins を取り込む
+  const h2 = harness();
+  h2.routes.set("/api/topics", { status: 200, body: topicsBody({ topics: [{ id: "ch:5" }], pins: [] }) });
+  h2.store.need(["topics"]);
+  await h2.flush();
+  await h2.advance(2000);
+  const pd = deferred();
+  h2.routes.set("POST /api/topics/ch:5/pin", () => pd.promise);
+  const pin = h2.store.pin("5", true);
+  const td = deferred();
+  h2.routes.set("/api/topics", () => td.promise);
+  void h2.store.refresh("topics");
+  await h2.flush();
+  pd.resolve("throw");
+  await rejected(pin);
+  assert.deepEqual(h2.store.get().topics.pins, []);
+  td.resolve({ status: 200, body: topicsBody({ topics: [{ id: "ch:5" }], pins: ["5"] }) });
+  await h2.flush();
+  assert.deepEqual(h2.store.get().topics.pins, ["5"]);
+});
+
+test("n-store: 購読者は種類ごとに、最初の読み・先に変えた手元・戻した手元・応答の取り込みで呼ばれる", async () => {
+  const h = harness();
+  const got: Record<string, number> = {};
+  for (const kind of ["today", "running", "tasks", "tasks:done", "reminders", "notices", "github", "seen", "topics"]) {
+    h.store.subscribe(kind, () => {
+      got[kind] = (got[kind] ?? 0) + 1;
+    });
+  }
+  h.routes.set("/api/status", { status: 200, body: { stopping: false, github: { enabled: true } } });
+  h.routes.set("/api/running", { status: 200, body: { turns: [run("7")] } });
+  h.routes.set("/api/tasks", { status: 200, body: { tasks: [{ id: 1 }], counts: {} } });
+  h.routes.set("/api/reminders", { status: 200, body: { reminders: [{ id: 2 }] } });
+  h.routes.set("/api/topics", { status: 200, body: topicsBody({ topics: [{ id: "ch:5" }], reads: { "5": 3 } }) });
+  h.store.need(["status", "today", "running", "tasks", "tasks:done", "reminders", "notices", "github", "topics"]);
+  await h.flush();
+  assert.deepEqual({ ...got }, { today: 1, running: 1, tasks: 1, "tasks:done": 1, reminders: 1, notices: 1, github: 1, seen: 1, topics: 1 });
+  // 既読の応答の取り込み（lastReadId が手元より大きい）
+  h.routes.set("POST /api/topics/ch:6/read", { status: 200, body: { lastReadId: 9 } });
+  h.store.markSeen("6", 4);
+  await h.flush();
+  assert.equal(got.seen, 3);
+  // 先に外す → だめで戻す（tasks・reminders）
+  for (const [call, path, kind] of [
+    [() => h.store.taskDone(1), "POST /api/tasks/1/complete", "tasks"],
+    [() => h.store.reminderCancel(2), "POST /api/reminders/2/cancel", "reminders"],
+  ] as Array<[() => Promise<unknown>, string, string]>) {
+    const d = deferred();
+    h.routes.set(path, () => d.promise);
+    const before = got[kind]!;
+    const p = call();
+    assert.equal(got[kind], before + 1, kind);
+    d.resolve({ status: 500 });
+    await rejected(p);
+    assert.equal(got[kind], before + 2, kind);
+    await h.flush();
+  }
+  // ピン: 先の変更・戻し・応答の取り込み
+  await h.advance(2000);
+  const t0 = got.topics!;
+  const d = deferred();
+  h.routes.set("POST /api/topics/ch:5/pin", () => d.promise);
+  const p = h.store.pin("5", true);
+  assert.equal(got.topics, t0 + 1);
+  d.resolve({ status: 409, body: { error: "pin_limit" } });
+  await rejected(p);
+  assert.equal(got.topics, t0 + 2);
+  await h.advance(2000);
+  const t1 = got.topics!;
+  h.routes.set("POST /api/topics/ch:5/pin", { status: 200, body: { pins: ["5"], pinMax: 6, handPins: [] } });
+  const q = h.store.pin("5", true);
+  assert.equal(got.topics, t1 + 1);
+  await q;
+  // 応答の pinMax の取り込みで 1 回
+  assert.equal(got.topics, t1 + 2);
+  assert.equal(h.store.get().topics.pinMax, 6);
+});
+
+test("n-store: 401 の後に通信の失敗が届いても auth のまま、wake しても読まない", async () => {
+  const h = harness();
+  const a = deferred();
+  const b = deferred();
+  h.routes.set("/api/tasks", () => a.promise);
+  h.routes.set("/api/reminders", () => b.promise);
+  h.store.need(["tasks", "reminders"]);
+  await h.flush();
+  a.resolve({ status: 401 });
+  await h.flush();
+  b.resolve("throw");
+  await h.flush();
+  assert.equal(h.store.get().conn, "auth");
+  h.store.wake();
+  await h.advance(60000);
+  assert.equal(h.calls.length, 2);
+  // auth の間は既読を送らない（手元だけ進める）。人が押した操作は送る
+  assert.equal(h.store.markSeen("5", 3), true);
+  await h.flush();
+  assert.equal(h.store.get().seen["5"], 3);
+  assert.equal(h.posts().length, 0);
+  await h.store.wait("5");
+  assert.equal(h.posts().length, 1);
+  // older も読まない
+  const h2 = harness();
+  h2.routes.set(TURNS5, { status: 200, body: { turns: rows(51, 50) } });
+  h2.store.need(["turns:5"]);
+  await h2.flush();
+  h2.routes.set("POST /api/sessions/5/wait", { status: 401 });
+  await rejected(h2.store.wait("5"));
+  await h2.store.older("5");
+  assert.equal(h2.countStart("/api/channels/5/turns?before="), 0);
+});
+
+test("n-store: 細かい振る舞い（hasMore・既読の送り直し・同じ会話の 2 つの send・押している間の行・読み直しの重なり）", async () => {
+  // after の読みが 0 件でも hasMore は変えない
+  const h = harness();
+  h.routes.set(TURNS5, { status: 200, body: { turns: rows(1, 50) } });
+  h.store.need(["turns:5"]);
+  await h.flush();
+  await h.advance(5000);
+  assert.equal(h.paths().slice(-1)[0], "/api/channels/5/turns?after=50&limit=50");
+  assert.equal(h.store.get().turns["5"].hasMore, true);
+  // 既読の POST が通信の失敗・503・500 なら、次の markSeen でもう一度送る
+  let id = 1;
+  for (const reply of ["throw", { status: 503 }, { status: 500 }] as Reply[]) {
+    h.routes.set("POST /api/topics/ch:8/read", reply);
+    h.store.markSeen("8", id++);
+    await h.flush();
+    const n = h.posts().length;
+    h.routes.delete("POST /api/topics/ch:8/read");
+    h.store.markSeen("8", id++);
+    await h.flush();
+    assert.equal(h.posts().length, n + 1, JSON.stringify(reply));
+  }
+  // 同じ会話に 2 つ同時に送り、1 つ目だけ通ると、2 つ目の行は sending のまま
+  const s2 = deferred();
+  let first = true;
+  h.routes.set("POST /api/channels/5/messages", () => {
+    if (first) {
+      first = false;
+      return { status: 202, body: { turnId: 51 } };
+    }
+    return s2.promise;
+  });
+  const one = h.store.send("5", "a");
+  const two = h.store.send("5", "b");
+  await one;
+  assert.deepEqual(h.store.get().sends["5"].map((r: Obj) => [r.text, r.state]), [["b", "sending"]]);
+  s2.resolve({ status: 202, body: { turnId: 52 } });
+  await two;
+  assert.equal(h.store.get().sends["5"], undefined);
+  // reminderSkip の最中は行を外さない（印だけ）
+  const h2 = harness();
+  h2.routes.set("/api/reminders", { status: 200, body: { reminders: [{ id: 1 }] } });
+  h2.store.need(["reminders"]);
+  await h2.flush();
+  const sk = deferred();
+  h2.routes.set("POST /api/reminders/1/skip", () => sk.promise);
+  const skip = h2.store.reminderSkip(1);
+  assert.deepEqual(h2.store.get().reminders, [{ id: 1 }]);
+  assert.deepEqual(h2.store.get().pending, { "rem:1": true });
+  sk.resolve({ status: 200, body: {} });
+  await skip;
+  // 予約が在る間の refresh は予約を外して今読む（読んでいる最中に予約の時刻が来ても重ねない）
+  const h4 = harness();
+  h4.store.need(["tasks"]);
+  await h4.flush();
+  await h4.advance(59000);
+  const td = deferred();
+  h4.routes.set("/api/tasks", () => td.promise);
+  void h4.store.refresh("tasks");
+  await h4.advance(2000);
+  h4.routes.set("/api/tasks", { status: 200, body: { tasks: [], counts: {} } });
+  td.resolve({ status: 200, body: { tasks: [], counts: {} } });
+  await h4.flush();
+  assert.deepEqual(h4.times("/api/tasks"), [0, 59000]);
+  // 次の予約は読み終わり（61 秒）から 60 秒
+  await h4.advance(59999);
+  assert.deepEqual(h4.times("/api/tasks"), [0, 59000]);
+  await h4.advance(1);
+  assert.deepEqual(h4.times("/api/tasks"), [0, 59000, 121000]);
+  // 既読の応答の lastReadId が有限の数でなければ取り込まない
+  h4.routes.set("POST /api/topics/ch:4/read", { status: 200, body: { lastReadId: Infinity }, raw: true });
+  h4.store.markSeen("4", 2);
+  await h4.flush();
+  assert.equal(h4.store.get().seen["4"], 2);
+  // 読みの最中に refresh を 3 回 → 終わった後に 1 回だけ（計 2 回）
+  const rd = deferred();
+  h2.routes.set("/api/reminders", () => rd.promise);
+  await h2.advance(60000);
+  const before = h2.count("/api/reminders");
+  void h2.store.refresh("reminders");
+  void h2.store.refresh("reminders");
+  void h2.store.refresh("reminders");
+  h2.routes.set("/api/reminders", { status: 200, body: { reminders: [] } });
+  rd.resolve({ status: 200, body: { reminders: [] } });
+  await h2.flush();
+  assert.equal(h2.count("/api/reminders"), before + 1);
+  // abort の最中の同じ会話の abort は送らず同じ Promise
+  const ab = deferred();
+  h2.routes.set("POST /api/channels/5/turns/1/abort", () => ab.promise);
+  const x = h2.store.abort("5", 1);
+  const y = h2.store.abort("5", 2);
+  assert.equal(x, y);
+  assert.equal(h2.posts().filter((c) => c.path.includes("/abort")).length, 1);
+  ab.resolve({ status: 200, body: {} });
+  await x;
+  // permit・answer が通ると topics を 1 回読む
+  const h3 = harness();
+  h3.store.need(["topics"]);
+  await h3.flush();
+  for (const call of [() => h3.store.permit("5", 7, "allow", "h"), () => h3.store.answer("5", 8, "h", {})]) {
+    await h3.advance(2000);
+    const n = h3.count("/api/topics");
+    await call();
+    assert.equal(h3.count("/api/topics"), n + 1);
+  }
+  // pin の on が真偽でなければ送らない
+  const n = h3.posts().length;
+  for (const on of ["yes", 1, undefined, null]) {
+    assert.deepEqual(await rejected(h3.store.pin("5", on)), { status: 0, code: "bad_arg", data: null });
+  }
+  assert.equal(h3.posts().length, n);
+});
+
+test("n-store: 取り込みが投げても、同じ鍵でまた送れる", async () => {
+  const h = harness();
+  h.routes.set("/api/topics", { status: 200, body: topicsBody({ topics: [{ id: "ch:5" }] }) });
+  h.store.need(["topics"]);
+  await h.flush();
+  // 応答の pins を読むと投げる object（pin の取り込みが投げる）
+  const trap = Object.defineProperty({}, "pins", {
+    get() {
+      throw new Error("trap");
+    },
+  });
+  h.routes.set("POST /api/topics/ch:5/pin", { status: 200, body: trap, raw: true });
+  await rejected(h.store.pin("5", true));
+  assert.deepEqual(h.store.get().pending, {});
+  h.routes.set("POST /api/topics/ch:5/pin", { status: 200, body: { pins: ["5"], pinMax: 4, handPins: [] } });
+  const n = h.posts().length;
+  await h.store.pin("5", true);
+  assert.equal(h.posts().length, n + 1);
+});
+
+test("n-store: 購読者が投げたら onError で知らせ、onError が投げても止めない", async () => {
+  const errors: unknown[] = [];
+  const boom = new Error("boom");
+  const h = harness({
+    onError: (err) => {
+      errors.push(err);
+      throw new Error("again");
+    },
+  });
+  let calls = 0;
+  h.store.subscribe("tasks", () => {
+    calls++;
+    throw boom;
+  });
+  h.store.need(["tasks"]);
+  await h.flush();
+  assert.deepEqual(errors, [boom]);
+  assert.equal(calls, 1);
+  assert.equal(h.store.get().fails.tasks ?? 0, 0);
+  h.routes.set("/api/tasks", { status: 200, body: { tasks: [{ id: 1 }], counts: {} } });
+  await h.advance(60000);
+  assert.equal(errors.length, 2);
+  assert.equal(h.jobs(), 1);
+});
+
+test("n-store: stop の後に届いた応答は状態を変えず、購読者も呼ばない", async () => {
+  const h = harness();
+  const d = deferred();
+  h.routes.set("/api/tasks", () => d.promise);
+  h.store.need(["tasks"]);
+  await h.flush();
+  let calls = 0;
+  for (const kind of ["tasks", "pending", "sends:5", "conn"]) h.store.subscribe(kind, () => calls++);
+  const state = h.store.get();
+  const post = deferred();
+  h.routes.set("POST /api/sessions/5/wait", () => post.promise);
+  const w = h.store.wait("5");
+  const c0 = calls;
+  h.store.stop();
+  d.resolve({ status: 200, body: { tasks: [{ id: 1 }], counts: {} } });
+  post.resolve({ status: 200, body: { ok: 1 } });
+  // 書く操作の Promise は応答のとおり
+  assert.deepEqual(await w, { ok: 1 });
+  await h.flush();
+  assert.equal(calls, c0);
+  assert.equal(h.store.get().tasks, state.tasks);
+  assert.deepEqual(h.store.get().pending, { "wait:5": true });
+  // 届いた失敗でも conn は変えない
+  h.routes.set("POST /api/sessions/6/wait", "throw");
+  h.routes.set("POST /api/sessions/7/wait", { status: 401 });
+  await rejected(h.store.wait("6"));
+  await rejected(h.store.wait("7"));
+  assert.equal(h.store.get().conn, "ok");
+  assert.equal(calls, c0);
+  // 既読も進めず、前の行も読まない
+  assert.equal(h.store.markSeen("5", 3), false);
+  assert.deepEqual(h.store.get().seen, {});
+  assert.equal(h.calls.filter((c) => c.path.includes("/read")).length, 0);
+  const h2 = harness();
+  h2.routes.set(TURNS5, { status: 200, body: { turns: rows(51, 50) } });
+  h2.store.need(["turns:5"]);
+  await h2.flush();
+  h2.store.stop();
+  await h2.store.older("5");
+  assert.equal(h2.calls.length, 1);
+  // 会話の行・送っている行・失敗の数も変えない
+  const h3 = harness();
+  const td = deferred();
+  const fd = deferred();
+  h3.routes.set(TURNS5, () => td.promise);
+  h3.routes.set("/api/tasks", () => fd.promise);
+  h3.store.need(["turns:5", "tasks"]);
+  await h3.flush();
+  const before = h3.store.get();
+  h3.store.stop();
+  td.resolve({ status: 200, body: { turns: rows(1, 3) } });
+  fd.resolve({ status: 500 });
+  h3.routes.set("POST /api/channels/5/messages", { status: 503, body: { error: "bot_disconnected" } });
+  await rejected(h3.store.send("5", "x"));
+  await h3.flush();
+  assert.equal(h3.store.get(), before);
+  assert.deepEqual([before.turns, before.sends, before.fails], [{}, {}, {}]);
 });
 
 // ===== 字の見張り =====
