@@ -91,7 +91,8 @@ CC9 は済（Web の会話のサイドバーの群「Claude Code」。アクテ�
 - 2026-11-28: P2a 済み（#549。#548）: `n-calc.js`（新しい入口の計算。`api.js`・`topics.js`・`c-deck.js`・`c-list.js` から写した純粋な関数と、既読の判定・サーバーの既読の取り込み・3 つのタブの分け方と数の印・ピンの 1 段）と `test/web-n-calc.test.ts`。どの html からも読まないので今の画面は変わらず、再起動は要らない
 - 2026-11-29: P2b 済み（#551。#550）: `n-text.js`（新しい入口の文の解釈。`c-talk.js` の `parseBlocks`・`parseInline`・`splitLinks` と `shell.js` の `cardIds` を写し、引用・表・行の中の札（番号だけ。題名は N3 の入口が引く）を足した。木を返し、html の字は作らない）と `test/web-n-text.test.ts`。どの html からも読まないので今の画面は変わらず、再起動は要らない
 - 2026-11-29: P3 済み（#553。#552）: `n-store.js`（新しい入口のデータ層。通信・時計・タイマー・表に出ているかを引数で受け、状態を持ち、変わった種類の購読者だけを呼ぶ。読み直しは need に在る種類だけ・種類ごとの間隔・失敗は倍々で 60 秒まで・隠れている間は読まない。401 で auth、503 は `stopping` の時だけ再起動中。書く操作は押した印・先に手元を変えてだめなら戻す・通った後にすぐ読む。種類に `today`・`tasks:done` を足し、`topics` の「何か動いている」は今と同じ 10 秒で入れた）と `test/web-n-store.test.ts`。どの html からも読まないので今の画面は変わらず、再起動は要らない
-- 今は P3 まで（P0 = 文書: `web-ui-rebuild.md` の直しと `web-ui-home.md`。P1・P2a・P2b・P3 = 上の行）。新しい入口の画面はまだ無い。段は P0〜P3・N0〜N6・S・Z と、サーバー側の V1〜V4（`web-ui-home.md` §4）。次は N0a（入口・トークン・見張り）
+- 2026-11-29: N0a（#554）: 新しい入口 `/static/next.html`（地と題だけ）と `n-boot.js`（保存した明るさ・色を最初の描画の前に根に付ける）・`n-tokens.css`（明暗 × 色の組 4 つ = 藍・若竹・柿・鼠。ライトの `--stop`・`--live` は印の 3:1 を満たすよう見本より少し深い）・`n-base.css`・`n-app.js`・`n-app.css`、見張り `test/web-next.test.ts` と道具の写し `test/helpers/css.ts`、`ui-shots` に 1 枚（`phone-dark-next-home`）と実ブラウザで `n-calc.js`・`n-text.js`・`n-store.js` が module として読める検査。今の画面のファイルは変えていないので、今の画面は変わらず、再起動は要らない
+- 今は N0a まで。`/static/next.html` は地と題だけ（タブと設定は N0b）。段は P0〜P3・N0〜N6・S・Z と、サーバー側の V1〜V4（`web-ui-home.md` §4）。次は N0b（タブ・経路・押して入る画面・設定・状態の帯）
 - 今の画面には段を足さない。止めていた段の扱い（解ける・吸う・閉じる・止めたまま）は `web-ui-rebuild.md` §8。上の各節に残る段の予定より、この節が勝つ
 
 ## Bot を持たない人格と Antigravity のエンジン（#530）
