@@ -87,12 +87,22 @@ function topicTools(topics: TopicToolDeps | undefined, context: RunContext | und
   };
 }
 
-test("topic_list: 予約した依頼・close・renew・context なしでは not_available で、list を呼ばない", async () => {
+test("topic_list: close・renew・context なしでは not_available で、list を呼ばない", async () => {
   const fake = fakeTopics();
-  for (const context of [...DENIED, undefined]) {
+  for (const context of [...DENIED.filter((candidate) => candidate.scheduled !== true), undefined]) {
     assert.deepEqual(await topicTools(fake.topics, context).list(), { result: "not_available", message: CC_NOT_AVAILABLE_MESSAGE });
   }
   assert.equal(fake.calls.list, 0);
+});
+
+test("topic_list: 予約した依頼のターンでも list の結果を返す（docs/plan/lead.md の L3）。#inbox でも話題のチャンネルでも同じ", async () => {
+  const fake = fakeTopics();
+  const contexts: RunContext[] = [
+    { ...INBOX, scheduled: true },
+    { guildId: "guild-1", channelId: "topic-1", kind: "session", scheduled: true },
+  ];
+  for (const context of contexts) assert.deepEqual(await topicTools(fake.topics, context).list(), LISTED);
+  assert.equal(fake.calls.list, 2);
 });
 
 test("topic_list: topics が無いと not_available", async () => {
