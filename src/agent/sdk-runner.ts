@@ -29,6 +29,7 @@ import {
   type AgentRunner,
   type Compaction,
   type PermissionWaiting,
+  type RateLimit,
   type RunContext,
   type RunImage,
   type RunInput,
@@ -128,6 +129,18 @@ export function describeResultError(result: SDKResultMessage, shell = false): st
     ? `・${RESUME_FAILURE_TEXT}`
     : "";
   return `${result.subtype}: errors あり（${errors.length} 件）${resume}`;
+}
+
+/** これより小さい resetsAt は秒、これ以上は ms と読む（1e12 秒は西暦 3 万年代、1e12 ms は 2001 年） */
+const RESETS_AT_MS_FLOOR = 1e12;
+
+/**
+ * rate_limit_event の resetsAt（解ける時刻）を epoch の ms にする。型にもコメントにも単位が無いので、秒と ms の両方を受ける
+ * （docs/plan/rate-limit-retry.md §3。どちらが来るかは実機で確かめる）。有限の正の数でなければ undefined
+ */
+export function resetsAtMs(value: unknown): number | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return undefined;
+  return value < RESETS_AT_MS_FLOOR ? value * 1000 : value;
 }
 
 /**
@@ -881,6 +894,8 @@ export class SdkAgentRunner implements AgentRunner {
     // API が画像（か大きすぎるリクエスト）を受け付けなかった。エラーの文は log にも結果にも入れず、印だけ返す
     let imageRejected = false;
     const rejected = (): { imageRejected?: true } => (imageRejected ? { imageRejected: true } : {});
+    // そのターンで最後に見た rate_limit_event が rejected なら、その中身（後に allowed などが来れば消す）。result まで届いた失敗にだけ載せる
+    let rateLimit: RateLimit | undefined;
     let compacted: Compaction | undefined;
     // 途中経過は tool_use ごとに 1 回（同じ tool_use の id は 1 回だけ）
     const seenToolUseIds = new Set<string>();
@@ -960,6 +975,19 @@ export class SdkAgentRunner implements AgentRunner {
             if (block.type === "text" && isImageRejection(block.text)) imageRejected = true;
           }
         }
+        // 利用枠の状態の知らせ（#483）。最後の知らせで決める
+        if (message.type === "rate_limit_event") {
+          const info = message.rate_limit_info;
+          if (info.status === "rejected") {
+            const resetsAt = resetsAtMs(info.resetsAt);
+            rateLimit = {
+              ...(typeof info.rateLimitType === "string" ? { type: info.rateLimitType } : {}),
+              ...(resetsAt === undefined ? {} : { resetsAt }),
+            };
+          } else {
+            rateLimit = undefined;
+          }
+        }
         if (message.type === "result") {
           result = message;
           const errorTexts = message.subtype === "success" ? (message.is_error ? [message.result] : []) : message.errors;
@@ -1007,6 +1035,7 @@ export class SdkAgentRunner implements AgentRunner {
         toolCalls: tools.count(),
         ...failedUsage(),
         ...rejected(),
+        ...(rateLimit === undefined ? {} : { rateLimit }),
       };
     }
     // 出力の合計は result メッセージの usage（メインループだけ・このターンの分）。数でなければ入れない

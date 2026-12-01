@@ -104,6 +104,9 @@ export type TurnUsage = {
 /** このターン中に SDK が会話を要約した（compaction）。trigger は "auto" / "manual"、preTokens は要約前のトークン数 */
 export type Compaction = { trigger: string; preTokens?: number };
 
+/** 利用枠の上限（RunResult の rateLimit） */
+export type RateLimit = { type?: string; resetsAt?: number };
+
 export type RunResult =
   | {
       ok: true;
@@ -142,6 +145,12 @@ export type RunResult =
        * 当てはまるときだけ入る
        */
       imageRejected?: true;
+      /**
+       * 利用枠の上限で止まった（result まで届いた失敗で、そのターンの最後の rate_limit_event が rejected。docs/plan/rate-limit-retry.md §4.1。#483）。
+       * type は上限の種類（rateLimitType）、resetsAt は解ける時刻（epoch の ms。sdk-runner.ts の resetsAtMs）。どちらも取れなければ入らない。
+       * 当てはまるときだけ入る
+       */
+      rateLimit?: RateLimit;
       /** この run で SDK に渡したモデル（Options.model）。Options を組めなかった・偽の runner では入らない */
       model?: string;
     };

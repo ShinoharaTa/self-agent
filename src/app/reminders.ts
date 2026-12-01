@@ -15,7 +15,7 @@ import type { PlaceRefs } from "./place-refs.ts";
 import { MESSAGE_MAX_LENGTH } from "./commands/sessions.ts";
 import { clip } from "./commands/tasks.ts";
 import { MAX_TURNS_REPLY } from "./commands/turn-controls.ts";
-import { COMPACTED_NOTE, EMPTY_REPLY, turnOutcome } from "./handler.ts";
+import { COMPACTED_NOTE, EMPTY_REPLY, storedOutcome, turnOutcome } from "./handler.ts";
 import { buildTurnPrompt } from "./prompt.ts";
 import type { PersonaRouter } from "./personas.ts";
 import type { KeyedSerialQueue } from "./queue.ts";
@@ -542,7 +542,7 @@ export class ReminderScheduler {
         ...historyRow,
         kind: "agent",
         text,
-        outcome: turnOutcome(result),
+        outcome: storedOutcome(turnOutcome(result)),
         steps: null,
         toolCalls: result?.toolCalls ?? null,
         durationMs: result?.ok === true ? result.durationMs : now().getTime() - startedAt,
