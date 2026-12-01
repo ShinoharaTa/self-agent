@@ -60,7 +60,7 @@ Discord の 1 チャンネル（#inbox・#tasks と /new で作ったセッシ�
 source ~/.nvm/nvm.sh      # 非対話シェルでは毎回必要（Node 24.20.0）
 npm ci                    # 依存インストール（package-lock.json どおり）
 npm run check             # 型チェック（tsc --noEmit）
-npm test                  # 単体テスト（test/*.test.ts。偽 Runner / 偽 Gateway / 一時 SQLite）
+npm test                  # 単体テスト（test/*.test.ts。偽 Runner / 偽 Gateway / 一時 SQLite。一時ディレクトリは /dev/shm（SELF_AGENT_TEST_TMP=disk で戻す）。`npm test -- test/<file>` で 1 ファイル）
 npm run test:integration  # 結合テスト（OAuth トークンが無ければ skip。あれば利用枠を消費する）
 npm start                 # 起動（node src/cli.ts start。必須の環境変数が欠けていれば変数名を出して exit 1）
 node src/cli.ts <sub>     # self-agent コマンドの入口（./bin/self-agent <sub> も同じ。env ファイルを読んでから動かす。npm run <sub> は scripts/ の入口から同じ本体を呼ぶ）

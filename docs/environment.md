@@ -65,3 +65,9 @@
 | `SELF_AGENT_LEAD_NOTIFY` | `0` で、話題のターンの終わりのまとめ（`docs/plan/lead.md` の L2。#457）を #inbox に出さない。既定 `1`。それ以外の値は設定エラー。`0` なら `main.ts` はまとめの部品（`app/lead.ts`）を作らない |
 | `SELF_AGENT_LEAD_RING` | まとめでオーナーを鳴らす物。`off`（鳴らさない）・`all`（毎回）・`stopped`（上限・失敗で止まったターンが在るとき）・`long`（それに加えて 2 分以上かかって終わったターンが在るとき）。既定 `long`。中断（オーナーの操作）と、返事が Discord のオーナーの発言への返信で出たターンは鳴らす理由に数えない。それ以外の値は `SELF_AGENT_LEAD_NOTIFY=0` でも設定エラー |
 | `SELF_AGENT_LEAD_SCOPE` | まとめに入れるターン。`all`（話題の全部のターン）・`long`（右腕・GitHub から送った最初の一言のターン、2 分以上かかったターン、上限・失敗・中断で止まったターン）・`right_hand`（右腕が始めた話題のターン）。既定 `all`。それ以外の値は `SELF_AGENT_LEAD_NOTIFY=0` でも設定エラー |
+
+## テスト専用
+
+本体は読まない。`npm test`（`scripts/test.ts`）だけが見る。上の表には入れない（表は本体が読む変数で、Web UI の状態の画面の並びと同じに保つ）。
+
+- `SELF_AGENT_TEST_TMP`: `disk` で、`npm test` の一時ディレクトリを `/dev/shm`（tmpfs）に向けず今までどおり（`TMPDIR` を変えない）にする。ほかの値・未設定なら、`/dev/shm` がディレクトリで書けるときその下に `self-agent-test-*` を作って子の `node --test` の `TMPDIR` にし、終わったら（SIGINT・SIGTERM・SIGHUP で止めたときも）消す。`/dev/shm` が noexec・小さい（Docker の既定は 64 MB。回している間の山は約 52 MB）機械では `disk` にする。tmpfs ではディレクトリ自身の大きさ（blocks）が 0 になり、容量の数え方のテスト（`test/disk.test.ts`）のうちディレクトリの分が 0 と 0 の比べになるので、容量の数え方（`src/agent/disk.ts`）を触ったら `disk` でも回す
