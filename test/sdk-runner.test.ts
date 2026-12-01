@@ -417,7 +417,7 @@ test("SdkAgentRunner: rejected の resetsAt が無い・壊れていれば時刻
   assert.deepEqual(result.rateLimit, {});
 });
 
-test("SdkAgentRunner: rateLimit を載せないとき（rejected の後に allowed・rejected が無い・成功・例外・result なし）", async () => {
+test("SdkAgentRunner: rateLimit を載せないとき（rejected の後に allowed・rejected が無い・成功・例外・手順の上限・result なし）", async () => {
   const rejected = rateLimitEvent({ status: "rejected", resetsAt: RESETS_AT_SECONDS, rateLimitType: "five_hour" });
   // 最後の知らせで決める
   for (const later of [{ status: "allowed" }, { status: "allowed_warning", resetsAt: RESETS_AT_SECONDS }]) {
@@ -452,6 +452,14 @@ test("SdkAgentRunner: rateLimit を載せないとき（rejected の後に allow
   const thrownResult = await thrown.runner.run({ prompt: "x" });
   assert.ok(!thrownResult.ok);
   assert.equal("rateLimit" in thrownResult, false);
+  // 手順の上限の result には載せない
+  const maxTurns = setupRunner(
+    messages(rejected, sdkMessage({ type: "result", subtype: "error_max_turns", is_error: true, errors: [], session_id: "session-3" })),
+  );
+  const maxTurnsResult = await maxTurns.runner.run({ prompt: "x" });
+  assert.ok(!maxTurnsResult.ok);
+  assert.equal(maxTurnsResult.errorMessage, "error_max_turns");
+  assert.equal("rateLimit" in maxTurnsResult, false);
   const noResult = setupRunner(messages(rejected));
   const noResultResult = await noResult.runner.run({ prompt: "x" });
   assert.ok(!noResultResult.ok);
