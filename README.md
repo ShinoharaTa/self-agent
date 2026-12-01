@@ -133,10 +133,13 @@ To keep it running, make it a systemd user service (no sudo needed; if Node come
 ```bash
 systemd-run --user --unit=self-agent --working-directory="$PWD" \
   -p MemoryMax=4G -p MemoryHigh=3G -p CPUQuota=300% -p TasksMax=1024 \
+  -p Restart=on-failure -p RestartSec=15 -p StartLimitIntervalSec=600 -p StartLimitBurst=5 \
   "$(command -v node)" --env-file="$HOME/.config/self-agent/env" src/cli.ts start
 journalctl --user -u self-agent -f      # logs
 systemctl --user stop self-agent        # stop (waits for in-flight replies first)
 ```
+
+If it crashes, systemd starts it again after 15 seconds, and `#system` gets 「起き直しました（前回の終了: …）」 (not after a normal stop).
 
 ### 5. Set it up in Discord
 

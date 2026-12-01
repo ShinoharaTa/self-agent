@@ -131,10 +131,13 @@ npm start
 ```bash
 systemd-run --user --unit=self-agent --working-directory="$PWD" \
   -p MemoryMax=4G -p MemoryHigh=3G -p CPUQuota=300% -p TasksMax=1024 \
+  -p Restart=on-failure -p RestartSec=15 -p StartLimitIntervalSec=600 -p StartLimitBurst=5 \
   "$(command -v node)" --env-file="$HOME/.config/self-agent/env" src/cli.ts start
 journalctl --user -u self-agent -f      # ログ
 systemctl --user stop self-agent        # 停止（進行中の返信を待ってから止まる）
 ```
+
+落ちたときは systemd が 15 秒後に起き直させ、#system に「起き直しました（前回の終了: …）」が出る（ふつうの停止の後には出ない）。
 
 ### 5. Discord で初期設定する
 
