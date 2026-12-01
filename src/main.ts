@@ -62,7 +62,7 @@ import {
   webPersonaPredicate,
 } from "./app/personas.ts";
 import { createPlaceRefs } from "./app/place-refs.ts";
-import { installCrashHandlers, restartNotice, takeCrashMark, type CrashMark } from "./app/crash.ts";
+import { installCrashHandlers, readCrashMark, removeCrashMark, restartNotice, type CrashMark } from "./app/crash.ts";
 import { createShutdown } from "./app/shutdown.ts";
 import { ShellState, shellRefresher } from "./app/shell-state.ts";
 import { createSystemNotifier } from "./app/system-notice.ts";
@@ -193,7 +193,7 @@ try {
 process.on("exit", () => dataLock.release());
 
 // 予期しない例外（uncaughtException・unhandledRejection）は 1 行出して <dataDir>/crashed に印を書き、片付けを数秒だけ待って exit 1（起き直すのは systemd。#547）。
-// 片付けは gateway と DB ができてから入れる。前回が落ちての終了なら、印を読んで消し、起動の後に #system に知らせる
+// 片付けは gateway と DB ができてから入れる。前回が落ちての終了なら、印を読み、起動の後に #system に知らせてから消す（途中で止まった起動では残る）
 let crashCleanup: (() => Promise<void>) | undefined;
 installCrashHandlers({
   dataDir: config.dataDir,
@@ -204,7 +204,7 @@ installCrashHandlers({
 });
 let crashMark: CrashMark | undefined;
 try {
-  crashMark = takeCrashMark(config.dataDir);
+  crashMark = readCrashMark(config.dataDir);
 } catch (error) {
   console.error(`前回の終了の印を読めませんでした: ${error instanceof Error ? error.message : String(error)}`);
 }
@@ -1722,14 +1722,23 @@ if (config.shell) await shellState.check();
 await jobs?.recoverState();
 await gateway.start(lifecycle.handlers);
 await registerCommands({ cfg: config, gateway, commands, log });
-// 前回が落ちての終了なら、許可サーバーの #system に 1 回だけ知らせる（#system が無い・失敗は log に出すだけで、やり直さない）
+// 前回が落ちての終了なら、許可サーバーの #system に 1 回ずつ知らせ、出し終えてから印を消す
+// （#system が無い・失敗は log に出すだけで、やり直さない。待たずに起動を続ける）
 if (crashMark !== undefined) {
-  const text = restartNotice(crashMark);
-  for (const guildId of config.allowedGuildIds) {
-    notify(guildId, { text }, { level: "warning" }).catch((error: unknown) => {
-      log(`#system に起き直しの知らせを出せませんでした（guild=${guildId}）: ${error instanceof Error ? error.message : String(error)}`);
-    });
-  }
+  const text = restartNotice(crashMark, config.timeZone);
+  void Promise.all(
+    config.allowedGuildIds.map((guildId) =>
+      notify(guildId, { text }, { level: "warning" }).catch((error: unknown) => {
+        log(`#system に起き直しの知らせを出せませんでした（guild=${guildId}）: ${error instanceof Error ? error.message : String(error)}`);
+      }),
+    ),
+  ).then(() => {
+    try {
+      removeCrashMark(config.dataDir);
+    } catch (error) {
+      log(`前回の終了の印を消せませんでした: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  });
 }
 // 足した人格の Bot（同じハンドラ。発言は持ち主の Bot の分だけ、操作はどの Bot で受けても処理する）。ログインは待たずに並べて行い、
 // できなくても既定の人格は動かし続ける（定期処理・リマインドは先に始める）
