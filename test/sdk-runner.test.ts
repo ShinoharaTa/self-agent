@@ -29,6 +29,7 @@ import {
   imagePrompt,
   progressLabel,
   type QueryFn,
+  resetsAtMs,
   SdkAgentRunner,
   type SdkRunnerConfig,
   WEB_FETCH_DENIED_REASON,
@@ -358,6 +359,103 @@ test("SdkAgentRunner: is_error・error_max_turns は result の session_id を�
     toolCalls: 0,
     model: cfg.model,
   });
+});
+
+/** 利用枠の状態の知らせ（rate_limit_event） */
+function rateLimitEvent(info: Record<string, unknown>): SDKMessage {
+  return sdkMessage({ type: "rate_limit_event", rate_limit_info: info, uuid: "uuid-rl", session_id: "session-1" });
+}
+
+const IS_ERROR_RESULT = { type: "result", subtype: "success", is_error: true, result: "上限の文", session_id: "session-2" };
+/** 2026-11-23T15:00:00Z（秒と ms） */
+const RESETS_AT_SECONDS = 1_795_446_000;
+const RESETS_AT_MS = RESETS_AT_SECONDS * 1000;
+
+test("resetsAtMs: 秒も ms も epoch の ms にし、有限の正の数でなければ undefined", () => {
+  assert.equal(resetsAtMs(RESETS_AT_SECONDS), RESETS_AT_MS);
+  assert.equal(resetsAtMs(RESETS_AT_MS), RESETS_AT_MS);
+  // 小数の秒も ms にする
+  assert.equal(resetsAtMs(1_795_446_000.5), 1_795_446_000_500);
+  for (const value of [undefined, null, 0, -1, Number.NaN, Number.POSITIVE_INFINITY, "1795446000", {}]) {
+    assert.equal(resetsAtMs(value), undefined, String(value));
+  }
+});
+
+test("SdkAgentRunner: 最後の rate_limit_event が rejected で result の失敗なら、rateLimit に種類と解ける時刻（ms）を載せる", async () => {
+  for (const resetsAt of [RESETS_AT_SECONDS, RESETS_AT_MS]) {
+    const { runner } = setupRunner(
+      messages(
+        init("session-1"),
+        rateLimitEvent({ status: "rejected", resetsAt, rateLimitType: "five_hour" }),
+        sdkMessage(IS_ERROR_RESULT),
+      ),
+    );
+    assert.deepEqual(await runner.run({ prompt: "x" }), {
+      ok: false,
+      errorMessage: "success (is_error)",
+      sessionId: "session-2",
+      sessionRecorded: true,
+      toolCalls: 0,
+      rateLimit: { type: "five_hour", resetsAt: RESETS_AT_MS },
+      model: cfg.model,
+    });
+  }
+});
+
+test("SdkAgentRunner: rejected の resetsAt が無い・壊れていれば時刻は入れず、種類も無ければ rateLimit は空", async () => {
+  for (const resetsAt of [undefined, 0, -5, Number.NaN]) {
+    const { runner } = setupRunner(
+      messages(rateLimitEvent({ status: "rejected", resetsAt, rateLimitType: "seven_day" }), sdkMessage(IS_ERROR_RESULT)),
+    );
+    const result = await runner.run({ prompt: "x" });
+    assert.ok(!result.ok);
+    assert.deepEqual(result.rateLimit, { type: "seven_day" }, String(resetsAt));
+  }
+  const { runner } = setupRunner(messages(rateLimitEvent({ status: "rejected" }), sdkMessage(IS_ERROR_RESULT)));
+  const result = await runner.run({ prompt: "x" });
+  assert.ok(!result.ok);
+  assert.deepEqual(result.rateLimit, {});
+});
+
+test("SdkAgentRunner: rateLimit を載せないとき（rejected の後に allowed・rejected が無い・成功・例外・result なし）", async () => {
+  const rejected = rateLimitEvent({ status: "rejected", resetsAt: RESETS_AT_SECONDS, rateLimitType: "five_hour" });
+  // 最後の知らせで決める
+  for (const later of [{ status: "allowed" }, { status: "allowed_warning", resetsAt: RESETS_AT_SECONDS }]) {
+    const { runner } = setupRunner(messages(rejected, rateLimitEvent(later), sdkMessage(IS_ERROR_RESULT)));
+    const result = await runner.run({ prompt: "x" });
+    assert.ok(!result.ok);
+    assert.equal("rateLimit" in result, false, later.status);
+  }
+  // 知らせが無い・allowed だけ・assistant の error が rate_limit だけ（一時的な 429 にも付く）
+  const transient = sdkMessage({
+    type: "assistant",
+    error: "rate_limit",
+    parent_tool_use_id: null,
+    message: { id: "m", content: [{ type: "text", text: "API Error: Request rejected (429)" }], usage: { input_tokens: 0 } },
+  });
+  for (const before of [[], [rateLimitEvent({ status: "allowed_warning" })], [transient]]) {
+    const { runner } = setupRunner(messages(...before, sdkMessage(IS_ERROR_RESULT)));
+    const result = await runner.run({ prompt: "x" });
+    assert.ok(!result.ok);
+    assert.equal("rateLimit" in result, false);
+  }
+  // rejected でも成功なら成功のまま
+  const ok = setupRunner(messages(rejected, success("session-1", "はい")));
+  assert.equal((await ok.runner.run({ prompt: "x" })).ok, true);
+  // 例外・result が届かない失敗には載せない
+  const thrown = setupRunner(() =>
+    (async function* () {
+      yield rejected;
+      throw new Error("boom");
+    })(),
+  );
+  const thrownResult = await thrown.runner.run({ prompt: "x" });
+  assert.ok(!thrownResult.ok);
+  assert.equal("rateLimit" in thrownResult, false);
+  const noResult = setupRunner(messages(rejected));
+  const noResultResult = await noResult.runner.run({ prompt: "x" });
+  assert.ok(!noResultResult.ok);
+  assert.equal("rateLimit" in noResultResult, false);
 });
 
 test("SdkAgentRunner: result が届かずに終われば失敗。途中の session_id は返すが sessionRecorded は false", async () => {

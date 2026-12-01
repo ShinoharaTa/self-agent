@@ -19,6 +19,8 @@ import {
   GITHUB_ECHO_PREFIX,
   RIGHT_HAND_ECHO_PREFIX,
   RUNNING_STEPS_MAX,
+  storedOutcome,
+  turnOutcome,
   WEB_ECHO_PREFIX,
   WEB_STOPPING_NOTICE,
 } from "../src/app/handler.ts";
@@ -2090,6 +2092,50 @@ test("ターンの終わりの事象: 失敗・中断・手順の上限は 1 回
       c.label,
     );
   }
+});
+
+/** 利用枠の上限で止まった失敗（result まで届いた is_error に rateLimit が付いた物。#483） */
+const RATE_LIMITED: RunResult = {
+  ok: false,
+  errorMessage: "success (is_error)",
+  sessionId: "session-x",
+  sessionRecorded: true,
+  toolCalls: 1,
+  rateLimit: { type: "five_hour", resetsAt: Date.parse("2026-11-23T15:00:00Z") },
+};
+
+test("turnOutcome: rateLimit の付いた失敗は rate_limited。storedOutcome は failed に寄せ、ほかはそのまま", () => {
+  assert.equal(turnOutcome(RATE_LIMITED), "rate_limited");
+  assert.equal(turnOutcome({ ...RATE_LIMITED, rateLimit: {} }), "rate_limited");
+  const { rateLimit: _, ...plain } = RATE_LIMITED as Extract<RunResult, { ok: false }>;
+  assert.equal(turnOutcome(plain), "failed");
+  // 中断・手順の上限が先に決まる
+  assert.equal(turnOutcome({ ...RATE_LIMITED, errorMessage: "aborted" }), "aborted");
+  assert.equal(turnOutcome({ ...RATE_LIMITED, errorMessage: "error_max_turns" }), "max_turns");
+  assert.equal(storedOutcome("rate_limited"), "failed");
+  for (const outcome of ["done", "max_turns", "aborted", "failed"] as const) assert.equal(storedOutcome(outcome), outcome);
+});
+
+test("利用枠の上限で止まったターンは、返信・途中経過・history・ターンの終わりの事象が、ただの失敗と同じ", async (t) => {
+  const runOnce = async (result: RunResult) => {
+    const { gateway, runner, topicSessions, history, timers, handle, events } = setupTurnEnds(t, [result], { history: true });
+    topicSessions.create(TOPIC);
+    const release = deferred();
+    runner.beforeResult = () => release.promise;
+    const turn = handle(message({ channelId: "topic-1" }));
+    // 途中経過が出てから止まる
+    await timers.advance(PROGRESS_DELAY_MS + 1_000);
+    release.resolve();
+    await turn;
+    return { sent: gateway.sent, posts: gateway.posts, edits: gateway.edits, rows: historyRows(history, "topic-1"), events };
+  };
+  const { rateLimit: _, ...plain } = RATE_LIMITED as Extract<RunResult, { ok: false }>;
+  const limited = await runOnce(RATE_LIMITED);
+  assert.deepEqual(limited, await runOnce(plain));
+  assert.deepEqual(limited.sent.map((sent) => sent.text), [FAILURE_REPLY]);
+  assert.match(limited.edits.at(-1)!.message.text, /^止まりました（/);
+  assert.deepEqual(limited.rows.filter((row) => row.kind === "agent").map((row) => row.outcome), ["failed"]);
+  assert.deepEqual(limited.events.map((event) => event.outcome), ["failed"]);
 });
 
 test("ターンの終わりの事象: [続ける] のターンは返信にしないので pinged は偽", async (t) => {

@@ -60,13 +60,25 @@ export const WEB_STOPPING_NOTICE = "停止中のためターンにしません�
 // 途中経過の表示は progress.ts（ジョブと共通）。これまでどおり handler からも使えるようにする
 export { formatElapsed, PROGRESS_INTERVAL_MS, progressEndText, progressText, type ProgressTimers, type TurnOutcome };
 
+/**
+ * handler が見分けるターンの終わり方。rate_limited は利用枠の上限で止まった（RunResult の rateLimit。docs/plan/rate-limit-retry.md §4.1。#483）。
+ * 今は failed と同じに扱う（history・途中経過・まとめに渡すときは storedOutcome で failed に寄せる）
+ */
+export type HandlerTurnOutcome = TurnOutcome | "rate_limited";
+
 /** ターンの終わり方。結果が無ければ（例外）failed */
-export function turnOutcome(result: RunResult | undefined): TurnOutcome {
+export function turnOutcome(result: RunResult | undefined): HandlerTurnOutcome {
   if (result === undefined) return "failed";
   if (result.ok) return "done";
   if (result.errorMessage === ABORTED_ERROR) return "aborted";
   // sdk-runner は result の失敗を subtype から書き始める
-  return result.errorMessage.startsWith(MAX_TURNS_ERROR_PREFIX) ? "max_turns" : "failed";
+  if (result.errorMessage.startsWith(MAX_TURNS_ERROR_PREFIX)) return "max_turns";
+  return result.rateLimit === undefined ? "failed" : "rate_limited";
+}
+
+/** history・途中経過・まとめに渡す終わり方（rate_limited は failed と同じ） */
+export function storedOutcome(outcome: HandlerTurnOutcome): TurnOutcome {
+  return outcome === "rate_limited" ? "failed" : outcome;
 }
 
 export type HandlerDeps = {
@@ -433,13 +445,13 @@ export function createHandler(deps: HandlerDeps): Handler {
       stopTyping();
       if (running.get(channelId) === turn) running.delete(channelId);
       // 途中経過のタイマーはターンの終わりで必ず止める
-      await progress?.finish(turnOutcome(result));
+      await progress?.finish(storedOutcome(turnOutcome(result)));
     }
 
     const finished = result;
     // 返事の行は返信の後に書く（text は REVIVED_NOTE を付ける前の返信の本文）
     const recordReply = (text: string): void => {
-      const outcome = turnOutcome(finished);
+      const outcome = storedOutcome(turnOutcome(finished));
       const durationMs = finished.ok ? finished.durationMs : now().getTime() - startedAt;
       recordHistory(
         history,
