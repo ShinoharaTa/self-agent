@@ -62,6 +62,7 @@ import {
   webPersonaPredicate,
 } from "./app/personas.ts";
 import { createPlaceRefs } from "./app/place-refs.ts";
+import { installCrashHandlers, restartNotice, takeCrashMark, type CrashMark } from "./app/crash.ts";
 import { createShutdown } from "./app/shutdown.ts";
 import { ShellState, shellRefresher } from "./app/shell-state.ts";
 import { createSystemNotifier } from "./app/system-notice.ts";
@@ -190,6 +191,23 @@ try {
   process.exit(1);
 }
 process.on("exit", () => dataLock.release());
+
+// 予期しない例外（uncaughtException・unhandledRejection）は 1 行出して <dataDir>/crashed に印を書き、片付けを数秒だけ待って exit 1（起き直すのは systemd。#547）。
+// 片付けは gateway と DB ができてから入れる。前回が落ちての終了なら、印を読んで消し、起動の後に #system に知らせる
+let crashCleanup: (() => Promise<void>) | undefined;
+installCrashHandlers({
+  dataDir: config.dataDir,
+  cleanup: () => crashCleanup,
+  log: (message) => console.error(message),
+  exit: (code) => process.exit(code),
+  now: () => new Date(),
+});
+let crashMark: CrashMark | undefined;
+try {
+  crashMark = takeCrashMark(config.dataDir);
+} catch (error) {
+  console.error(`前回の終了の印を読めませんでした: ${error instanceof Error ? error.message : String(error)}`);
+}
 
 mkdirSync(config.workDir, { recursive: true });
 // CLI の cwd（<workDir>/cwd。空の専用ディレクトリ）。symlink・ファイルなら起動しない（#139）
@@ -1604,21 +1622,21 @@ rightHand = createRightHand({
   log,
 });
 
+// 全人格の Bot とゲスト Bot を止める（1 つが失敗しても残りは止める）
+const stopGateways = async (): Promise<void> => {
+  const results = await Promise.allSettled([
+    ...[gateway, ...personaGateways.map((bot) => bot.gateway)].map((bot) => bot.stop()),
+    ...(guest === undefined ? [] : [guest.stop()]),
+  ]);
+  const failed = results.find((result) => result.status === "rejected");
+  if (failed !== undefined) throw failed.reason;
+};
+
 // 停止: シグナルで新しい受付と定期処理（リマインドの発火・GitHub の通知のポーリングを含む）を止め、進行中の処理（返信まで）と実行中のチャンネルの移動を最大 shutdownGraceSec 秒待ってから gateway・静的サーバー・Web UI・DB を閉じる
 const lifecycle = createShutdown(
   {
     cfg: config,
-    // 全人格の Bot とゲスト Bot を止める（1 つが失敗しても残りは止める）
-    gateway: {
-      stop: async () => {
-        const results = await Promise.allSettled([
-          ...[gateway, ...personaGateways.map((bot) => bot.gateway)].map((bot) => bot.stop()),
-          ...(guest === undefined ? [] : [guest.stop()]),
-        ]);
-        const failed = results.find((result) => result.status === "rejected");
-        if (failed !== undefined) throw failed.reason;
-      },
-    },
+    gateway: { stop: stopGateways },
     queues: [turnQueue, layoutQueue, { idle: async () => guest?.idle() }, { idle: async () => ccChannels?.idle() }],
     scheduler,
     reminderScheduler,
@@ -1659,6 +1677,14 @@ const onSignal = (): void => {
 };
 process.on("SIGINT", onSignal);
 process.on("SIGTERM", onSignal);
+// 予期しない例外での片付けは、進行中の処理を待たずに Bot を切断して DB を閉じるだけ（上限は数秒）
+crashCleanup = async () => {
+  try {
+    await stopGateways();
+  } finally {
+    db.close();
+  }
+};
 
 // 起動に失敗しても（ポートの衝突など）Bot は動かし続ける。staticServer.listening() は false のまま
 if (staticServer !== undefined) {
@@ -1696,6 +1722,15 @@ if (config.shell) await shellState.check();
 await jobs?.recoverState();
 await gateway.start(lifecycle.handlers);
 await registerCommands({ cfg: config, gateway, commands, log });
+// 前回が落ちての終了なら、許可サーバーの #system に 1 回だけ知らせる（#system が無い・失敗は log に出すだけで、やり直さない）
+if (crashMark !== undefined) {
+  const text = restartNotice(crashMark);
+  for (const guildId of config.allowedGuildIds) {
+    notify(guildId, { text }, { level: "warning" }).catch((error: unknown) => {
+      log(`#system に起き直しの知らせを出せませんでした（guild=${guildId}）: ${error instanceof Error ? error.message : String(error)}`);
+    });
+  }
+}
 // 足した人格の Bot（同じハンドラ。発言は持ち主の Bot の分だけ、操作はどの Bot で受けても処理する）。ログインは待たずに並べて行い、
 // できなくても既定の人格は動かし続ける（定期処理・リマインドは先に始める）
 void startPersonaGateways(
