@@ -81,6 +81,7 @@ CC9 は済（Web の会話のサイドバーの群「Claude Code」。アクテ�
 ## 右腕の統括（#457）
 
 - 右腕が統括として働く設計: `docs/plan/lead.md`（#457。段 L0〜L7。今は L2 まで: 話題の一覧のデータに順番待ち・止まった・終わり方・かかった時間、新しい殻の一覧の行の語、話題のターンの終わりの #inbox のまとめ（`app/lead.ts`・`SELF_AGENT_LEAD_*`）と Web の右腕の未読（`last.lead`）・右腕の会話でまとめの `<#ID>` を話題の名前で出す。上限・失敗で止まった話題は あなたの番 に数える（L1c の PR-3））
+- 2026-12-01: L3 済み（#577）: 予約した依頼のターンでも `topic_list` が一覧を返す（`agent/tools.ts` の `createTopicToolHandlers`。`session_open`・`topic_move` は今のまま not_available）。ツールの定義・システムプロンプト・DB は変えていない（キャッシュは外れない）。再起動で効く
 
 ## Web UI の作り直しの準備（#528）
 

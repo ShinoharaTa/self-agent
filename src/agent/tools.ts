@@ -889,13 +889,19 @@ export function createCcToolHandlers(cc: CcToolDeps | undefined, context: RunCon
 
 /**
  * 右腕のツール（session_open・topic_list・topic_move。docs/plan/web-ui-v3.md §4 の M6）。context が無い・予約した依頼・close・renew のターンでは
- * not_available を返して何もしない（topics が無ければ topic_list・topic_move も not_available）。1 回の run（createTaskTools 1 回）の中で、
+ * not_available を返して何もしない（topics が無ければ topic_list・topic_move も not_available）。ただし topic_list は読むだけなので、
+ * 予約した依頼のターンでも使える（docs/plan/lead.md の L3）。1 回の run（createTaskTools 1 回）の中で、
  * session_open は created を 1 つ、topic_move は proposed を 1 つまで（並べて呼ばれた 2 つ目も limit）
  */
 export function createTopicToolHandlers(openTopic: OpenTopic, topics: TopicToolDeps | undefined, context: RunContext | undefined) {
   /** 使えなければその理由の結果、使えれば undefined */
   const unavailable = (): { result: "not_available"; message: string } | undefined => {
-    if (context === undefined || context.scheduled === true || context.purpose === "close" || context.purpose === "renew") {
+    if (context?.scheduled === true) return { result: "not_available", message: CC_NOT_AVAILABLE_MESSAGE };
+    return unavailableToRead();
+  };
+  /** 読むだけのツール（topic_list）の歯止め。予約した依頼のターンは通す（L3） */
+  const unavailableToRead = (): { result: "not_available"; message: string } | undefined => {
+    if (context === undefined || context.purpose === "close" || context.purpose === "renew") {
       return { result: "not_available", message: CC_NOT_AVAILABLE_MESSAGE };
     }
     return undefined;
@@ -921,7 +927,7 @@ export function createTopicToolHandlers(openTopic: OpenTopic, topics: TopicToolD
       }
     },
     async topicList(): Promise<TextToolResult> {
-      const denied = unavailable();
+      const denied = unavailableToRead();
       if (denied !== undefined || context === undefined) return textResult(denied);
       if (topics === undefined) return textResult({ result: "not_available", message: CC_NOT_AVAILABLE_MESSAGE });
       try {
