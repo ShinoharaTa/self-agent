@@ -22,6 +22,11 @@ export type RunContext = {
    */
   projectDir?: string;
   permissionMode?: ProjectPermissionMode;
+  /**
+   * その話題のモデル（sessions.model の完全な ID。docs/plan/models.md §4）。セッションのチャンネルのターンで値があるときだけ入る。
+   * 無ければ runner の設定のモデル（全体の既定か人格のモデル）。#inbox・#tasks・予約した依頼のターンには入れない
+   */
+  model?: string;
 };
 
 /** プロジェクトのセッションで選べる許可のモード（docs/plan/unify.md §5.1。bypassPermissions・dontAsk・auto は選べない） */
@@ -51,6 +56,11 @@ export type RunInput = {
   /** 指定すればそのセッションを resume する */
   sessionId?: string;
   context?: RunContext;
+  /**
+   * その話題のモデル（sessions.model の完全な ID）。context を渡さないターン（軽いモードの /renew の要約・場所を変える要点のターン）で使う。
+   * context.model が在ればそちらが先。無ければ設定のモデル
+   */
+  model?: string;
   /** このターンで WebFetch に取得を許す URL（オーナーがこのターンの発言に貼ったもの）。未指定・空なら WebFetch はすべて拒否する */
   allowedUrls?: readonly string[];
   /** 外からの中断（[中断]）。abort されたらターンを止め、errorMessage "aborted" の失敗を返す（打ち切りの "timeout" とは別） */
@@ -63,6 +73,11 @@ export type RunInput = {
    */
   onPermissionWaiting?: (waiting: PermissionWaiting | undefined) => void;
 };
+
+/** この run に渡された話題のモデル（context.model が先、無ければ input.model）。どちらも無ければ undefined（設定のモデルで動く） */
+export function runModelOf(input: RunInput): string | undefined {
+  return input.context?.model ?? input.model;
+}
 
 /**
  * メインループの 1 ステップ（API 呼び出し 1 回）の入力側のトークン。cacheCreation1hInputTokens は cacheCreationInputTokens のうち 1 時間のキャッシュの分。
@@ -105,6 +120,8 @@ export type RunResult =
        * usage と違って合算しないので、ターンを終えた時点の会話の大きさの目安になる
        */
       contextTokens: number;
+      /** この run で SDK に渡したモデル（Options.model）。usage_log に記録する。Options を組む前に終わった・偽の runner では入らない */
+      model?: string;
     }
   | {
       ok: false;
@@ -125,6 +142,8 @@ export type RunResult =
        * 当てはまるときだけ入る
        */
       imageRejected?: true;
+      /** この run で SDK に渡したモデル（Options.model）。Options を組めなかった・偽の runner では入らない */
+      model?: string;
     };
 
 export interface AgentRunner {

@@ -24,6 +24,8 @@ import { formatDevLogRecord, selectDevLogRecords } from "../src/devlog/format.ts
 import type { DevLogRecord } from "../src/devlog/log.ts";
 import { toCommandData } from "../src/discord/convert.ts";
 import type { IncomingMessage, Interaction } from "../src/discord/gateway.ts";
+import { LocalGateway } from "../src/discord/local-gateway.ts";
+import { LocalIdStore } from "../src/store/local-places.ts";
 import { createStores, tempDb } from "./helpers/db.ts";
 import { FakeGateway, type GatewayMethod } from "./helpers/gateway.ts";
 import { RecordingChannelOps } from "./helpers/recording.ts";
@@ -37,6 +39,7 @@ const MIKA: PersonaConfig = {
   id: "mika",
   name: "Mika",
   discordTokenEnv: "SELF_AGENT_PERSONA_MIKA_DISCORD_TOKEN",
+  surface: "discord",
   promptFile: "/home/tester/.config/self-agent/personas/mika.md",
   model: undefined,
   engine: "claude",
@@ -107,6 +110,7 @@ function setup(t: TestContext, steps: { default?: RunResult[]; mika?: RunResult[
     ],
     guildSettings,
     topicSessions,
+    localGateway: new LocalGateway(new LocalIdStore(db)),
   });
   guildSettings.setChannel("guild-1", "inboxChannelId", "inbox-1");
   guildSettings.setChannel("guild-1", "tasksChannelId", "tasks-1");
@@ -152,7 +156,7 @@ test("/setup: 足した人格の #<NAME> を #tasks の後に self-agent カテ�
   );
   assert.match(created()[2]?.topic ?? "", /Mika/);
   assert.equal(guildSettings.personaInbox("guild-1", "mika")?.channelId, "ch-4");
-  assert.deepEqual(guildSettings.entryChannel("ch-4"), { guildId: "guild-1", persona: "mika", kind: "inbox" });
+  assert.deepEqual(guildSettings.entryChannel("ch-4"), { guildId: "guild-1", persona: "mika", kind: "inbox", place: "discord" });
   // 既定の人格の #inbox・#tasks は今までどおり
   assert.equal(guildSettings.get("guild-1")?.inboxChannelId, "ch-2");
   assert.equal(guildSettings.get("guild-1")?.systemChannelId, "ch-5");
@@ -225,7 +229,7 @@ test("#<NAME> は、その人格が設定にあるときだけ受け付ける（
 test("/new: 足した人格があるときだけ persona の引数（選択肢は表示名）を足す", () => {
   assert.deepEqual(
     newCommandDef([]).options?.map((option) => option.name),
-    ["title"],
+    ["title", "model"],
   );
   const options = newCommandDef(PERSONAS).options ?? [];
   assert.deepEqual(options[1], {
@@ -274,6 +278,41 @@ test("/new persona: その人格のセッションを `<NAME>-<題名>` で作�
     [["ch-2", welcomeText("家計簿")]],
   );
   assert.deepEqual(responder.replies.at(-1), { text: "<#ch-1> を作りました", ephemeral: true });
+});
+
+test("/new（#530 の WP5）: Web だけの人格（surface が web）は persona の選択肢に出ず、Web だけの人格しか無ければ人格 0 と同じ定義。その id では作らない", async (t) => {
+  const env = setup(t);
+  const SORA: PersonaConfig = { ...MIKA, id: "sora", name: "Sora", surface: "web" };
+  const create = (personas: PersonaConfig[]) =>
+    createNewSessionCommand({
+      cfg: { personas },
+      gateway: env.admin,
+      personas: env.personas,
+      guildSettings: env.guildSettings,
+      topicSessions: env.topicSessions,
+      queue: new KeyedSerialQueue(1),
+      log: env.log,
+    });
+  const mixed = create([MIKA, SORA]);
+  assert.deepEqual(
+    mixed.def.options?.find((option) => option.name === "persona"),
+    {
+      type: "string",
+      name: "persona",
+      description: "話す相手（省略すると既定の人格）",
+      choices: [{ name: "Mika", value: "mika" }],
+    },
+  );
+  assert.deepEqual(mixed.def, create([MIKA]).def);
+  assert.deepEqual(create([SORA]).def, create([]).def);
+  assert.deepEqual(
+    create([SORA]).def.options?.map((option) => option.name),
+    ["title", "model"],
+  );
+  // 作るときの検査も同じ一覧（古い選択肢などで Web だけの人格の id が来ても、Discord に作らない）
+  await assert.rejects(mixed.handle(command("new", { title: "旅行の計画", persona: "sora" }), new FakeResponder()), /\/new の人格が設定にありません/);
+  assert.deepEqual(env.admin.callsOf("createTextChannel"), []);
+  assert.deepEqual(env.admin.sent, []);
 });
 
 test("session_open: #<NAME> から呼ばれたらその人格のセッションを作り、最初の投稿はその人格の Bot。1 日の上限は全人格で合算、同じ題名は人格ごと", async (t) => {

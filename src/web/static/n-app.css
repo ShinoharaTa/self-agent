@@ -1,0 +1,12 @@
+/* 新しい入口（next.html）の根（docs/plan/web-ui-home.md §4.5 の N0b）。中の組み立ては n-shell.css */
+.n-root {
+  height: var(--vvh);
+}
+
+/* ソフトキーボードが出ている間は見えている所に置く（今の画面の .v3.is-keyboard と同じ。上のずれは n-app.js が根に書く --vvt） */
+.n-root[data-kb] {
+  position: fixed;
+  top: var(--vvt);
+  left: 0;
+  right: 0;
+}

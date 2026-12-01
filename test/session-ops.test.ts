@@ -2,10 +2,12 @@ import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readdirSync, realpathSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
+import { setImmediate as flush } from "node:timers/promises";
 import type { RunResult } from "../src/agent/runner.ts";
 import { createSessionToolHandlers } from "../src/agent/tools.ts";
 import { TITLE_MAX_LENGTH } from "../src/app/commands/new.ts";
 import { createChannelResolver } from "../src/app/access.ts";
+import { ChannelOpsQueue } from "../src/app/channel-ops.ts";
 import { ensureGuildLayout } from "../src/app/commands/setup.ts";
 import { createHandler, type Handler, type SubmitTextResult } from "../src/app/handler.ts";
 import type { RotateNowResult } from "../src/app/inbox-rotate.ts";
@@ -16,10 +18,13 @@ import {
   confirmClose,
   CONTINUED_TEXT,
   continueSession,
+  createTopicChannel,
+  createTopicSession,
   openTopicSession,
   type ProjectSessionGate,
   renewChannel,
   rightHandWelcomeText,
+  startedDividerText,
   startTopic,
   type StartTopicInput,
   titleFromText,
@@ -31,7 +36,9 @@ import {
   waitSession,
   welcomeText,
 } from "../src/app/session-ops.ts";
+import { DEFAULT_PERSONA_ID } from "../src/config.ts";
 import type { SummaryChannelKind } from "../src/store/inbox-summaries.ts";
+import { LocalIdStore } from "../src/store/local-places.ts";
 import { WEB_MESSAGE_MAX_LENGTH } from "../src/web/routes/turns.ts";
 import { createStores, tempDb, tempDir } from "./helpers/db.ts";
 import { FakeGateway } from "./helpers/gateway.ts";
@@ -126,6 +133,190 @@ test("openTopicSession: 空の題名は empty_title（受け付けない）、/s
   );
 });
 
+test("createTopicChannel: /setup 前は not_set_up で何も作らない", async (t) => {
+  const db = tempDb(t);
+  const gateway = new FakeGateway({ record: ["createCategory", "createTextChannel", "channelExists", "countChannelsIn"] });
+  const { guildSettings, topicSessions } = createStores(db, () => NOW);
+
+  assert.deepEqual(await createTopicChannel("guild-1", "旅行", { gateway, guildSettings, log: () => {} }, undefined, "app"), { result: "not_set_up" });
+  assert.deepEqual(gateway.calls, []);
+  assert.deepEqual(topicSessions.listUndeleted("guild-1"), []);
+});
+
+test("createTopicChannel: 作ると sessions に行が無く、名前・topic・親は createTopicSession と同じ", async (t) => {
+  const db = tempDb(t);
+  const gateway = new FakeGateway({
+    allow: ["getParentId", "sendMessage", "pinMessage", "messageExists", "moveChannel", "send"],
+    record: ["createCategory", "createTextChannel", "channelExists", "countChannelsIn"],
+  });
+  const { guildSettings, topicSessions } = createStores(db, () => NOW);
+  const deps = { gateway, guildSettings, topicSessions, queue: new KeyedSerialQueue(1), log: () => {} };
+  assert.equal((await ensureGuildLayout("guild-1", deps)).failure, null);
+
+  gateway.reset();
+  const channel = await createTopicChannel("guild-1", "旅行", deps, undefined, "app");
+  assert.equal(channel.result, "created");
+  assert.ok(channel.result === "created");
+  assert.equal(topicSessions.get(channel.channelId), undefined);
+  assert.deepEqual(topicSessions.listUndeleted("guild-1"), []);
+  const channelOptions = gateway.callsOf("createTextChannel").map((call) => (call.method === "createTextChannel" ? call.options : undefined));
+
+  gateway.reset();
+  const session = await createTopicSession("guild-1", "旅行", deps, "command", undefined, "app");
+  assert.ok(session.result === "created");
+  const sessionOptions = gateway.callsOf("createTextChannel").map((call) => (call.method === "createTextChannel" ? call.options : undefined));
+  assert.deepEqual(channelOptions, sessionOptions);
+  assert.equal(channelOptions.length, 1);
+  assert.equal(channel.categoryId, channelOptions[0]?.parentId);
+  assert.equal(topicSessions.get(session.channelId)?.categoryId, channel.categoryId);
+});
+
+/** Web だけの人格（#530 の WP3。作る道）の作り物 */
+const SORA = { id: "sora", name: "Sora" };
+/** ローカルの番号（先頭が 1 の数字 21 桁） */
+const LOCAL_ID = /^1\d{20}$/;
+
+/**
+ * #530 の WP3（作る道）: /setup 済みのサーバーと、述語を差し替えられる localPlaces（番号は本物の LocalIdStore）。
+ * 述語を呼んだ回数と番号を取った回数を数える。Discord の操作は record して回数を見る（setup を外すと /setup 前）
+ */
+async function localSetup(t: TestContext, options: { isLocal?: (id: string) => boolean; setup?: boolean; localPlaces?: boolean } = {}) {
+  const db = tempDb(t);
+  const gateway = new FakeGateway({
+    allow: ["getParentId", "sendMessage", "pinMessage", "messageExists", "moveChannel"],
+    record: ["createCategory", "createTextChannel", "channelExists", "countChannelsIn", "send"],
+  });
+  const { guildSettings, topicSessions } = createStores(db, () => NOW);
+  const counts = { predicate: 0, next: 0 };
+  const ids = new LocalIdStore(db);
+  const isLocal = options.isLocal ?? (() => true);
+  const localPlaces = {
+    isLocalPersona: (id: string): boolean => {
+      counts.predicate += 1;
+      return isLocal(id);
+    },
+    ids: {
+      next: (): string => {
+        counts.next += 1;
+        return ids.next();
+      },
+    },
+  };
+  const deps = {
+    gateway,
+    guildSettings,
+    topicSessions,
+    queue: new KeyedSerialQueue(1),
+    log: () => {},
+    ...(options.localPlaces === false ? {} : { localPlaces }),
+  };
+  if (options.setup !== false) assert.equal((await ensureGuildLayout("guild-1", deps)).failure, null);
+  gateway.reset();
+  /** Discord のチャンネル・カテゴリを作る・数える・在るかを訊く呼び出し */
+  const layoutCalls = () => gateway.callsOf("createCategory", "createTextChannel", "channelExists", "countChannelsIn");
+  return { db, gateway, guildSettings, topicSessions, deps, counts, layoutCalls };
+}
+
+test("createTopicSession（#530 の WP3）: 場所がローカルの人格は Discord を呼ばず、ローカルの番号で place local・category_id local・その人格の行を作る", async (t) => {
+  const env = await localSetup(t);
+  const created = await createTopicSession("guild-1", "旅行", env.deps, "command", SORA);
+  assert.ok(created.result === "created");
+  assert.match(created.channelId, LOCAL_ID);
+  assert.deepEqual(env.layoutCalls(), []);
+  const row = env.topicSessions.get(created.channelId);
+  assert.equal(row?.place, "local");
+  assert.equal(row?.categoryId, "local");
+  assert.equal(row?.state, "active");
+  assert.equal(row?.title, "旅行");
+  assert.equal(env.topicSessions.personaOf(created.channelId), "sora");
+  assert.deepEqual(env.counts, { predicate: 1, next: 1 });
+});
+
+test("createTopicSession（#530 の WP3）: ローカルを続けて作ると番号が違い、何個作っても空きを数えない。その後の Discord の話題は今と同じカテゴリに 1 回作る", async (t) => {
+  const env = await localSetup(t, { isLocal: (id) => id === "sora" });
+  const active = env.guildSettings.getStateCategory("guild-1", "active", 1)!;
+  // 進行中カテゴリの空きは残り 1 つ。ローカルの話題が数えられると満杯になり、Discord の話題は新しいカテゴリに行く
+  env.gateway.manual.set(active, 49);
+  const made: string[] = [];
+  for (const title of ["一", "二", "三"]) {
+    const created = await createTopicSession("guild-1", title, env.deps, "command", SORA);
+    assert.ok(created.result === "created");
+    made.push(created.channelId);
+  }
+  assert.equal(new Set(made).size, 3);
+  assert.deepEqual(env.layoutCalls(), []);
+
+  const discord = await createTopicSession("guild-1", "相談", env.deps, "command", { id: "mika", name: "Mika" });
+  assert.ok(discord.result === "created");
+  assert.deepEqual(
+    env.gateway.callsOf("createTextChannel", "createCategory").map((call) => (call.method === "createTextChannel" ? call.options.parentId : call.method)),
+    [active],
+  );
+  assert.equal(env.topicSessions.get(discord.channelId)?.place, "discord");
+  assert.equal(env.topicSessions.get(discord.channelId)?.categoryId, active);
+});
+
+test("openTopicSession（#530 の WP3）: ローカルの話題には最初の投稿をしない（既定の Bot の send も gatewayFor も 0 回）。onCreated に番号が渡り、結果は created", async (t) => {
+  const env = await localSetup(t);
+  const gatewayFor: string[] = [];
+  const personas = {
+    gatewayFor: (channelId: string) => {
+      gatewayFor.push(channelId);
+      return env.gateway;
+    },
+  };
+  const onCreated: string[] = [];
+  const result = await openTopicSession("guild-1", "旅行", SORA, { ...env.deps, personas }, "Web から", undefined, undefined, {
+    onCreated: (channelId) => onCreated.push(channelId),
+  });
+  assert.ok(result.result === "created");
+  assert.match(result.channelId, LOCAL_ID);
+  assert.deepEqual(result, { result: "created", channelId: result.channelId });
+  assert.deepEqual(onCreated, [result.channelId]);
+  assert.deepEqual(env.gateway.callsOf("send"), []);
+  assert.deepEqual(env.gateway.sent, []);
+  assert.deepEqual(gatewayFor, []);
+  assert.equal(env.topicSessions.get(result.channelId)?.place, "local");
+});
+
+test("createTopicSession（#530 の WP3）: /setup 前のサーバーではローカルの人格も not_set_up で、番号を取らず行も増えない", async (t) => {
+  const env = await localSetup(t, { setup: false });
+  assert.deepEqual(await createTopicSession("guild-1", "旅行", env.deps, "command", SORA), { result: "not_set_up" });
+  assert.equal(env.counts.next, 0);
+  assert.deepEqual(env.topicSessions.listUndeleted("guild-1"), []);
+  assert.deepEqual(env.layoutCalls(), []);
+});
+
+test("createTopicSession（#530 の WP3）: localPlaces が無い・述語が false なら、足した人格の話題は今と同じく Discord に 1 回作り、行は place discord", async (t) => {
+  for (const options of [{ localPlaces: false }, { isLocal: () => false }]) {
+    const env = await localSetup(t, options);
+    const created = await createTopicSession("guild-1", "旅行", env.deps, "command", SORA);
+    assert.ok(created.result === "created");
+    assert.equal(env.gateway.callsOf("createTextChannel").length, 1, JSON.stringify(options));
+    assert.equal(env.topicSessions.get(created.channelId)?.place, "discord");
+    assert.equal(env.topicSessions.personaOf(created.channelId), "sora");
+    assert.equal(env.counts.next, 0);
+  }
+});
+
+test("createTopicSession（#530 の WP3）: owner が無い（既定の人格）なら、述語が常に true でも Discord に作り、述語は呼ばない", async (t) => {
+  const env = await localSetup(t, { isLocal: () => true });
+  const created = await createTopicSession("guild-1", "旅行", env.deps, "command");
+  assert.ok(created.result === "created");
+  assert.equal(env.gateway.callsOf("createTextChannel").length, 1);
+  assert.equal(env.topicSessions.get(created.channelId)?.place, "discord");
+  assert.deepEqual(env.counts, { predicate: 0, next: 0 });
+});
+
+test("createTopicSession（#530 の WP3）: owner が既定の人格なら、述語が常に true でも Discord に作り、述語は呼ばない（既定の人格のローカルの話題は作れない）", async (t) => {
+  const env = await localSetup(t, { isLocal: () => true });
+  const created = await createTopicSession("guild-1", "旅行", env.deps, "command", { id: DEFAULT_PERSONA_ID, name: "default" });
+  assert.ok(created.result === "created");
+  assert.equal(env.gateway.callsOf("createTextChannel").length, 1);
+  assert.equal(env.topicSessions.get(created.channelId)?.place, "discord");
+  assert.deepEqual(env.counts, { predicate: 0, next: 0 });
+});
+
 test("waitSession・continueSession: 結果の種類と、変えたときだけ history の知らせ", (t) => {
   const env = setup(t);
   const notices = (): string[] => env.history.list("topic-1", { limit: 50 }).map((row) => `${row.kind}:${row.text}`);
@@ -144,6 +335,58 @@ test("waitSession・continueSession: 結果の種類と、変えたときだけ 
   env.deps.topicSessions.markDeleted("topic-1");
   assert.equal(waitSession("guild-1", "topic-1", env.deps), "closed");
   assert.equal(continueSession("guild-1", "topic-1", env.deps), "deleted");
+});
+
+test("waitSession・continueSession・閉じる（#530 の WP3）: ローカルの話題は状態だけ変わり、本物の移動の列から Discord を 1 度も呼ばない。Discord の話題は今と同じに 3 回移す", async (t) => {
+  const env = setup(t, [ok("閉じました"), ok("閉じました")]);
+  const gateway = new FakeGateway({ record: ["getParentId", "moveChannel", "channelExists", "countChannelsIn", "createCategory"] });
+  for (const state of ["active", "waiting", "done"] as const) {
+    env.deps.guildSettings.setStateCategory("guild-1", state, 1, `${state}-1`);
+    gateway.alive.add(`${state}-1`);
+  }
+  gateway.parents.set("topic-1", "active-1");
+  const channelOps = new ChannelOpsQueue({
+    gateway,
+    guildSettings: env.deps.guildSettings,
+    topicSessions: env.deps.topicSessions,
+    gapMs: 0,
+    timers: { sleep: async () => {} },
+    log: (line) => env.logs.push(line),
+  });
+  const deps = { ...env.deps, channelOps };
+  const settle = async (): Promise<void> => {
+    for (let i = 0; i < 10; i++) await flush();
+    await channelOps.idle();
+  };
+  const local = "100000000000000000001";
+  deps.topicSessions.create({ channelId: local, guildId: "guild-1", title: "ローカル", categoryId: "local", place: "local" });
+  deps.turn.sessions.set(local, "session-local");
+
+  assert.equal(waitSession("guild-1", local, deps), "waited");
+  await settle();
+  assert.equal(deps.topicSessions.get(local)?.state, "waiting");
+  assert.equal(continueSession("guild-1", local, deps), "continued");
+  await settle();
+  assert.equal(deps.topicSessions.get(local)?.state, "active");
+  assert.deepEqual(await closeSession("guild-1", local, deps, env.onAccepted), { result: "finalized", summary: "閉じました" });
+  await settle();
+  assert.equal(deps.topicSessions.get(local)?.state, "done");
+  assert.equal(deps.topicSessions.get(local)?.categoryId, "local");
+  assert.deepEqual(gateway.callsOf("getParentId", "moveChannel", "channelExists", "countChannelsIn", "createCategory"), []);
+
+  // Discord の話題は今と同じ
+  assert.equal(waitSession("guild-1", "topic-1", deps), "waited");
+  await settle();
+  assert.equal(continueSession("guild-1", "topic-1", deps), "continued");
+  await settle();
+  assert.deepEqual(await closeSession("guild-1", "topic-1", deps, env.onAccepted), { result: "finalized", summary: "閉じました" });
+  await settle();
+  assert.deepEqual(gateway.moves(), [
+    ["topic-1", "waiting-1"],
+    ["topic-1", "active-1"],
+    ["topic-1", "done-1"],
+  ]);
+  assert.equal(deps.topicSessions.get("topic-1")?.categoryId, "done-1");
 });
 
 test("closeSession: セッションでない・閉じているなら受け付けない。失敗は failed、候補が無ければ finalized", async (t) => {
@@ -459,6 +702,36 @@ test("startTopic（right_hand）: 仕切りは「右腕が General で始めま�
   assert.ok(light.result === "created");
   assert.equal(light.projectDir, null);
   assert.deepEqual(off.history.list(light.channelId, { limit: 10 }).map((row) => row.text), ["右腕が場所なしで始めました"]);
+});
+
+// ---- GitHub の通知の［対応］から始める（docs/plan/terminal-handover.md の H5） ----
+
+test("startTopic（github）: origin は command、最初の投稿は welcomeText、仕切りは「GitHub の通知から <名前> で始めました」、submitText に via github", async (t) => {
+  const s = await startSetup(t);
+  const result = await s.start({ title: "GitHub PR 12", text: "対応依頼", by: "github", place: { kind: "project", name: "alpha" } });
+  assert.ok(result.result === "created");
+  assert.equal(result.projectDir, "alpha");
+  assert.equal(s.topicSessions.get(result.channelId)?.origin, "command");
+  assert.deepEqual(s.gateway.sent.map((sent) => sent.text), [welcomeText("GitHub PR 12", "alpha")]);
+  assert.deepEqual(s.history.list(result.channelId, { limit: 10 }).map((row) => row.text), ["GitHub の通知から alpha で始めました"]);
+  assert.deepEqual(s.submits, [
+    { guildId: "guild-1", channelId: result.channelId, content: "対応依頼", at: NOW, source: "web", via: "github" },
+  ]);
+  assert.ok(s.logs.some((line) => line.startsWith("GitHub の通知からセッションを作りました")));
+});
+
+test("startedDividerText: github の 3 つの文。web・right_hand の文は今と同じ", () => {
+  const project = { kind: "project", name: "alpha" } as const;
+  const general = { kind: "general" } as const;
+  assert.equal(startedDividerText(project, "alpha", "github"), "GitHub の通知から alpha で始めました");
+  assert.equal(startedDividerText(general, "General", "github"), "GitHub の通知から General で始めました");
+  assert.equal(startedDividerText(general, undefined, "github"), "GitHub の通知から場所なしで始めました");
+  assert.equal(startedDividerText(project, "alpha"), "alpha で始めました");
+  assert.equal(startedDividerText(general, "General", "web"), "General で始めました");
+  assert.equal(startedDividerText(general, undefined, "web"), "場所なしで始めました");
+  assert.equal(startedDividerText(project, "alpha", "right_hand"), "右腕が alpha で始めました");
+  assert.equal(startedDividerText(general, "General", "right_hand"), "右腕が General で始めました");
+  assert.equal(startedDividerText(general, undefined, "right_hand"), "右腕が場所なしで始めました");
 });
 
 test("startTopic: seed を渡すと最初の投稿より前に seeds.set が呼ばれる。seeds が無ければ何もせずに作れる", async (t) => {

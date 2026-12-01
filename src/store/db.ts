@@ -838,6 +838,79 @@ export const MIGRATIONS: readonly string[] = [
     updated_at TEXT NOT NULL
   );
   `,
+  // v45（docs/plan/takeover.md §3.9・§5 の H1a。#341）: 取り込み。同じ session_id で確認待ち・実行中は 1 つ（cc_takeovers_active）。
+  // confirm_channel_id は確認を出した Discord のチャンネル、target_channel_id は行き先の新しいチャンネル（1 つの行だけ。cc_takeovers_target）。
+  // 本文は置かない。sessions・cc_channels・cc_sessions の定義は変えない
+  `
+  CREATE TABLE cc_takeovers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    source TEXT NOT NULL CHECK (source IN ('alive','ended')),
+    project TEXT NOT NULL,
+    guild_id TEXT NOT NULL,
+    entry TEXT NOT NULL CHECK (entry IN ('discord','web')),
+    confirm_channel_id TEXT,
+    confirm_message_id TEXT,
+    target_channel_id TEXT,
+    state TEXT NOT NULL CHECK (state IN ('awaiting_confirm','running','done','failed','cancelled')),
+    step TEXT CHECK (step IN ('check','channel','term','copy','commit')),
+    failure TEXT,
+    permission_mode TEXT NOT NULL CHECK (permission_mode IN ('default','acceptEdits','plan')),
+    terminal_mode TEXT,
+    interrupted INTEGER NOT NULL DEFAULT 0,
+    note_pending INTEGER NOT NULL DEFAULT 0,
+    effects_at TEXT,
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL, finished_at TEXT,
+    CHECK ((entry = 'discord') = (confirm_channel_id IS NOT NULL)),
+    CHECK (confirm_message_id IS NULL OR confirm_channel_id IS NOT NULL),
+    CHECK (state <> 'done' OR target_channel_id IS NOT NULL)
+  );
+  CREATE UNIQUE INDEX cc_takeovers_active ON cc_takeovers(session_id) WHERE state IN ('awaiting_confirm','running');
+  CREATE UNIQUE INDEX cc_takeovers_target ON cc_takeovers(target_channel_id) WHERE target_channel_id IS NOT NULL;
+  `,
+  // v46（docs/plan/terminal-handover.md §3.2。#428 の H5）: GitHub の［対応］で作った話題。スレッド → 話題のチャンネル（同じスレッドは新しい行が勝つ）。
+  // 本文・題名・リポジトリ名は置かない。github_handoffs（v21 の古い表）とは別の表。ほかの表は変えない
+  `
+  CREATE TABLE github_topics (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    notification_id INTEGER NOT NULL,
+    thread_id TEXT NOT NULL,
+    channel_id TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX github_topics_thread ON github_topics(thread_id, id);
+  `,
+  // v47（docs/plan/models.md §4。#451）: 話題のモデル。sessions.model は完全な ID（NULL = 全体の既定に従う。今ある行は NULL）。
+  // place_settings は場所（general か p:<名前>）ごとの担当の表示名と既定のモデル（agent/models.ts の key）。usage_log.model は実際に渡したモデルの ID
+  `
+  ALTER TABLE sessions ADD COLUMN model TEXT;
+  CREATE TABLE place_settings (
+    place TEXT PRIMARY KEY,
+    label TEXT,
+    model TEXT,
+    updated_at TEXT NOT NULL
+  );
+  ALTER TABLE usage_log ADD COLUMN model TEXT;
+  `,
+  // v48（#507）: 話題のピン留め。会話（チャンネル）ごとに 1 行で、position の小さい順に並べる（TopicPinStore）。
+  // 上限は API が見る。完了・削除で行は消さない（GET /api/topics の pins に出ないだけ）。ほかの表は変えない
+  `
+  CREATE TABLE topic_pins (
+    channel_id TEXT PRIMARY KEY,
+    position INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  `,
+  // v49（#530。docs/plan/personas-web-antigravity.md §3.1・§3.2 の WP1）: 話題と入口の場所。place は discord（Discord のチャンネル）か
+  // local（Web だけの人格の、Discord に何も作らない場所）。今ある行はすべて discord。local_ids はローカルの番号を作る連番
+  // （store/local-places.ts の LocalIdStore。番号を取ったら行は消し、AUTOINCREMENT の番号だけを残す）。ほかの表は変えない
+  `
+  ALTER TABLE sessions ADD COLUMN place TEXT NOT NULL DEFAULT 'discord' CHECK (place IN ('discord', 'local'));
+  ALTER TABLE persona_channels ADD COLUMN place TEXT NOT NULL DEFAULT 'discord' CHECK (place IN ('discord', 'local'));
+  CREATE TABLE local_ids (
+    id INTEGER PRIMARY KEY AUTOINCREMENT
+  );
+  `,
 ];
 
 function userVersion(db: DatabaseSync): number {

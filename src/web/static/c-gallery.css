@@ -61,6 +61,16 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-3);
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+
+/* 板の上に載る部品（切り替え）の見本の地。本番は見出しの板の上 */
+.c-gallery-plate {
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--surface);
 }
 
 .c-gallery-narrow {
@@ -72,12 +82,12 @@
   color: var(--text-secondary);
 }
 
-/* 一覧・下のバーの見本の入れ物（高さは決めない。一覧が全部見える） */
+/* 一覧・下のバーの見本の入れ物（高さは決めない。一覧が全部見える。幅は見本だけの --c-gallery-pane-w） */
 .c-gallery-pane {
   display: flex;
   flex-direction: column;
   width: 100%;
-  max-width: var(--c-hand-w);
+  max-width: var(--c-gallery-pane-w);
   border: var(--border-width) solid var(--border);
   background: var(--surface);
 }
@@ -97,4 +107,69 @@
 .c-gallery-top-list {
   width: var(--c-list-w);
   max-width: none;
+}
+
+/* 会話の見本の入れ物（列の幅いっぱい。地は席と同じ --surface） */
+.c-gallery-talk {
+  box-sizing: border-box;
+  width: 100%;
+  border: var(--border-width) solid var(--border);
+  background: var(--surface);
+}
+
+/* 入力欄の見本の入れ物（列の幅いっぱい。地は席と同じ --surface）。narrow は幅 320 */
+.c-gallery-composer {
+  box-sizing: border-box;
+  width: 100%;
+  border: var(--border-width) solid var(--border);
+  background: var(--surface);
+}
+
+.c-gallery-composer-narrow {
+  width: calc(var(--space-7) * 10);
+  max-width: 100%;
+}
+
+/* カードの見本の入れ物（列の幅いっぱい。地は席と同じ --surface）。narrow は幅 320 */
+.c-gallery-cards {
+  box-sizing: border-box;
+  width: 100%;
+  padding: var(--space-3);
+  border: var(--border-width) solid var(--border);
+  background: var(--surface);
+}
+
+.c-gallery-cards-narrow {
+  width: calc(var(--space-7) * 10);
+  max-width: 100%;
+}
+
+/* 流れの列と上の帯の見本の入れ物（列の幅いっぱい。地は列の間の台と同じ地（--bg）） */
+.c-gallery-deck {
+  box-sizing: border-box;
+  width: 100%;
+  border: var(--border-width) solid var(--border);
+  background: var(--bg);
+}
+
+/* 帯は 640px 以上でだけ出るので、スマホの幅でも縮めずに横に送る（幅は見出しの見本の一番きつい幅と同じ） */
+.c-gallery-band {
+  width: var(--c-top-full-min);
+}
+
+/* 帯の中の流れの列の見本（#507）: 入れ物は中身の幅（3 列が --c-deck-col-w で並ぶ）。包み（.c-gallery-slide）の中で横に送る */
+.c-gallery-strip {
+  width: max-content;
+}
+
+/* 操作の付いた列も、スマホの幅で項目のリンクが［対応］に押し潰されないよう、帯の幅より縮めずに横に送る */
+.c-gallery-deck-ops {
+  min-width: var(--c-top-full-min);
+}
+
+/* スマホの帯と下のバーと 1 列ずつの横送り（D2）の枠。外側がスマホの幅（390）で、見本の列より広ければ包みの中で横に送る */
+.c-gallery-phone {
+  box-sizing: border-box;
+  max-width: none;
+  width: calc(var(--c-gallery-pane-w) + var(--space-6) + var(--space-1) + 2 * var(--border-width));
 }

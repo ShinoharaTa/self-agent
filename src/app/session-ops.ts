@@ -1,12 +1,14 @@
 // セッションの操作（作る・待ちにする・進行中に戻す・閉じる・会話を新しくする）の本体。Discord のコマンド・ボタン（commands/）と Web UI が共有する。
 // 応答（interaction への返信・保留）は呼び出し側が行い、ここは結果の種類を返す。保留が要る操作は、受け付けた（断らない）と決まった時点で onAccepted を呼ぶ
 import { removeNodeModules } from "../agent/disk.ts";
+import { type ModelChoice, modelLine, resolveModelKey } from "../agent/models.ts";
 import { type CcPlaces, ensureGeneralDir, projectDir as verifiedProjectDir } from "../cc/starter.ts";
 import { DEFAULT_PERSONA_ID, type PersonaConfig } from "../config.ts";
 import { normalizeChannelName } from "../discord/channel-name.ts";
 import { escapeDiscordText } from "../discord/escape.ts";
 import { type HistoryStore, recordHistory } from "../store/history.ts";
 import type { ChannelSeedStore } from "../store/channel-seeds.ts";
+import type { PlaceSettingStore } from "../store/place-settings.ts";
 import type { SummaryChannelKind } from "../store/inbox-summaries.ts";
 import type { CloseDraft, TopicSession, TopicSessionOrigin } from "../store/topic-sessions.ts";
 import { findStateCategory } from "./categories.ts";
@@ -70,12 +72,17 @@ export function sessionTopic(title: string, owner?: SessionOwner, projectDir?: s
   return projectDir === undefined ? title : `${title}（${projectDir}）`;
 }
 
-/** 最初の投稿。プロジェクトのセッションならその装備と許可の答え方の 1 行を足す（名前の `_` などの Markdown は無効にする） */
-export function welcomeText(title: string, projectDir?: string): string {
+/**
+ * 最初の投稿。プロジェクトのセッションならその装備と許可の答え方の 1 行を足す（名前の `_` などの Markdown は無効にする）。
+ * model（完全な ID）があれば最後にモデルの 1 行を足す
+ */
+export function welcomeText(title: string, projectDir?: string, model?: string): string {
   const head = `セッション「${title}」を始めました。ここで話しかけてください。`;
-  return projectDir === undefined
-    ? head
-    : `${head}\nプロジェクト: ${escapeDiscordText(projectDir)}。このチャンネルの発言は Claude Code と同じ装備（CLAUDE.md・skills・Bash）で動き、許可はここのボタンか Web で答えます`;
+  const body =
+    projectDir === undefined
+      ? head
+      : `${head}\nプロジェクト: ${escapeDiscordText(projectDir)}。このチャンネルの発言は Claude Code と同じ装備（CLAUDE.md・skills・Bash）で動き、許可はここのボタンか Web で答えます`;
+  return model === undefined ? body : `${body}\n${modelLine(model)}`;
 }
 
 /**
@@ -94,28 +101,59 @@ export function checkSessionProject(name: string, gate: ProjectSessionGate): Pro
   return { ok: true, projectDir: name };
 }
 
-export type NewSessionResult = { result: "not_set_up" } | { result: "created"; channelId: string };
+/** 場所の既定の鍵（place_settings.place。docs/plan/models.md §4）。projectDir が無い・General なら general、ほかは p:<名前>（app/topics.ts の groupKeyOf と同じ規則） */
+export function placeKeyOf(projectDir: string | undefined, generalDir: string | undefined): string {
+  return projectDir === undefined || projectDir === generalDir ? "general" : `p:${projectDir}`;
+}
+
+export type TopicModelInput = {
+  /** 明示のモデルの key（/new の model・session_open の model・POST /api/topics の model） */
+  key?: string;
+  /** 足した人格の話題か（人格の話題にはモデルを付けない） */
+  persona: boolean;
+  projectDir: string | undefined;
+  generalDir: string | undefined;
+  placeSettings: Pick<PlaceSettingStore, "get"> | undefined;
+};
 
 /**
- * 空きのある進行中カテゴリにセッション用のチャンネルを作り、sessions に保存する。/setup 前（進行中カテゴリが無い）なら何もしない。
- * origin は作られ方（/new・ホームパネルは command、#inbox・#<NAME> の session_open は inbox）。
- * owner は作る人格（チャンネルの持ち主。省略は既定の人格）。足した人格ならチャンネル名に `<NAME>-` を付け、topic に表示名を添える
+ * 話題のモデルを決める（docs/plan/models.md §3）: 人格の話題 → 無し、明示の key → 場所の既定の key → 無し（全体の既定に従う）。
+ * 一覧に無い key は無いものとして次へ進む。投げない（placeSettings.get の例外だけはそのまま投げる）
  */
-export async function createTopicSession(
+export function resolveTopicModel(input: TopicModelInput): ModelChoice | undefined {
+  if (input.persona) return undefined;
+  if (input.key !== undefined) {
+    const picked = resolveModelKey(input.key);
+    if (picked !== undefined) return picked;
+  }
+  const placed = input.placeSettings?.get(placeKeyOf(input.projectDir, input.generalDir))?.model;
+  return placed === null || placed === undefined ? undefined : resolveModelKey(placed);
+}
+
+/** created の model は sessions.model に置いた完全な ID（無ければ欄ごと無い） */
+export type NewSessionResult = { result: "not_set_up" } | { result: "created"; channelId: string; model?: string };
+
+/** /setup 前か（サーバーの設定の行か、最初の進行中カテゴリが無い）。createTopicChannel と createTopicSession のローカルの枝で同じ条件 */
+function isNotSetUp(guildId: string, guildSettings: NewSessionDeps["guildSettings"]): boolean {
+  return guildSettings.get(guildId) === undefined || guildSettings.getStateCategory(guildId, "active", FIRST_ORDINAL) === undefined;
+}
+
+/** createTopicChannel の結果（created は作ったチャンネルとその親の進行中カテゴリ） */
+export type NewTopicChannelResult = { result: "not_set_up" } | { result: "created"; channelId: string; categoryId: string };
+
+/**
+ * 空きのある進行中カテゴリにセッション用のチャンネルを作る（sessions の行は作らない。createTopicSession の前半と、取り込み（docs/plan/takeover.md §3.1））。
+ * /setup 前（進行中カテゴリが無い）なら何もしない。名前・topic・親は createTopicSession と同じ。owner・projectDir は createTopicSession と同じ意味
+ */
+export async function createTopicChannel(
   guildId: string,
   title: string,
-  deps: Pick<NewSessionDeps, "gateway" | "guildSettings" | "topicSessions" | "log">,
-  origin: TopicSessionOrigin = "command",
+  deps: Pick<NewSessionDeps, "gateway" | "guildSettings" | "log">,
   owner?: SessionOwner,
   projectDir?: string,
-): Promise<NewSessionResult> {
-  const { gateway, guildSettings, topicSessions, log } = deps;
-  if (
-    guildSettings.get(guildId) === undefined ||
-    guildSettings.getStateCategory(guildId, "active", FIRST_ORDINAL) === undefined
-  ) {
-    return { result: "not_set_up" };
-  }
+): Promise<NewTopicChannelResult> {
+  const { gateway, guildSettings } = deps;
+  if (isNotSetUp(guildId, guildSettings)) return { result: "not_set_up" };
   const categoryId = await findStateCategory(guildId, "active", deps);
   // name は作成時にだけ設定する。topic は場所の付け替え（topic-move.ts）で書き換える
   const channelId = await gateway.createTextChannel(guildId, {
@@ -123,6 +161,46 @@ export async function createTopicSession(
     parentId: categoryId,
     topic: sessionTopic(title, owner, projectDir),
   });
+  return { result: "created", channelId, categoryId };
+}
+
+/**
+ * 空きのある進行中カテゴリにセッション用のチャンネルを作り、sessions に保存する。/setup 前（進行中カテゴリが無い）なら何もしない。
+ * origin は作られ方（/new・ホームパネルは command、#inbox・#<NAME> の session_open は inbox）。
+ * owner は作る人格（チャンネルの持ち主。省略は既定の人格）。足した人格ならチャンネル名に `<NAME>-` を付け、topic に表示名を添える。
+ * model はその話題のモデル（完全な ID。省略は NULL）。
+ * owner が場所がローカルの人格（deps.localPlaces の述語。既定の人格は見ない）なら、Discord を呼ばずにローカルの番号で sessions に保存する
+ * （docs/plan/personas-web-antigravity.md §3.1）
+ */
+export async function createTopicSession(
+  guildId: string,
+  title: string,
+  deps: Pick<NewSessionDeps, "gateway" | "guildSettings" | "topicSessions" | "log" | "localPlaces">,
+  origin: TopicSessionOrigin = "command",
+  owner?: SessionOwner,
+  projectDir?: string,
+  model?: string,
+): Promise<NewSessionResult> {
+  const { topicSessions, log, localPlaces } = deps;
+  if (owner !== undefined && owner.id !== DEFAULT_PERSONA_ID && localPlaces?.isLocalPersona(owner.id) === true) {
+    if (isNotSetUp(guildId, deps.guildSettings)) return { result: "not_set_up" };
+    // 番号はトランザクションの外で取る（LocalIdStore.next）。Discord に何も作らないので、保存の失敗はそのまま投げる
+    const channelId = localPlaces.ids.next();
+    topicSessions.create({
+      channelId,
+      guildId,
+      title,
+      categoryId: "local",
+      origin,
+      persona: owner.id,
+      place: "local",
+      ...(model === undefined ? {} : { model }),
+    });
+    return { result: "created", channelId };
+  }
+  const created = await createTopicChannel(guildId, title, deps, owner, projectDir);
+  if (created.result === "not_set_up") return created;
+  const { channelId, categoryId } = created;
   try {
     // プロジェクトのセッションの project_dir・permission_mode（default 固定。docs/plan/unify.md §5.1）も同じ INSERT で書く
     topicSessions.create({
@@ -133,6 +211,7 @@ export async function createTopicSession(
       origin,
       ...(owner === undefined ? {} : { persona: owner.id }),
       ...(projectDir === undefined ? {} : { projectDir, permissionMode: "default" as const }),
+      ...(model === undefined ? {} : { model }),
     });
   } catch (error) {
     // チャンネルだけが Discord に残る。手で消せるよう、ログにチャンネル ID を出す（ログ方針の例外）
@@ -151,17 +230,23 @@ export type OpenTopicSessionResult = { result: "empty_title" } | NewSessionResul
  * 空白だけの題名は作らない（empty_title。onAccepted は呼ばない）→ onAccepted → /setup と同じキューで作成 → 最初の投稿（チャンネルの持ち主の Bot。失敗は log だけ）。
  * via は log の主語（「/new で」など）。owner は作る人格（省略は既定の人格）。projectDir はプロジェクトのセッションのプロジェクト
  * （checkSessionProject を通った名前。owner とは同時に渡さない）。
- * options の origin は作られ方（省略は command）、welcome は最初の投稿（省略は welcomeText）、onCreated は作った直後（キューの中・最初の投稿より前）に呼ぶ
+ * options の origin は作られ方（省略は command）、welcome は最初の投稿（決めたモデルの完全な ID を受ける。省略は welcomeText）、
+ * onCreated は作った直後（キューの中・最初の投稿より前）に呼ぶ、model は明示のモデルの key（resolveTopicModel で場所の既定と合わせて決める）
  */
 export async function openTopicSession(
   guildId: string,
   rawTitle: string,
   owner: SessionOwner | undefined,
-  deps: Pick<NewSessionDeps, "gateway" | "personas" | "guildSettings" | "topicSessions" | "queue" | "log">,
+  deps: Pick<NewSessionDeps, "gateway" | "personas" | "guildSettings" | "topicSessions" | "queue" | "log" | "projectSessions" | "placeSettings" | "localPlaces">,
   via: string,
   onAccepted?: () => Promise<void>,
   projectDir?: string,
-  options?: { origin?: TopicSessionOrigin; welcome?: string; onCreated?: (channelId: string) => void },
+  options?: {
+    origin?: TopicSessionOrigin;
+    welcome?: (model: string | undefined) => string;
+    onCreated?: (channelId: string) => void;
+    model?: string;
+  },
 ): Promise<OpenTopicSessionResult> {
   const { gateway, personas, queue, log } = deps;
   // 空白だけの題名は Discord の min_length・必須の検証を通ってしまうので、ここで弾く
@@ -169,9 +254,17 @@ export async function openTopicSession(
   if (title === "") return { result: "empty_title" };
   // Discord への作成が複数回ありうるので、呼び出し側はここで保留する
   await onAccepted?.();
+  // チャンネルを作る前に決める（投げたらチャンネルはできない）
+  const chosen = resolveTopicModel({
+    key: options?.model,
+    persona: owner !== undefined,
+    projectDir,
+    generalDir: deps.projectSessions?.places.generalDir,
+    placeSettings: deps.placeSettings,
+  });
   // 同時に走ると空きの数え方がずれるので、/setup と同じ key で 1 つずつ実行する
   const result = await queue.run(layoutQueueKey(guildId), async () => {
-    const created = await createTopicSession(guildId, title, deps, options?.origin ?? "command", owner, projectDir);
+    const created = await createTopicSession(guildId, title, deps, options?.origin ?? "command", owner, projectDir, chosen?.model);
     if (created.result === "created") options?.onCreated?.(created.channelId);
     return created;
   });
@@ -180,14 +273,20 @@ export async function openTopicSession(
   log(
     `${via}セッションを作りました（guild=${guildId}${owner === undefined ? "" : `、人格 ${owner.id}`}${projectDir === undefined ? "" : "、プロジェクトのセッション"}）`,
   );
+  const opened = { ...result, ...(chosen === undefined ? {} : { model: chosen.model }) };
+  // ローカルの話題には最初の投稿をしない（履歴に残すかは WP4）。personas が無いと既定の Bot に落ちるので、gatewayFor 任せにせず行の place で見る
+  if (deps.topicSessions.get(result.channelId)?.place === "local") return opened;
   try {
     // 最初の投稿はチャンネルの持ち主の Bot が行う（足した人格のセッションはその人格の Bot）
-    await (personas?.gatewayFor(result.channelId) ?? gateway).send(result.channelId, options?.welcome ?? welcomeText(title, projectDir));
+    await (personas?.gatewayFor(result.channelId) ?? gateway).send(
+      result.channelId,
+      options?.welcome?.(chosen?.model) ?? welcomeText(title, projectDir, chosen?.model),
+    );
   } catch (error) {
     // チャンネルと DB の行はできているので、失敗の返信にはしない
     log(`セッションの最初の投稿に失敗しました: ${describeError(error)}`);
   }
-  return result;
+  return opened;
 }
 
 // ---- 話題を始める（POST /api/topics。docs/plan/web-ui-v3.md §5・§11 の M4） ----
@@ -218,8 +317,11 @@ export type StartTopicInput = {
   title?: string;
   text?: string;
   place: StartTopicPlace;
-  /** 誰が始めたか（log の主語・仕切り・最初の投稿・origin）。right_hand は #inbox のエージェント（docs/plan/web-ui-v3.md §4） */
-  by: "web" | "right_hand";
+  /**
+   * 誰が始めたか（log の主語・仕切り・最初の投稿・origin）。right_hand は #inbox のエージェント（docs/plan/web-ui-v3.md §4）、
+   * github は GitHub の通知の［対応］（app/github-topics.ts。docs/plan/terminal-handover.md の H5）
+   */
+  by: "web" | "right_hand" | "github";
   at: Date;
   /** 持ち主の人格（足した人格の入口から）。あるときは place を見ず、その人格の軽いセッションを作る */
   owner?: SessionOwner;
@@ -227,6 +329,8 @@ export type StartTopicInput = {
   seed?: string;
   /** 頼んだチャンネルの名前（# なし）。by が right_hand のときの最初の投稿に使う。省略は "inbox" */
   from?: string;
+  /** モデルの key（呼ぶ側が resolveModelKey で確かめた物）。省略は場所の既定 */
+  model?: string;
 };
 export type StartTopicResult =
   | { result: "empty" }
@@ -243,8 +347,10 @@ export type StartTopicResult =
       projectDir: string | null;
       /** started: 最初のターンを受け付けた・none: 一言が無い・failed: 受け付けられなかった（話題は作ってある） */
       turn: "started" | "none" | "failed";
+      /** sessions.model に置いた完全な ID（無ければ欄ごと無い） */
+      model?: string;
     };
-export type StartTopicDeps = Pick<NewSessionDeps, "gateway" | "personas" | "guildSettings" | "topicSessions" | "queue" | "log"> & {
+export type StartTopicDeps = Pick<NewSessionDeps, "gateway" | "personas" | "guildSettings" | "topicSessions" | "queue" | "log" | "placeSettings" | "localPlaces"> & {
   history: Pick<HistoryStore, "add"> | undefined;
   submitText: Handler["submitText"];
   /** SELF_AGENT_CC=1 のときだけ。places には generalDir が入っている */
@@ -253,8 +359,15 @@ export type StartTopicDeps = Pick<NewSessionDeps, "gateway" | "personas" | "guil
   seeds?: Pick<ChannelSeedStore, "set">;
 };
 
-/** 話題を始めたときの仕切りの文（純関数）。projectDir が undefined なら場所なし（軽いセッション）。by が right_hand なら頭に「右腕が」を付ける */
-export function startedDividerText(place: StartTopicPlace, projectDir: string | undefined, by: "web" | "right_hand" = "web"): string {
+/**
+ * 話題を始めたときの仕切りの文（純関数）。projectDir が undefined なら場所なし（軽いセッション）。by が right_hand なら頭に「右腕が」、
+ * github なら「GitHub の通知から」を付ける
+ */
+export function startedDividerText(place: StartTopicPlace, projectDir: string | undefined, by: "web" | "right_hand" | "github" = "web"): string {
+  if (by === "github") {
+    if (projectDir === undefined) return "GitHub の通知から場所なしで始めました";
+    return place.kind === "project" ? `GitHub の通知から ${place.name} で始めました` : "GitHub の通知から General で始めました";
+  }
   if (by === "right_hand") {
     if (projectDir === undefined) return "右腕が場所なしで始めました";
     return place.kind === "project" ? `右腕が ${place.name} で始めました` : "右腕が General で始めました";
@@ -263,15 +376,16 @@ export function startedDividerText(place: StartTopicPlace, projectDir: string | 
   return place.kind === "project" ? `${place.name} で始めました` : "General で始めました";
 }
 
-/** by が right_hand のときの最初の投稿（welcomeText の後ろに 1 行足す） */
-export function rightHandWelcomeText(title: string, from: string, projectDir?: string): string {
-  return `${welcomeText(title, projectDir)}\n#${from} の話の続きです。`;
+/** by が right_hand のときの最初の投稿（welcomeText の後ろに 1 行足す。モデルの行はその前） */
+export function rightHandWelcomeText(title: string, from: string, projectDir?: string, model?: string): string {
+  return `${welcomeText(title, projectDir, model)}\n#${from} の話の続きです。`;
 }
 
 /**
  * 話題を始める（場所・題名・最初の一言。種類は選ばせない）。既定の人格・origin command。応答はせず結果の種類を返す。
  * General は使えれば（連携・共有の link・ディレクトリ）プロジェクトのセッション、使えなければ軽いセッション。プロジェクトは使えなければ断る。
  * owner があれば場所を見ずにその人格の軽いセッション。by が right_hand なら origin inbox・最初の投稿に頼んだチャンネル・最初の一言は via right_hand。
+ * by が github なら origin command・最初の投稿は welcomeText のまま・最初の一言は via github。
  * seed があれば作った直後（最初の投稿より前）に seeds へ入れる（seeds が無い・入れられないときは log だけで話題は作る）。
  * 作った後に仕切りを 1 行書き、一言があれば submitText で最初のターンを入れる（受け付けられなくても話題は残す）。
  * 投げた例外は握らない。log に題名・本文・チャンネル ID・プロジェクトの名前・パスを出さない
@@ -318,11 +432,17 @@ export async function startTopic(input: StartTopicInput, deps: StartTopicDeps): 
     title,
     input.owner,
     deps,
-    rightHand ? "右腕から" : "Web から",
+    rightHand ? "右腕から" : input.by === "github" ? "GitHub の通知から" : "Web から",
     undefined,
     projectDir,
     {
-      ...(rightHand ? { origin: "inbox" as const, welcome: rightHandWelcomeText(title, input.from ?? "inbox", projectDir) } : {}),
+      ...(rightHand
+        ? {
+            origin: "inbox" as const,
+            welcome: (model: string | undefined) => rightHandWelcomeText(title, input.from ?? "inbox", projectDir, model),
+          }
+        : {}),
+      ...(input.model === undefined ? {} : { model: input.model }),
       ...(seed === undefined ? {} : { onCreated: (created: string) => putSeed(created, seed) }),
     },
   );
@@ -352,12 +472,19 @@ export async function startTopic(input: StartTopicInput, deps: StartTopicDeps): 
       content: text,
       at: input.at,
       source: "web",
-      ...(rightHand ? { via: "right_hand" as const } : {}),
+      ...(rightHand ? { via: "right_hand" as const } : input.by === "github" ? { via: "github" as const } : {}),
     });
     turn = submitted.result === "accepted" ? "started" : "failed";
     if (turn === "failed") deps.log(`話題は作りましたが、最初の一言を送れませんでした（${submitted.result}）`);
   }
-  return { result: "created", channelId, title, projectDir: projectDir ?? null, turn };
+  return {
+    result: "created",
+    channelId,
+    title,
+    projectDir: projectDir ?? null,
+    turn,
+    ...(opened.model === undefined ? {} : { model: opened.model }),
+  };
 }
 
 // ---- 待ちにする・進行中に戻す（/wait・[続ける]） ----

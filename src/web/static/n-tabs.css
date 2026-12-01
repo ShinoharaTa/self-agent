@@ -1,0 +1,76 @@
+/* 新しい入口の下のタブ（n-tabs.js。docs/plan/web-ui-home.md §4.5 の N0b）。数と色は n-tokens.css のトークンだけ */
+.n-tabs {
+  display: flex;
+  gap: var(--s0);
+  padding: var(--s0) calc(var(--gr) - var(--s2)) calc(var(--s1) + var(--safe-b)) calc(var(--gl) - var(--s2));
+  box-shadow: var(--rule-top);
+  background: var(--ground);
+}
+
+/* 5 つが幅 320 でも並ぶ（1 つ分 ≒ 60。5 字の名前がぎりぎりなので字の間を詰める） */
+.n-tab {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: var(--h-tab);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s0);
+  font-size: var(--t-xs);
+  letter-spacing: 0;
+  color: var(--mute);
+  border-radius: var(--r1);
+  position: relative;
+  white-space: nowrap;
+  transition: background-color var(--d-fast), transform var(--d-fast) var(--eo), color var(--d-fast);
+}
+
+.n-tab:active {
+  transform: scale(.95);
+  background: var(--surface-2);
+}
+
+.n-tab-i {
+  height: var(--i-tab);
+  display: grid;
+  place-items: center;
+}
+
+.n-tab[aria-current="page"] {
+  color: var(--ink);
+}
+
+/* 今のタブの印（上の短い線） */
+.n-tab[aria-current="page"]::before {
+  content: "";
+  position: absolute;
+  top: var(--s0);
+  left: calc(50% - var(--mark-w) / 2);
+  width: var(--mark-w);
+  height: var(--mark-h);
+  border-radius: var(--mark-h);
+  background: var(--ink);
+}
+
+/* あなたの番の数の札（アイコンの所） */
+.n-tab-pn {
+  min-width: var(--w-pn);
+  height: var(--i-tab);
+  padding: 0 var(--s2);
+  border-radius: var(--r0);
+  background: var(--ink);
+  color: var(--ground);
+  font-size: var(--t-b);
+  font-weight: 700;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+}
+
+/* タスク・通知の名前の後ろの数 */
+.n-tab-c {
+  color: var(--ink);
+  font-weight: 700;
+  margin-left: var(--s1);
+}

@@ -1,10 +1,15 @@
-// 部品の見本のページ（/static/gallery.html。docs/plan/web-ui-components.md §9 の K1〜K4）。部品の状態を並べ、ui-shots が撮る。
+// 部品の見本のページ（/static/gallery.html。docs/plan/web-ui-components.md §9 の K1〜K6 と、端末のセッションの札）。部品の状態を並べ、ui-shots が撮る。
 // 認証の前に配られるので、個人の情報と API の呼び出しを入れない。data-section・data-demo は ui-shots が要素を探す印（CSS では使わない）
 import { html, render, useRef, useState } from "./c-lib.js";
 import { Badge, Button, Empty, Field, IconButton, Loading, Mark, Segmented } from "./c-atoms.js";
 import { Confirm, Sheet, Toast } from "./c-sheet.js";
 import { TopicList, YourTurn, listModel } from "./c-list.js";
 import { BottomBar, TopBar } from "./c-shell.js";
+import { TalkTimeline, parseBlocks, talkModel } from "./c-talk.js";
+import { Composer, composerModel } from "./c-composer.js";
+import { Cards } from "./c-cards.js";
+import { TermCard, termView } from "./c-term.js";
+import { Deck, DeckBand, deckModel } from "./c-deck.js";
 
 // テーマ: shell.js と同じ（localStorage の self-agent-web:theme。dark・light は data-theme、system は外して OS に合わせる。読めなければ dark）
 const THEMES = ["dark", "light", "system"];
@@ -138,9 +143,9 @@ const SEG_6 = [
 
 function Segments() {
   return html`<${Section} name="segmented" title="切り替え">
-    <div><${SegDemo} items=${SEG_2} first="talk" label="見る物" /></div>
-    <div><${SegDemo} items=${SEG_3} first="list" label="画面" /></div>
-    <div data-demo="seg-6"><${SegDemo} items=${SEG_6} first="talk" label="タブ" /></div>
+    <div class="c-gallery-plate"><${SegDemo} items=${SEG_2} first="talk" label="見る物" /></div>
+    <div class="c-gallery-plate"><${SegDemo} items=${SEG_3} first="list" label="画面" /></div>
+    <div class="c-gallery-plate" data-demo="seg-6"><${SegDemo} items=${SEG_6} first="talk" label="タブ" /></div>
   <//>`;
 }
 
@@ -242,10 +247,10 @@ const gGroup = (o) => ({ kind: "project", turns: 0, running: 0, open: 0, done: 0
 const gTurn = (kind, summary) => ({ kind, summary, since: AT, expiresAt: null });
 
 const FULL_DATA = {
-  turns: 2,
-  turnIds: ["ch:1", "ch:20"],
+  turns: 4,
+  turnIds: ["ch:1", "ch:34", "ch:35", "ch:20"],
   groups: [
-    gGroup({ key: "p:a", name: "見本のプロジェクト A", turns: 1, running: 1, open: 8, done: 3 }),
+    gGroup({ key: "p:a", name: "見本のプロジェクト A", turns: 3, running: 1, open: 13, done: 3 }),
     gGroup({ key: "p:b", name: "見本のプロジェクト B", open: 1, done: 60 }),
     gGroup({ key: "p:c", name: "見本のプロジェクト C", done: 1 }),
     gGroup({ key: "p:d", name: "見本のプロジェクト D", hasTopics: false }),
@@ -253,7 +258,12 @@ const FULL_DATA = {
   ],
   topics: [
     gTopic({ id: "ch:1", title: "見本の家計の話題", mark: "turn", turn: gTurn("permission", LONG_SUMMARY) }),
+    gTopic({ id: "ch:34", title: "見本の上限で止まって待つ話題", mark: "turn", turn: gTurn("max_turns", ""), stopped: true, ended: "max_turns" }),
+    gTopic({ id: "ch:35", title: "見本の失敗して待つ話題", mark: "turn", turn: gTurn("failed", ""), stopped: true, ended: "failed" }),
     gTopic({ id: "cc:2", title: "見本の作業中の話題", mark: "running", origin: "cc" }),
+    gTopic({ id: "ch:31", title: "見本の順番待ちの話題", queued: true }),
+    gTopic({ id: "ch:32", title: "見本の上限で止まった話題", stopped: true, ended: "max_turns" }),
+    gTopic({ id: "ch:33", title: "見本の中断した話題", stopped: true, ended: "aborted" }),
     gTopic({ id: "ch:3", title: "見本の未読の話題" }),
     gTopic({ id: "ch:4", title: "見本の読んだ話題" }),
     gTopic({ id: "ch:5", title: LONG_TOPIC }),
@@ -283,6 +293,9 @@ const QUIET_DATA = {
   rightHands: [],
   cc: { enabled: true, stale: false, unreadable: false },
 };
+
+/** 右腕の行の見本（#514 の R1。本番にはまだ出していない）の data: 番でない右腕の居る静かな一覧 */
+const LIST_HAND_DATA = { ...QUIET_DATA, rightHands: [{ id: "ch:20", guildId: "g1", title: "右腕", turn: null, last: null, link: "" }] };
 
 const listState = (data, o = {}) => ({
   data,
@@ -329,6 +342,9 @@ function Lists() {
     <${ListDemo} demo="list-stale" model=${listModel(listState(QUIET_DATA, { failed: true }))} />
     <${ListDemo} demo="list-nohit" model=${listModel(listState(QUIET_DATA, { filter: "当たらない語" }))} />
     <${ListDemo} demo="list-done-loading" model=${listModel(listState(QUIET_DATA, { doneGroup: "p:a" }))} />
+    <${ListDemo} demo="list-hand" model=${listModel(listState(FULL_DATA, { handRow: true, current: "ch:6", isUnread: (channel) => channel === "3" }))} />
+    <${ListDemo} demo="list-hand-unread" model=${listModel(listState(LIST_HAND_DATA, { handRow: true, isUnread: (channel) => channel === "20" }))} />
+    <${ListDemo} demo="list-hand-none" model=${listModel(listState(QUIET_DATA, { handRow: true }))} />
   <//>`;
 }
 
@@ -358,7 +374,8 @@ const TOP_WIDE_LONG = {
 };
 /** box: 入れ物（pane は一覧と同じ、full は広い幅の見出しが全部を出せる下限の幅ちょうど、list は一覧の列の幅ちょうど） */
 const TOP_DEMOS = [
-  { demo: "top-phone-talk", variant: "phone", view: "talk", title: "日程の取得が遅い", status: { text: "あなたの番", tone: "warning" }, place: { text: "General", movable: true }, menu: true, hand: "turn" },
+  { demo: "top-phone-talk", variant: "phone", view: "talk", title: "日程の取得が遅い", status: { text: "あなたの番", tone: "warning" }, place: { text: "General", movable: true }, menu: true },
+  { demo: "top-phone-running", variant: "phone", view: "talk", title: "日程の取得が遅い", status: { text: "あなたの番", tone: "warning" }, place: { text: "General", movable: true }, menu: true },
   {
     demo: "top-phone-long",
     variant: "phone",
@@ -368,9 +385,8 @@ const TOP_DEMOS = [
     place: { text: "kakeibo-app", movable: true },
     note: "調べ物（人格）",
     menu: true,
-    hand: "unread",
   },
-  { demo: "top-phone-other", variant: "phone", view: "other", title: "設定", hand: null },
+  { demo: "top-phone-other", variant: "phone", view: "other", title: "設定" },
   { demo: "top-wide-talk", box: "full", variant: "wide", view: "talk", title: "日程の取得が遅い", status: { text: "待ち", tone: "muted" }, place: { text: "escape-mcp", movable: true }, menu: true },
   { demo: "top-wide-cc", box: "full", ...TOP_WIDE_CC },
   { demo: "top-wide-long", box: "full", ...TOP_WIDE_LONG },
@@ -384,6 +400,65 @@ const TOP_DEMOS = [
     note: "調べ物（人格）",
     place: { text: "General", movable: true },
     menu: true,
+  },
+  // プロジェクトのセッションの許可のモード（押せる形と、作業中で押せない形）
+  {
+    demo: "top-wide-mode",
+    box: "full",
+    variant: "wide",
+    view: "talk",
+    title: "README を直す",
+    place: { text: "self-agent", movable: true },
+    mode: { value: "plan", disabled: false, reason: null },
+    menu: true,
+  },
+  {
+    demo: "top-wide-mode-busy",
+    box: "full",
+    variant: "wide",
+    view: "talk",
+    title: "README を直す",
+    status: { text: "作業中", tone: "accent" },
+    place: { text: "self-agent", movable: false, reason: "担当が作業中です。終わってから変えてください" },
+    mode: { value: "default", disabled: true, reason: "担当が作業中です。終わってから変えてください" },
+    menu: true,
+  },
+  // ピン留めのボタン（#507。× の左。留めていない・留めてある・上限で押せない）
+  {
+    demo: "top-wide-pin",
+    box: "full",
+    variant: "wide",
+    view: "talk",
+    title: "日程の取得が遅い",
+    status: { text: "待ち", tone: "muted" },
+    place: { text: "escape-mcp", movable: true },
+    menu: true,
+    close: true,
+    pin: { on: false, disabled: false },
+  },
+  {
+    demo: "top-wide-pinned",
+    box: "full",
+    variant: "wide",
+    view: "talk",
+    title: "日程の取得が遅い",
+    status: { text: "待ち", tone: "muted" },
+    place: { text: "escape-mcp", movable: true },
+    menu: true,
+    close: true,
+    pin: { on: true, disabled: false },
+  },
+  {
+    demo: "top-wide-pin-full",
+    box: "full",
+    variant: "wide",
+    view: "talk",
+    title: "日程の取得が遅い",
+    status: { text: "待ち", tone: "muted" },
+    place: { text: "escape-mcp", movable: true },
+    menu: true,
+    close: true,
+    pin: { on: false, disabled: true, why: "ピン留めは 4 つまで" },
   },
   { demo: "top-wide-other", box: "full", variant: "wide", view: "other", title: "ナレッジ" },
   { demo: "top-compact-cc", box: "list", ...TOP_WIDE_CC, compact: true },
@@ -403,9 +478,11 @@ function Tops() {
   const on = {
     back: () => setResult("一覧へを押した"),
     place: () => setResult("場所を押した"),
+    mode: () => setResult("許可のモードを押した"),
     view: (value) => setResult(`切り替えた: ${value}`),
     menu: () => setResult("ほかの操作を押した"),
-    hand: () => setResult("右腕を押した"),
+    pin: () => setResult("ピン留めを押した"),
+    close: () => setResult("閉じるを押した"),
   };
   return html`<${Section} name="top" title="見出し（TopBar）">
     ${TOP_DEMOS.map(({ demo, box, ...props }) =>
@@ -417,18 +494,479 @@ function Tops() {
   <//>`;
 }
 
-const BOTTOM_ON = { list: noop, hand: noop, tab: noop, more: noop };
+const BOTTOM_ON = { list: noop, tab: noop, more: noop, page: noop };
+/** スマホの流れの列の下のバーの列（名前は列のモデルの物。数と未読の点（右腕の未読。#514）は あなたの番 だけ） */
+const deckPages = (turns, unread = false) =>
+  deckModel({ cols: 1 }).columns.map((c) => ({ id: c.id, label: c.name, count: c.id === "turn" ? turns : null, unread: c.id === "turn" && unread }));
 const WIDE_TABS = [
   { id: "tasks", title: "タスク" },
   { id: "reminders", title: "リマインド" },
 ];
 
+/** スマホの幅（外側 390）の入れ物。見本の列より広ければ包みの中で横に送る */
+function PhonePane({ demo, children }) {
+  return html`<div class="c-gallery-slide" data-demo=${demo}><div class="c-gallery-pane c-gallery-phone">${children}</div></div>`;
+}
+
 function Bottoms() {
   return html`<${Section} name="bottom" title="下のバー">
-    <${Pane} demo="bottom-phone"><${BottomBar} variant="phone" turns=${2} hand="turn" on=${BOTTOM_ON} /><//>
-    <${Pane} demo="bottom-phone-quiet"><${BottomBar} variant="phone" turns=${0} hand=${null} on=${BOTTOM_ON} /><//>
-    <${Pane} demo="bottom-phone-unread"><${BottomBar} variant="phone" turns=${120} hand="unread" on=${BOTTOM_ON} /><//>
+    <${Pane} demo="bottom-phone"><${BottomBar} variant="phone" turns=${2} on=${BOTTOM_ON} /><//>
+    <${Pane} demo="bottom-phone-quiet"><${BottomBar} variant="phone" turns=${0} on=${BOTTOM_ON} /><//>
+    <${Pane} demo="bottom-phone-unread"><${BottomBar} variant="phone" turns=${120} on=${BOTTOM_ON} /><//>
+    <${Pane} demo="bottom-phone-running"><${BottomBar} variant="phone" turns=${2} on=${BOTTOM_ON} /><//>
     <${Pane} demo="bottom-wide"><${BottomBar} variant="wide" tabs=${WIDE_TABS} on=${BOTTOM_ON} /><//>
+    <${PhonePane} demo="bottom-deck"><${BottomBar} variant="deck" pages=${deckPages(12)} page="turn" on=${BOTTOM_ON} /><//>
+    <${PhonePane} demo="bottom-deck-unread"><${BottomBar} variant="deck" pages=${deckPages(12, true)} page="turn" on=${BOTTOM_ON} /><//>
+    <${PhonePane} demo="bottom-deck-running"><${BottomBar} variant="deck" pages=${deckPages(12)} page="turn" on=${BOTTOM_ON} /><//>
+    <${PhonePane} demo="bottom-deck-quiet"><${BottomBar} variant="deck" pages=${deckPages(0)} page="feed" on=${BOTTOM_ON} /><//>
+  <//>`;
+}
+
+// ===== 会話の行（K4）。データは作り物（手順は Read src/app.ts のような形） =====
+
+const FENCE = "```";
+const TALK_MD = [
+  "# 見出し",
+  "**太字** と `code` と https://example.com/a の段落。",
+  "",
+  "- 箇条書き 1",
+  "  - 入れ子 1",
+  "  - 入れ子 2",
+  "- 箇条書き 2",
+  "",
+  "3. 番号 3",
+  "4. 番号 4",
+  "",
+  FENCE,
+  "x".repeat(200),
+  FENCE,
+  "",
+  "https://example.com/" + "a".repeat(380),
+  "",
+  "| 表 | の行 |",
+  "> 引用の行",
+].join("\n");
+
+const STEPS_4 = ["Read src/app.ts", "Grep handleTurn", "Read src/web/chat.ts", "Bash npm test"];
+const STEPS_5 = ["Read src/app.ts", "Edit src/app.ts", "Bash npm run check", "Bash npm test", "Read test/app.test.ts"];
+
+/** 手順の上限で止まった返事（［続ける］の見本の 1 行） */
+function stoppedTurn(id) {
+  return { id, kind: "agent", text: "ここまで進めました。", time: "12:45", outcome: "max_turns", steps: STEPS_4.slice(0, 3), end: "手順の上限で止まりました（12 分 34 秒・ツール 128 回）" };
+}
+
+/** 見本の行。time・name・end は fmt がそのまま返す欄 */
+const TALK_DEMOS = [
+  {
+    demo: "talk-basic",
+    turns: [
+      { id: "b1", kind: "notice", text: "セッションを開きました", time: "12:30" },
+      { id: "b6", kind: "notice", text: "場所を「kakeibo-app」に変えました。ここまでの要点:\n\n- 月ごとの集計の表を直した\n- CSV の読み込みで日付の形式が 2 つある事が分かった\n- 残り: 繰り越しの計算と、その検査\n\n続きはこの話題で話せます。", time: "12:30" },
+      { id: "b2", kind: "owner", text: "おはよう", time: "12:30" },
+      { id: "b3", kind: "agent", text: "おはようございます。", time: "12:31", outcome: "done", steps: [] },
+      { id: "b4", kind: "agent", name: "Claude Code", text: "1 つ目の返事です。", time: "12:32" },
+      { id: "b5", kind: "agent", name: "Claude Code", text: "2 つ目の返事です。", time: "12:33" },
+    ],
+  },
+  {
+    demo: "talk-steps",
+    turns: [
+      { id: "s1", kind: "agent", text: "調べました。", time: "12:30", outcome: "done", steps: STEPS_4, end: "完了（1 分 23 秒・ツール 4 回）" },
+      { id: "s2", kind: "agent", text: "直しました。", time: "12:32", outcome: "done", steps: ["Edit src/app.ts", "Bash npm test"], end: "完了（12 秒・ツール 2 回）" },
+      { id: "s3", kind: "agent", text: "ここまで進めました。", time: "12:45", outcome: "max_turns", steps: STEPS_4.slice(0, 3), end: "手順の上限で止まりました（12 分 34 秒・ツール 128 回）" },
+      { id: "s4", kind: "agent", text: "途中で失敗しました。", time: "12:46", outcome: "failed", steps: [], end: "止まりました（3 秒・ツール 0 回）" },
+      { id: "s5", kind: "agent", text: "ここで止めます。", time: "12:47", outcome: "aborted", steps: [], end: "中断しました（5 秒・ツール 1 回）" },
+    ],
+  },
+  { demo: "talk-stopped", continueKey: "p1", turns: [stoppedTurn("p1")] },
+  { demo: "talk-stopped-open", continueKey: "p2", turns: [stoppedTurn("p2")] },
+  { demo: "talk-stopped-busy", continueKey: "p3", continueBusy: true, turns: [stoppedTurn("p3")] },
+  { demo: "talk-md", turns: [{ id: "m1", kind: "agent", text: TALK_MD, time: "12:30" }] },
+  {
+    demo: "talk-run",
+    turns: [{ id: "r1", kind: "owner", text: "テストを回して", time: "12:30" }],
+    running: { steps: STEPS_5, abortable: true, text: "作業中…（1 分 5 秒・ツール 5 回）", waiting: "許可を待っています" },
+  },
+  { demo: "talk-run-empty", turns: [], running: { steps: [], abortable: false, text: "作業中…（2 秒・ツール 0 回）", waiting: "許可を待っています: mcp__long_server_name__long_server_name__long_server_name__tool_x" }, runName: () => "Claude Code" },
+  {
+    demo: "talk-edge",
+    hasMore: true,
+    turns: [
+      { id: "e1", kind: "divider", text: "ここから新しい会話" },
+      { id: "e2", kind: "owner", text: "送っている発言", time: "12:30", optimistic: true },
+      { id: "e3", kind: "owner", text: "長い発言。".repeat(120), time: "12:31" },
+    ],
+  },
+];
+
+const TALK_FMT = {
+  time: (turn) => turn.time || "",
+  label: (turn) => (turn.kind === "owner" ? "オーナー" : turn.name || "エージェント"),
+  name: (turn, prev) => (turn.name && !(prev && prev.name === turn.name) ? turn.name : null),
+  end: (turn) => turn.end || "",
+  progress: (run) => run.text,
+  waiting: (run) => run.waiting || null,
+  allLabel: (run) => "すべての手順（" + run.steps.length + "）",
+  runName: () => null,
+};
+
+/** 押した物を結果の欄に書く（手順の開閉は見本の中で覚える。見本もモデルを通して描く） */
+function Talks() {
+  const [openSteps, setOpenSteps] = useState(() => new Set(["s2", "p2"]));
+  const [runStepsOpen, setRunStepsOpen] = useState(false);
+  const [result, setResult] = useState("");
+  const on = {
+    older: () => setResult("older"),
+    toggleSteps: (id) => {
+      setOpenSteps((prev) => {
+        const next = new Set(prev);
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+        return next;
+      });
+      setResult(`steps ${id}`);
+    },
+    toggleRunSteps: () => {
+      setRunStepsOpen((v) => !v);
+      setResult("run-steps");
+    },
+    stop: () => setResult("stop"),
+    continue: (key) => setResult(`continue ${key}`),
+  };
+  return html`<${Section} name="talk" title="会話（TalkTimeline・Bubble・Steps・RunLine）">
+    ${TALK_DEMOS.map(({ demo, turns, hasMore = false, running = null, runName, continueKey = null, continueBusy = false }) => {
+      const fmt = runName ? { ...TALK_FMT, runName } : TALK_FMT;
+      const model = talkModel({ channelId: "g", turns, hasMore, running, stopping: false, continueKey, continueBusy, openSteps, runStepsOpen, fmt, on }, parseBlocks);
+      return html`<div data-demo=${demo} key=${demo}><div class="c-gallery-talk"><${TalkTimeline} model=${model} on=${on} /></div></div>`;
+    })}
+    <p class="c-gallery-result">${result}</p>
+  <//>`;
+}
+
+const COMPOSER_NOTE = "Discord で発言したのと同じ経路で 1 ターン動きます。返事はここと Discord の両方に出ます";
+const COMPOSER_ONE = "明日の朝でお願いします";
+/** 入力欄の見本（count は送る本文の字数のつもりの数。near・over は本文を短くして字数だけ渡す） */
+const COMPOSER_DEMOS = [
+  { demo: "empty", text: "" },
+  { demo: "one", text: COMPOSER_ONE },
+  { demo: "three", text: "読みました。\n明日の朝に直します。\n終わったら知らせます。" },
+  { demo: "eight", text: Array.from({ length: 8 }, (_v, i) => `${i + 1} 行目`).join("\n") },
+  { demo: "long-line", text: "abcdefghij".repeat(20) },
+  { demo: "near", text: COMPOSER_ONE, count: 1701 },
+  { demo: "over", text: COMPOSER_ONE, count: 1901 },
+  { demo: "sending", text: COMPOSER_ONE, sending: true },
+  { demo: "narrow", text: COMPOSER_ONE, narrow: true },
+  // 送った本文の帯（Claude Code のチャンネル）
+  { demo: "sent-done", text: "", sent: { id: 12, text: "本文 #12: 届けました・返事が来ました", tone: "done" } },
+  { demo: "sent-warning", text: "", sent: { id: 13, text: "本文 #13: 入力待ちにならなかったため、届けるのをやめました", tone: "warning" } },
+  { demo: "sent-cancel", text: "", sent: { id: 14, text: "本文 #14: 届け待ち。入力待ちになったら届けます", tone: "", cancel: true } },
+];
+const COMPOSER_ON = { input: noop, send: noop, cancel: noop };
+
+/** 見本の欄に、要素が来たときに 1 回だけ本文を入れる ref（見本ごとに 1 つの同じ関数。本番は口が同じ事をする） */
+const composerRefs = new Map();
+function composerRef(demo, text) {
+  if (!composerRefs.has(demo)) {
+    const seen = new WeakSet();
+    composerRefs.set(demo, (node) => {
+      if (node && !seen.has(node)) {
+        seen.add(node);
+        node.value = text;
+      }
+    });
+  }
+  return composerRefs.get(demo);
+}
+
+function Composers() {
+  return html`<${Section} name="composer" title="会話の入力欄（Composer）">
+    ${COMPOSER_DEMOS.map(({ demo, text, count, sending = false, narrow = false, sent = null }) => {
+      const model = composerModel({ text, count: count ?? text.trim().length, max: 1900, sending, touch: false, label: "見本の話題 に送る", placeholder: "この話題に送る", note: COMPOSER_NOTE, sent });
+      const body = html`<${Composer} model=${model} on=${COMPOSER_ON} inputRef=${composerRef(demo, text)} />`;
+      return html`<div data-demo=${demo} key=${demo}>${narrow ? html`<div class="c-gallery-composer c-gallery-composer-narrow">${body}</div>` : html`<div class="c-gallery-composer">${body}</div>`}</div>`;
+    })}
+  <//>`;
+}
+
+// ===== カード（K5） =====
+const CARD_ON = { permit: noop, always: noop, task: noop, close: noop, move: noop, pick: noop, pickOther: noop, other: noop, answer: noop, dismiss: noop, cancel: noop };
+const CARD_MODE = "default（使うたびに確認）";
+const CARD_RULE = "Bash(npm run test:*)";
+const cardPerm = (o) => ({ kind: "permission", id: "p1", tool: "Bash", mode: CARD_MODE, summary: "npm test", rule: "", ruleNote: "", always: false, left: "残り 4 分 12 秒", urgent: false, busy: false, ...o });
+const cardPermRule = (o) => cardPerm({ summary: "npm run test:integration", rule: CARD_RULE, ruleNote: "見本の添え書き", ...o });
+const CARD_LONG = Array.from({ length: 14 }, (_, i) => "echo 見本の行 " + (i + 1)).join("\n");
+const CARD_SUMMARY = "見本の会話で決めた事をまとめた 1 段落目です。\n\n残っている事をまとめた 2 段落目です。";
+const CARD_TASKS = ["1. 見本の候補 A", "2. 見本の候補 B（期限 11/20）", "3. 見本の候補 C"];
+const cardClose = (o) => ({ kind: "close", id: "c1", summary: CARD_SUMMARY, tasks: CARD_TASKS, picked: [], busy: false, ...o });
+// 切れ目の無い長い字（折り返しの決まりが外れると枠からはみ出す）
+const CARD_UNBROKEN_URL = "https://example.com/" + "sample-path-without-a-break/".repeat(5) + "0123456789";
+const CARD_UNBROKEN_PLACE = "sample_project_name_without_any_break_point_".repeat(3) + "0123456789";
+const CARD_UNBROKEN_TOOL = "mcp__sample_server__" + "tool_name_without_break_".repeat(3) + "0123456789";
+const CARD_LONG_TASK = "見本の長い題の候補をここに置いて、折り返しと幅を見るための行";
+const CARD_OPTIONS = [
+  { label: "小さく直す", description: "今の形を保って、足りない所だけ直します。" },
+  { label: "作り直す", description: "部品から組み直します。時間がかかります。" },
+  { label: "あとで決める", description: "" },
+];
+const cardQ = (o) => ({ legend: "進め方", text: "どの進め方にしますか。", multi: false, options: CARD_OPTIONS, picked: [], other: false, otherText: "", ...o });
+const cardQ2 = (o) => cardQ({ legend: "問 2", text: "確かめる物を選んでください。", multi: true, options: [{ label: "単体のテスト", description: "" }, { label: "画面写し", description: "スマホと PC の両方です。" }], ...o });
+// ラジオの name は id で分かれるので、見本ごとに別の id にする（同じ name だとページの中で 1 つしか選べない）
+const cardQuestion = (o) => ({ kind: "question", id: "q1", who: "", left: "残り 4 分 12 秒", urgent: false, busy: false, ready: false, questions: [cardQ({})], ...o });
+const CARD_DEMOS = [
+  { demo: "card-perm", items: [cardPerm({})] },
+  { demo: "card-perm-rule", items: [cardPermRule({})] },
+  { demo: "card-perm-urgent", items: [cardPermRule({ always: true, left: "残り 42 秒", urgent: true })] },
+  { demo: "card-perm-busy", items: [cardPermRule({ always: true, busy: true })] },
+  { demo: "card-perm-long", items: [cardPerm({ mode: "", summary: CARD_LONG })] },
+  { demo: "card-q-one", items: [cardQuestion({ id: "q1", who: "見本のセッション ・ " + CARD_MODE })] },
+  { demo: "card-q-two", items: [cardQuestion({ id: "q2", ready: true, questions: [cardQ({ picked: ["小さく直す"] }), cardQ2({ picked: ["単体のテスト", "画面写し"] })] })] },
+  { demo: "card-q-other", items: [cardQuestion({ id: "q3", ready: true, questions: [cardQ({ other: true, otherText: "別の案を書きます" })] })] },
+  { demo: "card-q-busy", items: [cardQuestion({ id: "q4", ready: true, busy: true, questions: [cardQ({ picked: ["作り直す"] })] })] },
+  { demo: "card-q-session", items: [cardQuestion({ id: "q5", terminal: false })] },
+  { demo: "card-close", items: [cardClose({})] },
+  { demo: "card-close-picked", items: [cardClose({ picked: [1] })] },
+  { demo: "card-close-none", items: [cardClose({ tasks: [] })] },
+  { demo: "card-move", items: [{ kind: "move", id: "m1", from: "self-agent", to: "見本のプロジェクト", busy: false }] },
+  {
+    demo: "card-note",
+    items: [
+      { kind: "note", id: "wait", text: "閉じる前の要約をしています…", busy: true },
+      { kind: "note", id: "empty", text: "まだ会話はありません。下の欄か Discord で送ると始まります。" },
+      { kind: "note", id: "done", text: "完了したセッションです。発言すると進行中に戻ります。" },
+    ],
+  },
+  // 状態の行（Claude Code のチャンネル）。［やめる］の有り・無し・送っている間
+  {
+    demo: "card-status",
+    items: [
+      { kind: "status", id: "a", text: "届け待ちです。入力待ちになったら届けます", cancel: { id: 21, busy: false } },
+      { kind: "status", id: "b", text: "作業中…", cancel: null },
+      { kind: "status", id: "c", text: "作業中です。終わったら届けます", cancel: { id: 22, busy: true } },
+    ],
+  },
+  {
+    demo: "card-narrow",
+    narrow: true,
+    items: [
+      { kind: "note", id: "wait", text: "会話を新しくしています…", busy: true },
+      cardClose({ summary: CARD_SUMMARY + "\n" + CARD_UNBROKEN_URL, tasks: [1, 2, 3].map((n) => n + ". " + CARD_LONG_TASK + (n === 2 ? "（期限 11/20）" : "")) }),
+      { kind: "move", id: "m1", from: "self-agent", to: LONG_PLACE, busy: false },
+      { kind: "move", id: "m2", from: "self-agent", to: CARD_UNBROKEN_PLACE, busy: false },
+      cardPerm({ tool: CARD_UNBROKEN_TOOL, rule: "Bash(npm run test:integration -- --only 見本の長い名前のルールをここに置いて幅を見る:*)", ruleNote: "見本の添え書き" }),
+      cardQuestion({
+        id: "q5",
+        who: "見本のセッション ・ " + CARD_MODE,
+        ready: true,
+        questions: [
+          cardQ({ legend: "見本の長い見出しをここに置いて折り返しを見る", options: [...CARD_OPTIONS, { label: CARD_UNBROKEN_PLACE, description: CARD_UNBROKEN_URL }], picked: ["作り直す"] }),
+          cardQ2({ legend: CARD_UNBROKEN_PLACE, other: true, otherText: CARD_UNBROKEN_URL }),
+        ],
+      }),
+    ],
+  },
+];
+
+/** 「その他」の欄の字は、入力欄の見本と同じやり方で新しい要素に 1 回だけ入れる */
+const cardOtherRef = (demo, items) => (id, index) => {
+  const item = items.find((i) => i.kind === "question" && i.id === id);
+  const q = item && item.questions[index];
+  return composerRef(demo + ":" + id + ":" + index, q ? q.otherText : "");
+};
+
+function CardDemos() {
+  return html`<${Section} name="cards" title="カード">
+    ${CARD_DEMOS.map(({ demo, items, narrow = false }) => {
+      const body = html`<${Cards} items=${items} on=${CARD_ON} otherRef=${cardOtherRef(demo, items)} />`;
+      return html`<div data-demo=${demo} key=${demo}>${narrow ? html`<div class="c-gallery-cards c-gallery-cards-narrow">${body}</div>` : html`<div class="c-gallery-cards">${body}</div>`}</div>`;
+    })}
+  <//>`;
+}
+
+/** 札の見本の既定の生の状態（書いていない物はこれ） */
+const TERM_BASE = { title: "ログインの直し", place: "self-agent", rowState: "idle", activity: "11/20(金) 14:05", pane: true, check: null, checking: false, failed: false, phase: "idle", error: null };
+const TERM_READY = { takeable: true, state: "idle", reason: null, text: null, rcUrl: "https://claude.ai/code/demo" };
+/** 札の見本（ready・ended・busy・waiting・blocked が取り込めるかの 4 つの形、ほかは途中の形。long は幅 320 の入れ物で、題と場所に切れ目の無い字） */
+const TERM_DEMOS = [
+  { demo: "ready", raw: { check: TERM_READY } },
+  { demo: "ended", raw: { rowState: null, pane: false, activity: "11/20(金) 13:40", check: { takeable: true, state: "ended", reason: null, text: null, rcUrl: null } } },
+  { demo: "busy", raw: { rowState: "running", check: { takeable: false, state: "running", reason: "busy", text: "実行中です。終わると取り込めます", rcUrl: null } } },
+  { demo: "waiting", raw: { rowState: "waiting", check: { takeable: false, state: "waiting", reason: "waiting", text: "判断待ちです。端末か RC で答えると取り込めます", rcUrl: null } } },
+  { demo: "blocked", raw: { check: { takeable: false, state: "idle", reason: "not_in_tmux", text: "このセッションは外から終わらせません。終わらせてから取り込めます", rcUrl: null } } },
+  { demo: "checking", raw: { checking: true } },
+  { demo: "taking", raw: { check: TERM_READY, phase: "taking" } },
+  { demo: "lost", raw: { check: TERM_READY, phase: "lost" } },
+  { demo: "error", raw: { check: TERM_READY, error: "取り込めませんでした: 端末の画面が待機の状態ではありません（書きかけ・ダイアログ・操作の直後）" } },
+  { demo: "long", narrow: true, raw: { check: TERM_READY, title: "端末のセッションの題がとても長いときに札の幅からはみ出さずに折り返すかを確かめるための見本の題です。ここまでで八十字になるように字を足していきます。あと少しです" + "sample_terminal_session_title_without_any_break_point_".repeat(2) + "0123456789", place: CARD_UNBROKEN_PLACE } },
+];
+const TERM_ON = { take() {}, pane() {}, recheck() {} };
+
+/** 端末のセッションの札の見本。押しても何も起きない */
+function Terms() {
+  return html`<${Section} name="term" title="端末のセッションの札">
+    ${TERM_DEMOS.map(({ demo, raw, narrow = false }) => {
+      const body = html`<${TermCard} ...${termView({ ...TERM_BASE, ...raw })} on=${TERM_ON} />`;
+      return html`<div data-demo=${demo} key=${demo}>${narrow ? html`<div class="c-gallery-cards c-gallery-cards-narrow">${body}</div>` : html`<div class="c-gallery-cards">${body}</div>`}</div>`;
+    })}
+  <//>`;
+}
+
+// ===== 流れの列と上の帯（D1）。データは作り物 =====
+
+const DECK_DATA = {
+  ...FULL_DATA,
+  turnIds: ["ch:1", "ch:21", "ch:34", "ch:35", "ch:20"],
+  topics: [
+    ...FULL_DATA.topics,
+    gTopic({ id: "ch:21", title: "見本の判断待ちの話題", mark: "turn", turn: gTurn("waiting", "") }),
+  ],
+};
+const DECK_TASKS = [
+  { id: 1, title: "見本の期限なしのタスク", due: null, status: "open" },
+  { id: 2, title: "見本の今日のタスク", due: "2026-01-01", status: "open" },
+  { id: 3, title: "見本の先のタスク", due: "2026-01-03", status: "open" },
+  { id: 4, title: "見本の期限切れのタスク", due: "2025-12-30", status: "open" },
+];
+/** 本物（/api/reminders）の形。rule は保存した文字列か null、ruleText はその文 */
+const DECK_REMINDERS = [
+  { id: 1, text: "見本の毎朝の\nリマインド", nextAt: "2026-01-02T00:00:00Z", kind: "notify", rule: "daily@09:00", ruleText: "毎日 9:00" },
+  { id: 2, text: "見本の 1 回のリマインド", nextAt: "2026-01-01T09:00:00Z", kind: "notify", rule: null, ruleText: null },
+  { id: 3, text: "見本の平日の依頼", nextAt: "2026-01-02T03:00:00Z", kind: "prompt", rule: "weekdays@12:00", ruleText: "平日 12:00" },
+];
+const DECK_GITHUB = [
+  { id: 1, url: "https://github.com/example/sample/pull/12", title: "見本の PR", label: "レビュー依頼", level: "yellow", updatedAt: "2026-01-01T02:00:00Z", actorLogin: "sample", handoff: null },
+  { id: 2, url: "https://github.com/example/sample/issues/7", title: "", label: "", level: "white", updatedAt: "2026-01-01T01:00:00Z", actorLogin: "sample", handoff: null },
+];
+const DECK_NOTICES = [
+  { at: "2026-01-01T02:30:00Z", text: "見本の知らせ（Discord に投稿した物）", level: "info", link: "https://discord.com/channels/1/2/3" },
+  { at: "2026-01-01T00:30:00Z", text: "見本の知らせ（投稿していない物）", level: "warning", link: null },
+];
+const DECK_DAYS = { "2026-01-01": "1/1(木)", "2026-01-03": "1/3(土)", "2025-12-30": "12/30(火)" };
+const GITHUB_URL = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/(?:pull|issues)\/(\d+)/;
+
+const deckState = (o = {}) => ({
+  cols: 3,
+  current: "ch:21",
+  topics: DECK_DATA,
+  tasks: DECK_TASKS,
+  reminders: DECK_REMINDERS,
+  github: DECK_GITHUB,
+  handoff: false,
+  notices: DECK_NOTICES,
+  today: "2026-01-01",
+  isUnread: (channel) => channel === "3",
+  time: () => "12:34",
+  ago: () => "3 分前",
+  day: (d) => DECK_DAYS[d] || d,
+  oneLine: (text) => String(text).replace(/\s*[\r\n]+\s*/g, " "),
+  parts: (url) => {
+    const m = typeof url === "string" ? GITHUB_URL.exec(url) : null;
+    return m ? { repo: m[1] + "/" + m[2], number: m[3] } : null;
+  },
+  ...o,
+});
+/** 操作の見本の通知（押せる［対応］と押せない［対応］・応答待ち） */
+const DECK_GITHUB_OPS = [
+  { ...DECK_GITHUB[0], handoff: true },
+  DECK_GITHUB[1],
+  { id: 3, url: "https://github.com/example/sample/pull/15", title: "見本の応答待ちの PR", label: "", level: "yellow", updatedAt: "2026-01-01T00:00:00Z", actorLogin: "sample", handoff: true },
+];
+/** 待機が 10 件の見本（「ほか 2 件」が出る形。#505）。時刻は 1 分ずつ古く */
+const DECK_IDLE_DATA = {
+  turnIds: [],
+  groups: DECK_DATA.groups,
+  topics: Array.from({ length: 10 }, (_, i) =>
+    gTopic({ id: "ch:" + (41 + i), title: "見本の待機の話題 " + (i + 1), activityAt: new Date(Date.UTC(2026, 0, 1, 3, 0 - i)).toISOString() }),
+  ),
+  rightHands: [],
+  cc: { enabled: true, stale: false, unreadable: false },
+};
+/** 右腕の行の見本（#514 の R1。本番にはまだ出していない）の data: 番の話題が 1 つと待機が 2 つ。右腕は番でない */
+const DECK_HAND_DATA = {
+  ...DECK_IDLE_DATA,
+  turnIds: ["ch:1"],
+  topics: [FULL_DATA.topics[0], ...DECK_IDLE_DATA.topics.slice(0, 2)],
+  rightHands: [{ id: "ch:20", guildId: "g1", title: "右腕", turn: null, last: null, link: "" }],
+};
+/** 右腕の行の見本: あなたの番の列だけを 1 列で。番（列の数は右腕の番も数え、右腕を番の項目に重ねない）・未読・作業中・待機・右腕なし（列が空でも行の下に空の文） */
+const DECK_HANDS = Object.freeze([
+  { demo: "deck-hand-turn", state: { topics: { ...DECK_HAND_DATA, turnIds: ["ch:1", "ch:20"], rightHands: [{ ...DECK_HAND_DATA.rightHands[0], turn: gTurn("question", "見本の質問") }] } } },
+  { demo: "deck-hand-unread", state: { topics: DECK_HAND_DATA, isUnread: (channel) => channel === "20" } },
+  { demo: "deck-hand-running", state: { topics: DECK_HAND_DATA, isRunning: (channel) => channel === "20" } },
+  { demo: "deck-hand-idle", state: { topics: DECK_HAND_DATA } },
+  { demo: "deck-hand-none", state: { topics: { ...QUIET_DATA, topics: [] } } },
+]);
+const deckTurnOnly = (state) => {
+  const model = deckModel(state);
+  return { ...model, columns: model.columns.filter((c) => c.id === "turn") };
+};
+const DECK_ON = { open: noop, op: noop, more: noop };
+const BAND_ON = { status: noop, find: noop, start: noop, more: noop, turn: noop };
+
+/** スマホの幅の枠の操作つきの見本（タスクの列だけ。リマインドの操作の行が狭い列で 1 行に入るか） */
+const deckTasksOnly = (state) => {
+  const model = deckModel(state);
+  return { ...model, columns: model.columns.filter((c) => c.id === "tasks") };
+};
+
+/** スマホの帯の題（今いる列の名前と数）の見本: あなたの番（warning の数）・タスク（数）・通知（0 なので数なし） */
+const BAND_TITLES = Object.freeze([
+  { demo: "band-phone-turn", title: { name: "あなたの番", count: 2, tone: "warning" } },
+  { demo: "band-phone-tasks", title: { name: "タスク", count: 3 } },
+  { demo: "band-phone-feed", title: { name: "通知", count: 0 } },
+]);
+
+/** 帯と 3 つの列の見本（列は見本の幅で 3 等分。deck-idle は待機の節の「ほか n 件」。deck-empty は待機も無い形。帯に右腕は出さない（#514 の R3b）ので、広い幅の帯は band の 1 つ（同じ中身の band-running・band-no-hand は R7 で畳んだ）。
+ * band-turn は番の列が見えない間の「あなたの番 2」の帯、deck-strip は帯の中の流れの列（3 列が 300 で並び、包みの中で横に送る。#507）。band-phone・deck-paged・deck-phone-ops はスマホの幅の枠で、列は 1 列ずつ横に送る。
+ * deck-hand-* は右腕の行（#514 の R1）の あなたの番 の列だけ）。押しても何も起きない */
+function Decks() {
+  return html`<${Section} name="deck" title="流れの列と上の帯">
+    <div class="c-gallery-slide" data-demo="band">
+      <div class="c-gallery-deck c-gallery-band">
+        <${DeckBand} conn=${{ tone: "ok", label: "見本の Bot: 接続中" }} on=${BAND_ON} />
+      </div>
+    </div>
+    <div class="c-gallery-slide" data-demo="band-turn">
+      <div class="c-gallery-deck c-gallery-band">
+        <${DeckBand} conn=${{ tone: "ok", label: "見本の Bot: 接続中" }} turn=${{ count: 2 }} on=${BAND_ON} />
+      </div>
+    </div>
+    <div class="c-gallery-slide" data-demo="band-phone">
+      <div class="c-gallery-deck c-gallery-phone">
+        <${DeckBand} variant="phone" conn=${{ tone: "ok", label: "見本の Bot: 接続中" }} on=${BAND_ON} />
+      </div>
+    </div>
+    ${BAND_TITLES.map(
+      (t) => html`<div class="c-gallery-slide" key=${t.demo} data-demo=${t.demo}>
+        <div class="c-gallery-deck c-gallery-phone">
+          <${DeckBand} variant="phone" conn=${{ tone: "ok", label: "見本の Bot: 接続中" }} title=${t.title} on=${BAND_ON} />
+        </div>
+      </div>`,
+    )}
+    <div class="c-gallery-deck" data-demo="deck-3"><${Deck} model=${deckModel(deckState())} on=${DECK_ON} /></div>
+    <div class="c-gallery-slide" data-demo="deck-strip">
+      <div class="c-gallery-deck c-gallery-strip"><${Deck} model=${deckModel(deckState({ strip: true }))} on=${DECK_ON} /></div>
+    </div>
+    <div class="c-gallery-deck" data-demo="deck-idle"><${Deck} model=${deckModel(deckState({ topics: DECK_IDLE_DATA }))} on=${DECK_ON} /></div>
+    <div class="c-gallery-slide" data-demo="deck-ops">
+      <div class="c-gallery-deck c-gallery-deck-ops">
+        <${Deck} model=${deckModel(deckState({ ops: true, busy: ["task:3", "gh:3", "rem:3"], busyOp: { "rem:3": "cancel" }, github: DECK_GITHUB_OPS, handoff: true }))} on=${DECK_ON} />
+      </div>
+    </div>
+    <div class="c-gallery-deck" data-demo="deck-empty">
+      <${Deck} model=${deckModel(deckState({ topics: { ...QUIET_DATA, topics: [] }, tasks: [], reminders: [], github: [], notices: [], isUnread: () => false }))} on=${DECK_ON} />
+    </div>
+    <div class="c-gallery-deck" data-demo="deck-loading">
+      <${Deck} model=${deckModel(deckState({ topics: null, tasks: null, reminders: null, github: null, notices: null }))} on=${DECK_ON} />
+    </div>
+    <div class="c-gallery-slide" data-demo="deck-paged">
+      <div class="c-gallery-deck c-gallery-phone"><${Deck} model=${deckModel(deckState({ cols: 1, paged: true }))} on=${DECK_ON} /></div>
+    </div>
+    <div class="c-gallery-slide" data-demo="deck-phone-ops">
+      <div class="c-gallery-deck c-gallery-phone"><${Deck} model=${deckTasksOnly(deckState({ cols: 1, paged: true, ops: true }))} on=${DECK_ON} /></div>
+    </div>
+    ${DECK_HANDS.map(
+      (d) => html`<div class="c-gallery-deck" key=${d.demo} data-demo=${d.demo}><${Deck} model=${deckTurnOnly(deckState({ cols: 1, current: null, handRow: true, ...d.state }))} on=${DECK_ON} /></div>`,
+    )}
   <//>`;
 }
 
@@ -457,6 +995,11 @@ function Gallery() {
     <${Lists} />
     <${Tops} />
     <${Bottoms} />
+    <${Talks} />
+    <${Composers} />
+    <${CardDemos} />
+    <${Terms} />
+    <${Decks} />
     <${Toast} items=${toasts} onDismiss=${dismiss} />
   `;
 }

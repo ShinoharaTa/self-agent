@@ -131,6 +131,7 @@ test("/new: 進行中に空きがあればそこにチャンネルを作って�
     deletedAt: null,
     renewedSummary: null,
     renewedAt: null,
+    place: "discord",
   });
   assert.equal(logs.length, 1);
   assert.ok(!logs[0]!.includes("ch-8"));
@@ -370,7 +371,11 @@ test("/new のコマンド定義: 題名は必須の文字列で 1〜100 字", (
   const { def } = createNewSessionCommand(deps);
   assert.deepEqual(
     def.options?.map(({ type, name, required, minLength, maxLength }) => ({ type, name, required, minLength, maxLength })),
-    [{ type: "string", name: "title", required: true, minLength: 1, maxLength: 100 }],
+    [
+      { type: "string", name: "title", required: true, minLength: 1, maxLength: 100 },
+      // モデルの任意の引数は常に最後（docs/plan/models.md §3）
+      { type: "string", name: "model", required: undefined, minLength: undefined, maxLength: undefined },
+    ],
   );
 });
 

@@ -36,6 +36,23 @@
   font-weight: var(--weight-semibold);
 }
 
+/* ===== 右腕の行（#514。一覧の一番上。行は話題の行と同じ .c-row。右腕がまだ無ければ押せない行と文） ===== */
+.c-list-hand {
+  padding-top: var(--space-1);
+}
+
+.c-list-hand[data-none="true"] > .c-row {
+  cursor: default;
+}
+
+.c-list-hand-note {
+  margin: 0;
+  /* 左端は行の題に揃える（行の左の余白 + 印 + 印と題の間） */
+  padding: 0 var(--c-gutter) var(--space-2) calc(var(--c-row-indent) + var(--c-mark) + var(--c-list-gap));
+  color: var(--text-muted);
+  font-size: var(--font-xs);
+}
+
 /* ===== あなたの番 ===== */
 .c-turns-head {
   display: flex;
@@ -66,7 +83,6 @@
   min-height: var(--c-tap);
   padding: var(--c-list-gap) var(--c-gutter);
   border: 0;
-  border-bottom: var(--border-width) solid var(--muted);
   background: transparent;
   color: inherit;
   font: inherit;
@@ -132,7 +148,7 @@
   padding: 0 var(--space-3);
   border: var(--border-width) solid var(--border);
   border-radius: var(--radius-md);
-  background: var(--bg);
+  background: var(--surface);
   color: var(--text);
   font: inherit;
   font-weight: var(--weight-semibold);
@@ -146,9 +162,9 @@
   white-space: nowrap;
 }
 
-/* ===== 群 ===== */
+/* ===== 群（間は線でなく余白。D3） ===== */
 .c-group {
-  border-bottom: var(--border-width) solid var(--muted);
+  padding-bottom: var(--space-2);
 }
 
 .c-group-head {
@@ -272,11 +288,11 @@
   white-space: nowrap;
 }
 
-/* 選んでいる行: 枠ではなく影にして左の位置を動かさない */
+/* 選んでいる行: 枠ではなく影にして左の位置を動かさない。太さは流れの列の開いている項目と同じ */
 .c-row[aria-current="true"],
 .c-turn[aria-current="true"] {
   background: var(--muted);
-  box-shadow: inset var(--ring-width) 0 0 var(--accent);
+  box-shadow: inset var(--c-deck-line) 0 0 var(--accent);
 }
 
 /* ===== 開け閉め（完了・ほかのプロジェクト） ===== */
@@ -339,6 +355,17 @@
   }
 }
 
+/* 右腕がまだ無い時の行は押せないので、押した・乗った地を出さない */
+.c-list-hand[data-none="true"] > .c-row:active {
+  background: transparent;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .c-list-hand[data-none="true"] > .c-row:hover {
+    background: transparent;
+  }
+}
+
 /* 輪は base.css の物。スクロールの入れ物で切れないよう内側へ */
 .c-row:focus-visible,
 .c-turn:focus-visible,
@@ -366,14 +393,11 @@
   }
 
   .c-group {
-    border-bottom: 0;
     padding-bottom: var(--space-1);
   }
 
   .c-group[data-kind="general"] {
-    margin-top: var(--space-2);
-    padding-top: var(--space-1);
-    border-top: var(--border-width) solid var(--muted);
+    margin-top: var(--space-4);
   }
 
   /* K2 が四方に広げた sm の当たりを、36px の行の中では戻す（箱・色・角は c-atoms.css のまま） */

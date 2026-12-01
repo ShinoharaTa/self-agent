@@ -1,5 +1,9 @@
 // Claude Code のペインが入力待ちか（docs/plan/github-notifications.md §5.3）。送ってよいのは idle のときだけ。
 // 判定は純関数（classifyPane）で、撮るのは probePaneState。idle を得たら 1.5 秒後にもう一度撮り、画面が 1 文字も変わらず、また idle なら確定
+// バックグラウンドのエージェントが在ると、Claude Code はフッターの下に一覧（`● main` の行と `◯ <名前>` の行）を出す。一覧は入力欄を
+// 下から押し上げ、動いているエージェントの行は時間・トークンの数が毎秒変わるので、入力欄を探す所と 2 回の撮り比べでは一覧を読み飛ばす（footerBounds。#456・#447）
+// pane_current_command が claude でなくても、claude の pid が端末の前面のプロセスの組に居れば claude の画面として見分ける（包みの bash が組の先頭の
+// 起動の形 `bash -c 'claude …; exec $SHELL'`。#502）
 import { setTimeout as sleepMs } from "node:timers/promises";
 import type { Tmux, TmuxPane } from "./tmux.ts";
 
@@ -17,6 +21,13 @@ export const OWNER_ACTIVE_MS = 60_000;
 export const SECOND_CAPTURE_DELAY_MS = 1500;
 /** 入力欄を探す範囲（下から何行。末尾の空行は数えない） */
 export const PROMPT_SEARCH_LINES = 8;
+
+/** 入力欄の下に出る、バックグラウンドのエージェントの一覧を読み飛ばす上限の行数（`● main` の行は数えない） */
+export const AGENT_LIST_MAX_ROWS = 12;
+// 一覧の先頭の行（主の会話を見ている形）。`●` が main に無い形（エージェントの側を見ている）は一覧とみなさない
+const AGENT_MAIN_ROW = /^\s{1,4}● main\s*$/;
+// 一覧のエージェントの行
+const AGENT_ROW = /^\s{1,4}◯ \S/;
 
 /** 入力欄の上のスピナーを探す範囲（上の `─` の行から上に何行） */
 export const SPINNER_SEARCH_LINES = 10;
@@ -71,6 +82,8 @@ export type PaneMeta = {
   pane: TmuxPane | undefined;
   /** そのセッションに付いているクライアントの最後の活動（ミリ秒）のうち最も新しいもの。クライアントが無ければ undefined */
   lastClientActivityAt?: number;
+  /** claude の pid が端末の前面のプロセスの組に居る（#502）。分からなければ無し */
+  claudeFront?: boolean;
 };
 
 type Token = { kind: "text"; text: string } | { kind: "sgr"; params: string } | { kind: "other" };
@@ -157,10 +170,38 @@ function styledLines(raw: string): Array<Array<{ ch: string; dim: boolean }>> {
   return lines;
 }
 
-/** 入力欄の行（`─` の行 / `❯`+U+00A0 の行 / `─` の行 の真ん中）の位置。下から PROMPT_SEARCH_LINES 行以内に無ければ undefined */
-function findPromptLine(lines: string[]): number | undefined {
+/** 画面の下の端の位置（footerBounds の戻り値） */
+export type FooterBounds = {
+  /** 末尾の空行を除いた終わり（その行は含まない） */
+  end: number;
+  /** バックグラウンドのエージェントの一覧の `● main` の行。一覧が無ければ end */
+  listTop: number;
+  /** 一覧の上の空行を除いた終わり（入力欄を探す下の端）。一覧が無ければ end */
+  bodyEnd: number;
+};
+
+/**
+ * 入力欄の下に出る、バックグラウンドのエージェントの一覧の位置（制御シーケンスを落とした行）。一覧が在るとみなすのは、
+ * 末尾から上へ `◯ <名前>` の行が 0〜AGENT_LIST_MAX_ROWS 行続き、そのすぐ上が `● main` の行のときだけ（ほかは無いとみなして今までと同じ）
+ */
+export function footerBounds(lines: string[]): FooterBounds {
   let end = lines.length;
   while (end > 0 && lines[end - 1]!.trim() === "") end -= 1;
+  let top = end;
+  while (top > 0 && end - top < AGENT_LIST_MAX_ROWS && AGENT_ROW.test(lines[top - 1]!)) top -= 1;
+  if (top === 0 || !AGENT_MAIN_ROW.test(lines[top - 1]!)) return { end, listTop: end, bodyEnd: end };
+  const listTop = top - 1;
+  let bodyEnd = listTop;
+  while (bodyEnd > 0 && lines[bodyEnd - 1]!.trim() === "") bodyEnd -= 1;
+  return { end, listTop, bodyEnd };
+}
+
+/**
+ * 入力欄の行（`─` の行 / `❯`+U+00A0 の行 / `─` の行 の真ん中）の位置。下（エージェントの一覧があればその上）から
+ * PROMPT_SEARCH_LINES 行以内に無ければ undefined
+ */
+function findPromptLine(lines: string[]): number | undefined {
+  const end = footerBounds(lines).bodyEnd;
   const start = Math.max(0, end - PROMPT_SEARCH_LINES);
   for (let i = end - 2; i - 1 >= start; i -= 1) {
     if (isRuleLine(lines[i - 1]!.trim()) && lines[i]!.startsWith(PROMPT_PREFIX) && isRuleLine(lines[i + 1]!.trim())) return i;
@@ -175,6 +216,8 @@ function findPromptLine(lines: string[]): number | undefined {
  * - dialog・busy の印を探すのは、入力欄があればその上 SPINNER_SEARCH_LINES 行から画面の末尾まで（返答の本文に「Press Enter」などの語が
  *   残っていても dialog・busy にしないため。#294）。入力欄が無ければ（ダイアログが入力欄を置き換えている）画面全体
  * - no_prompt: vim のノーマル・ビジュアルモード（dialog・busy と同じ範囲で探す）、または入力欄の形（§5.3）が下から PROMPT_SEARCH_LINES 行以内に無い
+ * - 入力欄の下のバックグラウンドのエージェントの一覧（footerBounds の条件に当たるものだけ）は読み飛ばす。下から数えるのは一覧の上からで、
+ *   入力欄があれば dialog・busy の印も一覧の行では探さない（一覧が入力欄を押し上げ、エージェントの行の文で誤らないため。#456・#447）
  * - draft: 入力行に `[Pasted text`・`[Image #` がある、dim でない見える文字がある。見える文字が全部 dim なら候補（`Try "`・ターンの後の
  *   提案の文）とみなして idle（貼ると候補は置き換わる。Claude Code 2.1.316 の実機で確かめた。docs/plan/claude-code-sessions.md の CC3）
  */
@@ -183,7 +226,7 @@ export function classifyScreen(raw: string): ScreenState {
   const lines = plain.split("\n");
   const prompt = findPromptLine(lines);
   const windowTop = prompt === undefined ? 0 : Math.max(0, prompt - 1 - SPINNER_SEARCH_LINES);
-  const near = lines.slice(windowTop).join("\n");
+  const near = (prompt === undefined ? lines : lines.slice(windowTop, footerBounds(lines).bodyEnd)).join("\n");
   const lower = near.toLowerCase();
   if (DIALOG_MARKERS.some((marker) => lower.includes(marker.toLowerCase()))) return "dialog";
   if (BUSY_TEXT.test(near)) return "busy";
@@ -204,7 +247,7 @@ export function classifyScreen(raw: string): ScreenState {
 
 /**
  * 入力欄の文字（下の `─` の行と、その上で `❯`+U+00A0 の行のすぐ上にある `─` の行の間の行を、❯ を除いて空白なしでつないだもの）。
- * 下の `─` は下から PROMPT_SEARCH_LINES 行以内、入力欄は INPUT_BOX_MAX_LINES 行まで（貼った文字が折り返して複数行になってもよい）。無ければ undefined
+ * 下の `─` は下（エージェントの一覧があればその上）から PROMPT_SEARCH_LINES 行以内、入力欄は INPUT_BOX_MAX_LINES 行まで（貼った文字が折り返して複数行になってもよい）。無ければ undefined
  */
 export function inputBoxText(raw: string): string | undefined {
   const lines = stripAnsi(raw).split("\n");
@@ -215,8 +258,7 @@ export function inputBoxText(raw: string): string | undefined {
 
 /** 入力欄の上の `─` と下の `─` の行の位置（inputBoxText と同じ探し方）。無ければ undefined */
 function findInputBox(lines: string[]): { top: number; bottom: number } | undefined {
-  let end = lines.length;
-  while (end > 0 && lines[end - 1]!.trim() === "") end -= 1;
+  const end = footerBounds(lines).bodyEnd;
   for (let bottom = end - 1; bottom >= Math.max(0, end - PROMPT_SEARCH_LINES); bottom -= 1) {
     if (!isRuleLine(lines[bottom]!.trim())) continue;
     for (let top = bottom - 2; top >= Math.max(0, bottom - 1 - INPUT_BOX_MAX_LINES); top -= 1) {
@@ -317,19 +359,35 @@ export function pasteSubmittedEarly(beforeRaw: string, afterRaw: string, text: s
   return stripAnsi(afterRaw).replace(/\s/g, "").includes(first);
 }
 
-/** 画面を撮らずに決まる状態（gone・not_claude・copy_mode・owner_active）。どれでもなければ undefined */
+/**
+ * 画面を撮らずに決まる状態（gone・not_claude・copy_mode・owner_active）。どれでもなければ undefined。
+ * not_claude は名前が claude でなく、claude の pid も前面の組に居ない（claudeFront が true でない）とき（包みの bash の起動の形。#502）
+ */
 export function classifyMeta(meta: PaneMeta, now: number): PaneState | undefined {
   const { pane } = meta;
   if (pane === undefined || pane.dead) return "gone";
-  if (pane.currentCommand !== CLAUDE_COMMAND) return "not_claude";
+  if (pane.currentCommand !== CLAUDE_COMMAND && meta.claudeFront !== true) return "not_claude";
   if (pane.inMode) return "copy_mode";
   if (meta.lastClientActivityAt !== undefined && now - meta.lastClientActivityAt < OWNER_ACTIVE_MS) return "owner_active";
   return undefined;
 }
 
 /**
+ * 2 回の撮り比べに使う画面（制御シーケンスを落とし、バックグラウンドのエージェントの一覧の行を、行の数だけの 1 行に置き換えたもの。
+ * 一覧が無ければ画面全体）。動いているエージェントの行は時間・トークンの数が毎秒変わるので、比べに入れると動いている間ずっと busy になる（#456）。
+ * 一覧の行の数が変わった（エージェントが増えた・減った）ときは、画面が動いているとみなして違う文字列にする
+ */
+export function comparableScreen(raw: string): string {
+  const plain = stripAnsi(raw);
+  const lines = plain.split("\n");
+  const { end, listTop } = footerBounds(lines);
+  if (listTop === end) return plain;
+  return [...lines.slice(0, listTop), `\u0000${end - listTop}`, ...lines.slice(end)].join("\n");
+}
+
+/**
  * ペインの状態（§5.3）。raw2 は 1.5 秒後に撮ったもの。raw2 が無ければ 1 回目だけで判定する（idle は確定ではない）。
- * raw2 があれば、2 回目も idle で、制御シーケンスを落とした画面が 1 文字も変わっていないときだけ idle。変わっていれば busy
+ * raw2 があれば、2 回目も idle で、制御シーケンスを落とした画面（エージェントの一覧の行を除く。comparableScreen）が 1 文字も変わっていないときだけ idle。変わっていれば busy
  */
 export function classifyPane(meta: PaneMeta, raw1: string, raw2: string | undefined, now: number): PaneState {
   const byMeta = classifyMeta(meta, now);
@@ -338,7 +396,7 @@ export function classifyPane(meta: PaneMeta, raw1: string, raw2: string | undefi
   if (first !== "idle" || raw2 === undefined) return first;
   const second = classifyScreen(raw2);
   if (second !== "idle") return second;
-  return stripAnsi(raw1) === stripAnsi(raw2) ? "idle" : "busy";
+  return comparableScreen(raw1) === comparableScreen(raw2) ? "idle" : "busy";
 }
 
 /** probePaneState が使う tmux の操作 */
@@ -353,6 +411,11 @@ export type ProbeOptions = {
   now?: () => number;
   /** 既定は timers/promises の setTimeout */
   sleep?: (ms: number) => Promise<void>;
+  /**
+   * claude の pid が端末の前面のプロセスの組に居るか（panes.ts の procForeground。#502）。ペインの情報を読むたびに呼び、true のときだけ
+   * meta の claudeFront にする（名前が claude でない包みの bash の起動の形でも見分ける）。無い・投げたら無しとして扱う
+   */
+  front?: () => boolean | undefined;
 };
 
 /** ペインの情報とクライアントの活動を取る */
@@ -382,8 +445,20 @@ export async function probePaneState(options: ProbeOptions): Promise<ProbeResult
     return { ok: false, reason: result.reason };
   };
 
-  const first = await readMeta(tmux, paneId);
-  if (!first.ok) return first;
+  // 前面の組の印はペインの情報を読むたびに読み直す（#502）
+  const withFront = (meta: PaneMeta): PaneMeta => {
+    let front: boolean | undefined;
+    try {
+      front = options.front?.();
+    } catch {
+      front = undefined;
+    }
+    return front === true ? { ...meta, claudeFront: true } : meta;
+  };
+
+  const read1 = await readMeta(tmux, paneId);
+  if (!read1.ok) return read1;
+  const first = { meta: withFront(read1.meta) };
   const byMeta = classifyMeta(first.meta, now());
   if (byMeta !== undefined) return { ok: true, state: byMeta };
   const shot1 = await capture();
@@ -393,8 +468,9 @@ export async function probePaneState(options: ProbeOptions): Promise<ProbeResult
   if (state1 !== "idle") return { ok: true, state: state1 };
 
   await sleep(SECOND_CAPTURE_DELAY_MS);
-  const second = await readMeta(tmux, paneId);
-  if (!second.ok) return second;
+  const read2 = await readMeta(tmux, paneId);
+  if (!read2.ok) return read2;
+  const second = { meta: withFront(read2.meta) };
   const byMeta2 = classifyMeta(second.meta, now());
   if (byMeta2 !== undefined) return { ok: true, state: byMeta2 };
   const shot2 = await capture();

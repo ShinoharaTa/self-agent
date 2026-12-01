@@ -1,0 +1,103 @@
+/* 新しい入口の面と押して入る画面（n-view.js。docs/plan/web-ui-home.md §4.5 の N0b）。数と色は n-tokens.css のトークンだけ */
+.n-view {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.n-view-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-height: var(--h-head);
+  padding: 0 var(--gr) 0 var(--gl);
+  box-shadow: var(--rule-bottom);
+}
+
+/* 1 行で省く */
+.n-view-title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: var(--t-l);
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 箱と、会話の「↓ 新しい返事」（n-conv.css の .n-conv-new）を包む。重ねる基準（入力欄が下に在っても、その上端から測る） */
+.n-view-main {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.n-view-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  /* 前の行を読み足した時の位置は配線が直す（ブラウザが自分で直す働きと二重にしない） */
+  overflow-anchor: none;
+  padding: var(--s4) var(--gr) var(--s6) var(--gl);
+}
+
+.n-view-in {
+  max-width: var(--w-read);
+  margin: 0 auto;
+}
+
+/* 押して入る画面: 画面の全部を覆う（タブも隠す）。右から入る */
+.n-push {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  padding: var(--safe-t) 0 var(--safe-b);
+  background: var(--ground);
+  animation: n-push-in var(--d-slow) var(--ed);
+}
+
+.n-push-out {
+  animation: n-push-out var(--d-mid) ease-in forwards;
+}
+
+@keyframes n-push-in {
+  from {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes n-push-out {
+  to {
+    transform: translateX(100%);
+  }
+}
+
+/* 戻る（アイコンだけ。当たりは --hit。アイコンの左端を字の端に揃える） */
+.n-back {
+  flex: none;
+  display: grid;
+  place-items: center;
+  min-width: var(--hit);
+  min-height: var(--hit);
+  margin-left: calc(var(--s3) * -1);
+  color: var(--ink);
+  border-radius: var(--r1);
+  transition: background-color var(--d-fast), transform var(--d-fast) var(--eo);
+}
+
+/* 焦点の輪はボタンの内側に描く（左の空きが小さく、外に描くと画面の端に接して欠ける） */
+.n-back:focus-visible {
+  outline-offset: calc(var(--ol) * -1);
+}
+
+.n-back:active {
+  transform: scale(.95);
+  background: var(--surface-2);
+}

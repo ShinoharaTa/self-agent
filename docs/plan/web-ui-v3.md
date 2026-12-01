@@ -1,5 +1,7 @@
 # Web UI の組み直し（メッセンジャー型・プロジェクトの担当・右腕）設計（#349）
 
+> 注記（2026-11-28。#528）: 今の殻の設計。新しい入口は `docs/plan/web-ui-home.md`（`docs/archive/` へ動かすのは入れ替えの後の Z）。残りの段の扱いは `docs/plan/web-ui-rebuild.md` §8。
+
 v1（2026-11-14）。前提: `docs/plan/web-ui.md`（W1〜W7）、`web-ui-polish.md`、`unify.md`（U1）、`claude-code-channels.md`（CC9〜CC14）、`docs/design/WEB-UI-GUIDELINES.md`。未マージの取り込み（#342〜#348）と進行状況（#338）の上には載せない（当たる所は §13）。
 
 > 言葉: **確認（コード）** = main 85e173f のコードで確かめたこと。**確認（SDK・probe）** = SDK 0.3.286 の型の説明と、取り込みの設計（takeover.md §1.2）の probe で確かめられていること。**推測** = そう読めるが動かしていないこと。**未確認** = 動かさないと分からないこと（確かめ方は §6.4）。この設計のために利用枠を使う実測はしていない。
@@ -86,6 +88,7 @@ PC（1,280px〜。列 3 は畳める。幅が足りなければ列 3 → 列 1 �
 ```
 
 - **印**（色だけに頼らない。必ず文字か形を添える）: あなたの番 = warning の塗りの点（図の `*`）+ 文字（許可・質問）／動いている = accent の輪（`o`）+「作業中」／未読 = accent の塗りの点（`.`）。優先は あなたの番 > 作業中 > 未読。
+- **行の右の語**（#457 の L1b。新しい殻）: あなたの番の種類（warning）> 作業中（accent）> 順番待ち（`queued`。muted）> 止まった（`stopped`。終わり方で 上限で停止・失敗は warning、中断・ほかの値の停止は muted）の順で 1 つ。どれでもなければ時刻。印（未読の点も）は変えない
 - **入力欄は 2 つだけ**: 列 2「<話題> の担当に送る」と、右腕「右腕に頼む・訊く」。種類を選ぶダイアログ（新しいセッション / Claude Code を起動）は出さない。
 - **言葉**: 話題（セッション・Claude Code のセッションをまとめて）／場所（プロジェクトか General）／担当（その話題のエージェント）／右腕（#inbox のエージェント）。Claude Code の端末のセッションは、行の題名の後ろに「端末」と小さく出す（種類は選ばせないが、隠さない）。
 - 群の見出しの [+] は、右腕を通さずその場所で話題を始める口（題名と最初の一言。§5.3）。「ほか」はタスク・予定・ナレッジ・記憶・GitHub・利用量・設定（今の views.js の画面をそのまま開く）。
@@ -102,11 +105,13 @@ PC（1,280px〜。列 3 は畳める。幅が足りなければ列 3 → 列 1 �
   groups: [ { key: "p:self-agent", kind: "project" | "general" | "other", name, turns, running, hasTopics } ],
   topics: [ { id: "ch:<channelId>" | "cc:<sessionId>", title, group, place: { dir | null }, origin: "session" | "project" | "cc",
               mark: "turn" | "running" | "unread" | null,
-              turn: { kind: "permission" | "question" | "waiting" | "confirm", summary, since, expiresAt } | null,
+              turn: { kind: "permission" | "question" | "waiting" | "confirm" | "max_turns" | "failed", summary, since, expiresAt } | null,
               state, last: { id, at, kind }, movable: true | { reason }, link } ] }
 ```
 
-- **id**: Discord のチャンネルがあれば `ch:`、無い Claude Code のセッションは `cc:`。Claude Code のチャンネルは今も Web では `ch:` で開く（CC14）ので、取り込み（#341。チャンネルがその場でプロジェクトのセッションに変わる）の後も id は変わらない。
+- **順番待ち・止まった・終わり方（#457 の L1a）**: 話題に `queued`（発言を積んだが、まだ始まっていない（handler が数える。/close・/renew・場所の付け替えの最中や返信の投稿中は入らない）。実行中・完了なら false。枠を取ってから実行中の印が付くまで（画像の取得の間）はどちらでもない）・`stopped`（最後の agent の行が `max_turns`・`failed`・`aborted` で、その後に owner の行も区切り（divider）の行も無く、`running`・`queued`・完了でない）・`ended`（最後の agent の行の outcome か null）・`tookMs`（その行の durationMs か null）・`byRightHand`（`sessions.origin` が `inbox`。#inbox の右腕と、足した人格の入口 #<NAME> の `session_open` で始めた話題）を足す。入口・Claude Code の行はどれも false・null。L1a では `mark`・並び・群の数は変えなかった。#457 の L1c の PR-3 から、`stopped` が真で最後の agent の行が `max_turns`・`failed` の active の話題は `turn`（`kind` はその終わり方・`summary` は空・`since` はその行の時刻・`expiresAt` は null）を持ち、`mark` が `turn` になる（§3.2。ほかの番と重なれば、ほかの番が勝つ）。`stopped`・`ended`・`tookMs` の意味は変えない。
+
+- **id**: Discord のチャンネルがあれば `ch:`、無い Claude Code のセッションは `cc:`。Claude Code のチャンネルは今も Web では `ch:` で開く（CC14）ので、取り込み（#341。チャンネルがその場でプロジェクトのセッションに変わる）の後も id は変わらない。（#428: 取り込むと `cc:` の行は消え、新しい話題の `ch:` の行ができる。H3 で直す）`cc:` の話題は、新しい殻では既定で札（列 2 のタブの名前は `term:<sessionId>`。`S.active` と hash は `cc:` のまま）
 - **場所の決め方**: セッションは `project_dir`（General の名前なら群 general）／軽いセッション（`project_dir` なし）は `place.dir = null` で群 general／Claude Code は cwd が workspace の直下の名前かその下ならそのプロジェクト（新しい純関数 `projectOf(cwd, workspace)` を `cc/labels.ts` に足す）、外なら群 other「ほかの場所」。#tasks と人格の入口は群 general の末尾に固定（`movable` は理由つきの不可）。右腕（#inbox）は一覧に出さない。
 - **並び**: 群はプロジェクト（話題のあるものを上、名前順）→ General → ほかの場所。話題の無いプロジェクトは「ほかのプロジェクト（n）」に畳む。群の中は あなたの番 → 作業中 → 最後の活動の新しい順。完了は群ごとに「完了（n）」に畳み、開くまで返さない（`?done=<group>`）。
 - 足した人格のセッションも同じ群に出し、行に人格の名前を添える（今の一覧のバッジと同じ。行に `persona` を持たせる）。
@@ -122,8 +127,9 @@ PC（1,280px〜。列 3 は畳める。幅が足りなければ列 3 → 列 1 �
 | 質問（AskUserQuestion） | 同じ表の `question_input` のある行（U2 が SDK の質問をここに入れれば、そのまま数に入る） |
 | 判断待ち（上の行が無い Claude Code の needs_input） | `cc_sessions.state` |
 | 確認の札（/close の確認・付け替えの確認・右腕の cc_send / cc_start の確認） | `sessions.state`・`topic_moves`（§6）・`cc_starts`・`cc_sends` の awaiting_confirm |
+| 上限・失敗で止まった話題（state が active。#457 の L1c） | `history` の最後の agent の行（`max_turns`・`failed`。後に owner の行も区切りの行も無い） |
 
-数えない: 返事が来た（未読の点）／待ち・完了の話題／GitHub の赤（「ほか」の数）／リマインダー。並びは期限（`expiresAt`）の近い順、無ければ古い順。確認の札で右腕のチャンネルに出ているものは、行の題名を「右腕」として列 1 の「あなたの番」に出す（押すと右腕が開く）。
+数えない: 返事が来た（未読の点）／待ち・完了の話題／GitHub の赤（「ほか」の数）／リマインダー／中断で止まった話題・待ちに移った止まった話題・区切り（/renew・場所の付け替え）の後の話題（どれも一覧の行の語は残る）／入口・右腕（#inbox）・Claude Code の行の上限・失敗。並びは期限（`expiresAt`）の近い順、無ければ古い順。確認の札で右腕のチャンネルに出ているものは、行の題名を「右腕」として列 1 の「あなたの番」に出す（押すと右腕が開く）。
 
 ### 3.3 既読
 
@@ -162,7 +168,8 @@ K3 から一覧は部品が描く（`topics.js` は状態を持って入口 `c-a
 - **Web の右腕の枠**: 列 3 は #inbox の会話そのもの（今の `chat.js`）。見ている話題があるとき、右腕への発言の先頭に「（いま見ている話題: <題名>）」を 1 行添える（Web だけ。履歴にもその形で残る）。
 - **実装で足した所（#369 の M6）**:
   - `topic_move` の確認の札 [変える][このまま] は、**場所が変わる話題のチャンネル**に出す（右腕の #inbox ではない）。Web では、その話題の会話のタブの末尾に同じ確認のカードを出す（`/api/channels/<id>/turns` の `channel.moveProposal` だけを見る。`/api/topics` の `turn` は同じ話題に別の確認があると古い方 1 つだけなので使わない。周期の読み直しで `moveProposal` が変われば、行が増えなくても描き直す）。答えは `POST /api/topics/moves/<id>/accept`・`/keep`（Discord のボタンと同じ処理。M6g）。
-  - `topic_list` の行の中身（`app/topics.ts` の `topicListRows`）: 対象は、入口でなく完了でない話題 + 入口（#tasks・#<NAME>）のうち あなたの番・作業中 の物 + あなたの番のある #inbox。行は `kind`（`session`・`claude_code`）・題名・場所・状態・あなたの番の要約・時刻・`channel_id` だけ（最後の発言の本文・sessionId・cwd・link は入れない）。並びは あなたの番 → 作業中 → 残り、同じ中は新しい順で 30 件まで（切った残りの数は `more`）。`counts.your_turn` は `/api/topics` の `turns`、`counts.running` は群の running の和と同じ。`counts.total` は対象の数（30 件に切る前）。Web UI が無効なら `disabled`。
+  - `topic_list` の行の中身（`app/topics.ts` の `topicListRows`）: 対象は、入口でなく完了でない話題 + 入口（#tasks・#<NAME>）のうち あなたの番・作業中 の物 + あなたの番のある #inbox。行は `kind`（`session`・`claude_code`）・題名・場所・状態・あなたの番の要約・時刻・`channel_id` だけ（最後の発言の本文・sessionId・cwd・link は入れない）。並びは あなたの番 → 作業中 → 残り、同じ中は新しい順で 30 件まで（切った残りの数は `more`）。`counts.your_turn` は `/api/topics` の `turns` から上限・失敗で止まった番の話題（`topic_list` では `stopped` の行。#457 の L1c）の数を引いた数、`counts.running` は群の running の和と同じ。`counts.total` は対象の数（30 件に切る前）。Web UI が無効なら `disabled`。
+  - #457 の L1a: `state` に `stopped`・`queued` を足す（決め方は あなたの番 → 作業中 → 順番待ち → 止まった → 待ち・進行中。並びは あなたの番 → 止まった → 作業中 → 順番待ち → 残り）。`queued` は 発言を積んだが、まだ始まっていない（handler が数える。/close・/renew・場所の付け替えの最中や返信の投稿中は入らない）。実行中・完了なら false。行に `ended`（最後のターンの outcome）・`took_min`（分。1 以上に丸める）・`by_right_hand: true` を値が在るときだけ足し（`ended`・`took_min` は作業中・順番待ちの行には付けない。前のターンの値なので）、`counts` に `queued`・`stopped` を足す。ツールの名前・説明の文・入力の形は変えない（説明の文の「オーナーの番 → 作業中 → 新しい順」は古いまま。文を合わせるのは、ツールとシステムプロンプトをまとめて変える段 L4）。
   - 人格の入口（#<NAME>）から始める話題は、今までどおりその人格の**軽いセッション**（プロジェクトのセッションは既定の人格だけ。`project` は見ない）。
   - #inbox で「ページを作って」と頼まれたら、右腕は **`/new` を案内する**（右腕は軽いセッションを作らない。オーナーが決めた）。
   - 1 日の上限（`SELF_AGENT_AUTO_SESSION_PER_DAY`）の既定は 3 のまま（オーナーが決めた）。
@@ -185,7 +192,7 @@ K3 から一覧は部品が描く（`topics.js` は状態を持って入口 `c-a
 
 ### 5.3 始める口
 
-`session-ops.ts` に `startTopic({title, place, text, by})`（`createTopicSession` → 仕切り → 最初のターン）を足し、右腕の `session_open` と `POST /api/topics {title, place, text}`（群の [+]）が同じ本体を呼ぶ。題名は省けば `text` の先頭から作る。
+`session-ops.ts` に `startTopic({title, place, text, by})`（`createTopicSession` → 仕切り → 最初のターン）を足し、右腕の `session_open` と `POST /api/topics {title, place, text, model?}`（群の [+]。知らない model は 400 `invalid_model`）が同じ本体を呼ぶ。題名は省けば `text` の先頭から作る。
 
 実装で決めた所（M4。#360）:
 
@@ -252,7 +259,7 @@ DB: `topic_moves(id, channel_id, from_dir, to_dir, state: proposed | running | d
 
 ## 8. 見る物（列 2 の切り替え）
 
-- **今ある物で始める（M2）**: 会話／端末（Claude Code のセッションの画面の写し。あるときだけ）。会話の中の手順・許可と質問のカード・/close の下書き・GitHub の通知の札は今の描画のまま。
+- **今ある物で始める（M2）**: 会話／端末（Claude Code のセッションの画面の写し。あるときだけ）（#428: 端末の行は札が既定になり（H3）、［端末］は X2 で消す）。会話の中の手順・許可と質問のカード・/close の下書き・GitHub の通知の札は今の描画のまま。
 - **後の段（M9）**: 「変更 n」の切り替えと、会話の中の変更の札（`src/login.ts +12 −3` → [変更を見る]）。モックにはあるが、最初の段には入れない（図からも外した）。
 - M9 で要る API: `GET /api/topics/<id>/changes`（`git status --porcelain` と `diff --numstat`）と `GET /api/topics/<id>/diff?path=`（1 ファイル。上限つき）。対象はプロジェクトのセッションと、cwd がプロジェクトの中の Claude Code のセッション。
 - 危ない点と守り: 秘密のファイル（`agent/project-profile.ts` の秘密の守りと同じ線。`.env*` などは名前だけ出して中身は出さない）／パスは git の出した一覧にあるものだけ・symlink をたどらない／git の設定からの実行（fsmonitor・ext-diff・textconv・pager を引数と環境で切る。シェルを通さず固定の引数）／大きさ（1 ファイル 200 KB・一覧 500 件で切る）／読み取りだけ（index も書かない: `GIT_OPTIONAL_LOCKS=0`）。
@@ -280,7 +287,7 @@ M0 は今の画面のまま直す 1 PR（同じ「待ちの見え方」の論点
 | web-ui.md §0・§3.1・§3.2 | 構成と殻（タブ・Alt+1〜9・localStorage の tabs・パネル）を新しい殻の説明に。探す（今のパレット）は残す |
 | web-ui.md §3.4・§4.4・§11 | API の表に `/api/topics` 系／既読はサーバー／manifest の `start_url` は変えない（`/` のまま） |
 | web-ui-polish.md §5 | 「描画の 2 系統は作らない」に、M2〜M8 の間だけ入口が 2 つある例外を書く |
-| unify.md §6（U5） | 「session_open の project」を M6 に前倒ししたと書く。決定 4（軽いモードは残す）は変えない |
+| unify.md §6（U5） | 「session_open の project」を M6 に前倒ししたと書く。決定 4（軽いモードは残す）は変えない（M6f で済み） |
 | CLAUDE.md・environment.md・directory-structure.md | 概要に 1 行・キャッシュの規則に M6 の 1 行／`SELF_AGENT_GENERAL_DIR`／新しいファイル |
 
 文書の書き換えは、決まりが実際に変わる段（M0 は §4 の 1 行、ほかは M8）の PR に入れる。
@@ -297,8 +304,9 @@ M0 は今の画面のまま直す 1 PR（同じ「待ちの見え方」の論点
 | M5（済） | 付け替え（§6。本体・`topic_moves`・API・「場所 ∨」・`/move`） | M | 場所を変えられる | revert（表は残してよい） |
 | M6（済。M6a〜M6g） | 右腕のツール（§4。3 つ + システムプロンプト。定義とシステムプロンプトは 1 PR（M6f）。**キャッシュが 1 回外れる**）と確認の札（Discord のボタン・Web のカード） | M | 右腕が渡す・一覧に答える・付け替えを持ちかける | revert（もう 1 回外れる） |
 | M7（済。M7a・M7b） | 既読をサーバーに（§3.3） | S | スマホと PC で未読が揃う | M7b は revert。M7a は戻さない（DB が v44） |
-| M8 | 切り替え（`/` を新しい殻に。古い殻は `/static/classic.html` に 1 段残す）と文書（§10） | S | 新しい画面が既定 | html の入れ替えを戻す |
-| M8b | 古い殻を消す（`sidebar.js`・`workbench.js`・使わなくなった CSS・localStorage の `self-agent-web:seen`・`seen-sent`） | M | なし | revert |
+| M8-0（済） | 新しい殻の直し 3 つ（popstate の順・スマホのナレッジ・設定のキーの表。#381） | S | 切り替えの前に新しい殻のスマホで困らない | revert |
+| M8（済） | 切り替え（`/` を新しい殻に。古い殻は `/static/classic.html` に 1 段残す）と文書（§10） | S | 新しい画面が既定 | html の入れ替えを戻す |
+| M8b（済。#542・#544。使わなくなった CSS は残した: `web-ui-home.md` の Z） | 古い殻を消す（`classic.html`・`sidebar.js`・`workbench.js`・使わなくなった CSS・localStorage の `self-agent-web:seen`・`seen-sent`、`views.js` の `isV3Shell` の分岐と設定の `shellLink`。§15 の M8 の「M8b の前に決める物」を先に片付ける） | M | なし | revert |
 | M9 | 見る物「変更」（§8） | L | 会話の横で変更を読める | revert |
 
 **切り替え方の推薦**: env の旗（サーバーで出し分け）ではなく、**入口の html を並べて置く**（F10。`/static/v3.html`）。再起動も設定も要らず、オーナーがスマホと PC で両方を見比べられ、各段を単独で戻せる。一気に替えるのは、M2〜M7 が 1 つの大きい PR になりレビューできないので採らない。
@@ -332,7 +340,7 @@ M0 は今の画面のまま直す 1 PR（同じ「待ちの見え方」の論点
 | 相手 | 当たる所 | 扱い |
 |---|---|---|
 | unify（U2〜U5） | U5 の「session_open の project」を M6 が先に行う／§5.2 の「#inbox の判断でディレクトリを開くのは名前の取り違えがある」 | 取り違えは「一覧に無ければ General」「後から付け替え」で受ける。決定 4（軽いモードは残す）は保つ。U2 の質問は `cc_permissions` に入れば M1 がそのまま数える。U3（projects の link）は §6 の A を考えるときの前提になる |
-| 取り込み #342〜#348（未マージ） | DB v42／Web の [取り込む] は `chat.js`・`views.js` 側／cc のチャンネルがプロジェクトのセッションに変わる | 行の id（`ch:`）は変わらないので合う。[取り込む] は殻を替えても残る。付け替えの「端末のセッションは不可」は、取り込みの後は「取り込んでから」の案内にする。M5・M7 の番号は、マージのときの空きで決める |
+| 取り込み #342〜#348（未マージ） | DB v42／Web の [取り込む] は `chat.js`・`views.js` 側／cc のチャンネルがプロジェクトのセッションに変わる | 行の id（`ch:`）は変わらないので合う。[取り込む] は殻を替えても残る。（#428: 取り込み先は新しいチャンネルになり、`cc:` の行が消えて `ch:` の行ができる。古い殻に作った [取り込む] は運ばず、新しい殻で作り直す。`docs/plan/terminal-handover.md` §3.4）付け替えの「端末のセッションは不可」は、取り込みの後は「取り込んでから」の案内にする。M5・M7 の番号は、マージのときの空きで決める |
 | 進行状況 #338（未マージ） | DB v42（取り込みと同じ番号）／アクティビティ「進行状況」は古い殻の部品／「オーナーの対応待ち」という言葉 | 画面は M8 で「ほか」へ移す。`/api/board` はプロジェクトの群の見出しの補足に使える。「オーナーの対応待ち」（プロジェクトの単位）と「あなたの番」（話題の単位・止まっているものだけ）は意味が違うので、#338 側の言葉を変えるか担当と決める |
 | web-ui-polish §5 | 「殻は 1 つ」 | M2〜M8 の間だけ 2 つ（§10） |
 | 音（sound.js） | `SA.app` を呼ぶ | 新しい殻が同じ名前の関数を持つので変えない |
@@ -365,6 +373,7 @@ M0 は今の画面のまま直す 1 PR（同じ「待ちの見え方」の論点
 **M6 の実装で決めたこと（#369。「違」は設計と違える所、「補」は設計が決めていない所）**:
 
 - 補: `session_open` の結果から `cooldown` を消し、`created` に `place`（"General"・プロジェクトの名前・"なし"）・`turn`（started・none・failed）・`note`（任意）を足す。`existing` のときは `text` を送らない。
+- 補: `created` に `model`（任意）、`bad_model`（#451）。
 - 補: `topic_list` は引数なしで、短い行だけ（§4 の「実装で足した所」）。30 件まで。件数は切る前の数を別に返す。
 - 補: `topic_move` の `topic` は `topic_list` の `channel_id`（数字・`<#数字>`・`ch:数字`）。`place` は "General"（大文字小文字を見ない）かプロジェクトの名前で、一覧に無い名前は断る（General に落とさない）。
 - 補: `topic_move` も 1 回の発言に 1 件。
@@ -413,3 +422,15 @@ M0 は今の画面のまま直す 1 PR（同じ「待ちの見え方」の論点
 - popstate は右腕の状態を先に変数だけ変え、`setView()` の後で `applyHand()` を当てる。スマホで [一覧]・[会話]・[右腕] から 2 つ一度に戻ったとき、これから隠れる会話を既読にしない（M7b の残り）。
 - ≤639px のナレッジは、`shell.css` が `app.css` の古い殻の規則を打ち消し、一覧（上）と中身（下）を `2fr / 3fr` で縦に並べ、見出しの検索も出す。`views.js` の DOM と古い殻の見た目は変えない。
 - 設定のキーの表は共通の 2 行 + 殻ごとの行（新しい殻は Ctrl+K / ⌘+K・↑ / ↓ / Home / End・Esc）。殻は描くときに `#v3` の有無で見分ける（`isV3Shell`。M8b で分岐ごと消す）。
+
+**M8 の実装で決めたこと（#381。「違」は設計と違える所、「補」は設計が決めていない所）**:
+
+- 補: 入れ替えはファイルの名前で行う（`index.html` → `classic.html`、`v3.html` → `index.html`。`classic.html` は中身を変えない。`index.html` は head の試し用の 2 行（manifest の link と `apple-mobile-web-app-title`）だけを古い殻と同じ値に戻す）。試し用の `manifest-v3.webmanifest` は消す（docs/plan/web-ui.md §11.1）。`manifest.webmanifest`・`static.ts`・`server.ts` は変えない。再起動は要らない。
+- 補: `/static/v3.html`・`/static/manifest-v3.webmanifest` は消す（404）。`/` へ飛ばす html は置かない。
+- 補: 行き来のリンクは設定の「この画面の表示」に 1 行（「画面」）。新しい殻では「前の画面を開く」（`/static/classic.html`）、古い殻では「新しい画面を開く」（`/`）。同じ窓で素の URL を開き、ハッシュは引き継がない。M8b で消す。
+- 補: 共有の部品（`views.js`）は描くときに `#v3` の有無で殻を見分ける（`isV3Shell`）。使うのは設定のキーの表とリンクと、新しい殻の一覧の読み直し（`SA.topics.load`）の 3 か所。`SA.app` には足さない。M8b で分岐ごと消す。
+- 違: §10 の「探す（今のパレット）は残す」はやらない。新しい殻の「探す」は題名の絞り込み（Ctrl+K）だけ。足りなければ M9 で。
+- 補: 古い殻（`/static/classic.html`）は M8b まで直さない。新しい決まり（語彙・配置）に合わせる変更はせず、壊れたときだけ直す。
+- 補: 文書は新しい殻の決まりを本文にし、古い殻だけの決まりは各節の末尾の小節「古い殻（`/static/classic.html`）だけの決まり（M8b で消す）」に寄せる。
+- 補: ホーム画面のバッジ（`setAppBadge`）は実装していない（§3.2 との差）。数を出すのは `document.title` の `(n) self-agent` だけで、新しい殻では「あなたの番」の数（`topics.js` の `data.turns`）。
+- 補: M8b の前に決める物: 会話ログの過去の日付・プロジェクト（ページ）のファイルの一覧（W7）への入口・Claude Code の群の細かい行（trust の確認待ち・届け待ち・tmux の外）。どれも古い殻（`/static/classic.html`）と CLI では見られる。

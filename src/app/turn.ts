@@ -68,15 +68,27 @@ export type TurnDeps = {
   seeds: ChannelSeedStore;
   /**
    * 復旧の seed に要約（/renew の要約、無ければ /close の要約、どちらも無ければ題名）を入れるため。
-   * projectDirOf があれば、セッションのチャンネルのターンがプロジェクトのセッションか見る（無ければすべて軽いモード）
+   * projectDirOf があれば、セッションのチャンネルのターンがプロジェクトのセッションか見る（無ければすべて軽いモード）。
+   * modelOf があれば、セッションのチャンネルのターンに話題のモデルを入れる（無ければ runner の設定のモデル）
    */
-  topicSessions: Pick<TopicSessionStore, "get"> & Partial<Pick<TopicSessionStore, "projectDirOf">>;
+  topicSessions: Pick<TopicSessionStore, "get"> & Partial<Pick<TopicSessionStore, "projectDirOf" | "modelOf">>;
   /** #inbox・#tasks（セッションでないチャンネル）の復旧の seed に、そのサーバーの直近の同じチャンネルの要約を入れるため */
   inboxSummaries: Pick<InboxSummaryStore, "latest">;
   /** 新しい SDK セッションの最初の prompt の先頭に、有効な記憶を付けるため */
   memories: Pick<MemoryStore, "list">;
   usage: UsageStore;
   log: (message: string) => void;
+  /**
+   * 端末の Claude Code から取り込んだ会話（cc/takeover.ts。docs/plan/takeover.md §3.6.1・§3.6.3）。key は channelId。
+   * noteFor が返せば resume のターンの prompt の頭に付け、resume の結果で noteDone を呼び、SDK セッションを捨てる直前に resumeDropped を呼ぶ。
+   * 無ければ何もしない。例外を投げてもターンは止めない
+   * 3 つとも同期で呼ぶ（Promise を返す実装の reject は拾えない）
+   */
+  takeover?: {
+    noteFor(key: string, sessionId: string, turn: { purpose?: string; scheduled?: boolean }): string | undefined;
+    noteDone(key: string): void;
+    resumeDropped(key: string, sessionId: string): void;
+  };
 };
 
 export type ChannelTurn = {
@@ -145,6 +157,8 @@ export function recordTurnUsage(
 ): void {
   const { usage, log } = deps;
   const by = persona === undefined ? {} : { persona: persona.id, engine: persona.engine };
+  // 実際に渡したモデル（runner が返したときだけ）
+  const model = result.model === undefined ? {} : { model: result.model };
   if (!result.ok) {
     usage.record({
       key,
@@ -154,6 +168,7 @@ export function recordTurnUsage(
       kind,
       steps: result.usage?.steps ?? null,
       ...by,
+      ...model,
     });
     log(formatTurnUsageLog(kind, result));
     return;
@@ -174,6 +189,7 @@ export function recordTurnUsage(
     cacheCreation1hInputTokens: result.usage.cacheCreation1hInputTokens,
     steps: result.usage.steps,
     ...by,
+    ...model,
   });
   log(formatTurnUsageLog(kind, result));
   if (result.compacted !== undefined) {
@@ -194,6 +210,7 @@ export function recordTurnUsage(
  * - API が画像（か大きすぎるリクエスト）を受け付けなかった（result.imageRejected）ときは、その会話を残さない。resume で起きたらすぐに
  *   SDK セッションを捨てて seed を入れ、画像を外して（このターンに画像があれば IMAGE_DROPPED_NOTE を付けて）やり直す。新しいセッションで
  *   起きたら、このターンに画像があり、まだ外していなければ 1 回だけ画像を外してやり直す（画像を外すのは 1 ターンに 1 回だけ）
+ * - セッションのチャンネルの発言・[続ける]・/close のターンは、話題のモデル（sessions.model）があれば context に model を入れる（予約した依頼・#inbox・#tasks は入れない）
  * - プロジェクトのセッション（sessions.project_dir がある）の発言・[続ける]・/close のターンは projectRunner で、context に projectDir・permissionMode を入れる
  *   （/close は purpose close のまま。許可の橋がツールを全部拒否する）。予約した依頼・#inbox・#tasks は今までどおり軽いモードの runner。projectRunner が無ければ run せずに PROJECT_NEEDS_CC_ERROR の失敗を返す
  * 返す結果の失敗は呼び出し側で返信・log する
@@ -214,6 +231,9 @@ export async function runChannelTurn(deps: TurnDeps, turn: ChannelTurn): Promise
   const runner = project !== undefined && deps.projectRunner !== undefined ? deps.projectRunner : persona.runner;
   // usage の記録とログのラベル。予約した依頼のターンは -scheduled を付ける
   const usageKind = turn.scheduled === true ? `${turn.kind}-scheduled` : turn.kind;
+  // 話題のモデル（予約した依頼・#inbox・#tasks は入れない。docs/plan/models.md §4）
+  const model =
+    turn.kind === "session" && turn.scheduled === undefined ? topicSessions.modelOf?.(turn.channelId) : undefined;
   const context: RunContext = {
     guildId: turn.guildId,
     channelId: turn.channelId,
@@ -222,6 +242,7 @@ export async function runChannelTurn(deps: TurnDeps, turn: ChannelTurn): Promise
     ...(turn.purpose === undefined ? {} : { purpose: turn.purpose }),
     ...(turn.attachmentIds === undefined || turn.attachmentIds.length === 0 ? {} : { attachmentIds: turn.attachmentIds }),
     ...(project === undefined ? {} : { projectDir: project.projectDir, permissionMode: project.permissionMode }),
+    ...(model === undefined ? {} : { model }),
   };
 
   // 画像。API が受け付けなければ外す（prompt にはそのことを注記する）
@@ -269,9 +290,33 @@ export async function runChannelTurn(deps: TurnDeps, turn: ChannelTurn): Promise
     return result;
   };
 
+  // 取り込みの 3 つの呼び出しは、投げてもターンを壊さない（log は段の名前と例外の種類だけ）
+  const takeoverCall = <T>(step: string, call: () => T): T | undefined => {
+    try {
+      return call();
+    } catch (error) {
+      log(`取り込みの ${step} で例外（${error instanceof Error ? error.name : "unknown"}）が出たため、飛ばしてターンを続けます`);
+      return undefined;
+    }
+  };
+
   const sessionId = sessions.get(key);
   if (sessionId !== undefined) {
-    const result = await runOnce(prompt, sessionId);
+    const { takeover } = deps;
+    const note =
+      takeover === undefined
+        ? undefined
+        : takeoverCall("noteFor", () =>
+            takeover.noteFor(key, sessionId, {
+              ...(turn.purpose === undefined ? {} : { purpose: turn.purpose }),
+              ...(turn.scheduled === undefined ? {} : { scheduled: turn.scheduled }),
+            }),
+          );
+    const result = await runOnce(note === undefined ? prompt : `${note}\n\n${prompt}`, sessionId);
+    // 前置きは、記録に入ったと分かったら消す（中断・タイムアウト・result の届かない失敗では残す）
+    if (note !== undefined && takeover !== undefined && (result.ok || result.sessionRecorded === true)) {
+      takeoverCall("noteDone", () => takeover.noteDone(key));
+    }
     if (result.ok) return result;
     // 数えるのは結果が届かなかった失敗だけ。結果が届いた失敗（API エラー・手順数の上限など）は SDK が会話を読めた証拠で、
     // タイムアウトは時間がかかっただけ、中断はオーナーが止めただけで、会話自体は生きている
@@ -295,6 +340,7 @@ export async function runChannelTurn(deps: TurnDeps, turn: ChannelTurn): Promise
     } else {
       return result;
     }
+    if (takeover !== undefined) takeoverCall("resumeDropped", () => takeover.resumeDropped(key, sessionId));
     sessions.delete(key);
     const session = topicSessions.get(turn.channelId);
     // #tasks は #tasks の要約、それ以外（#inbox）は #inbox の要約を使う。要約はそのチャンネルの持ち主の人格のもの

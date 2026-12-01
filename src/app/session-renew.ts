@@ -31,11 +31,11 @@ export const RENEWED_SEED_HEADER = "会話を新しくしました。前の会�
 
 export type SessionRenewDeps = {
   /** projectDirOf があれば、プロジェクトのセッションの要約のターンを projectRunner で動かす（会話の記録の場所を合わせる。docs/plan/unify.md） */
-  topicSessions: Pick<TopicSessionStore, "get" | "setRenewed"> & Partial<Pick<TopicSessionStore, "projectDirOf">>;
+  topicSessions: Pick<TopicSessionStore, "get" | "setRenewed"> & Partial<Pick<TopicSessionStore, "projectDirOf" | "modelOf">>;
   /** 発言のターンと同じキュー（key は channelId）。要約のターンが発言のターンと重ならないようにする */
   turnQueue: Pick<KeyedSerialQueue, "run">;
   /** 要約のターンの runner（チャンネルの持ち主の人格のもの）と、SDK セッション・seed・usage */
-  turn: Pick<TurnDeps, "runner" | "projectRunner" | "personas" | "sessions" | "seeds" | "usage" | "log">;
+  turn: Pick<TurnDeps, "runner" | "projectRunner" | "personas" | "sessions" | "seeds" | "usage" | "log" | "takeover">;
   /** Web UI のためのターンの記録（Web UI が有効なときだけ渡す）。新しくしたら区切りの行を書く。無ければ書かない */
   history?: Pick<HistoryStore, "add">;
   log: (message: string) => void;
@@ -86,12 +86,28 @@ async function renewTurn(deps: SessionRenewDeps, guildId: string, channelId: str
   const persona = turnPersonaOf(turn, channelId);
   const project = topicSessions.projectDirOf?.(channelId);
   if (project !== undefined && turn.projectRunner === undefined) return { result: "failed", errorMessage: PROJECT_NEEDS_CC_ERROR };
+  // 要約のターンも話題のモデルで動かす（会話の途中でモデルを変えない）。軽いモードは context を渡さないので RunInput.model で渡す
+  const model = topicSessions.modelOf?.(channelId);
   const context: RunContext | undefined =
     project === undefined
       ? undefined
-      : { guildId, channelId, kind: "session", purpose: "renew", projectDir: project.projectDir, permissionMode: project.permissionMode };
+      : {
+          guildId,
+          channelId,
+          kind: "session",
+          purpose: "renew",
+          projectDir: project.projectDir,
+          permissionMode: project.permissionMode,
+          ...(model === undefined ? {} : { model }),
+        };
   const runner = project !== undefined && turn.projectRunner !== undefined ? turn.projectRunner : persona.runner;
-  const result = await runner.run({ prompt: RENEW_PROMPT, sessionId, context, allowedUrls: [] });
+  const result = await runner.run({
+    prompt: RENEW_PROMPT,
+    sessionId,
+    context,
+    allowedUrls: [],
+    ...(project !== undefined || model === undefined ? {} : { model }),
+  });
   recordTurnUsage(turn, channelId, "session-renew", result, persona);
 
   if (result.ok) {
@@ -110,6 +126,12 @@ async function renewTurn(deps: SessionRenewDeps, guildId: string, channelId: str
 
   if (RESUME_FAILURE_PATTERN.test(result.errorMessage)) {
     // 会話の記録が既に無いので要約は作れない。resume 失敗の復旧と同じ seed（前の /renew の要約 → /close の要約 → 題名）にする
+    // 取り込んだ会話なら捨てる前に知らせる（turn.ts と同じく、投げても続ける。docs/plan/takeover.md §3.6.3）
+    try {
+      turn.takeover?.resumeDropped(channelId, sessionId);
+    } catch (error) {
+      log(`取り込みの resumeDropped で例外（${error instanceof Error ? error.name : "unknown"}）が出たため、飛ばして続けます`);
+    }
     sessions.delete(channelId);
     const seed = resumeSeed(session, undefined, "inbox");
     if (seed !== undefined) seeds.set(channelId, seed);

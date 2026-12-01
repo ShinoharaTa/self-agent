@@ -10,16 +10,19 @@ import {
   createHandler,
   EMPTY_REPLY,
   FAILURE_REPLY,
+  type HandlerDeps,
   MAX_TURNS_REPLY,
   PROGRESS_DELAY_MS,
   PROGRESS_INTERVAL_MS,
   type ProgressTimers,
   REVIVED_NOTE,
+  GITHUB_ECHO_PREFIX,
   RIGHT_HAND_ECHO_PREFIX,
   RUNNING_STEPS_MAX,
   WEB_ECHO_PREFIX,
   WEB_STOPPING_NOTICE,
 } from "../src/app/handler.ts";
+import type { TurnEndEvent } from "../src/app/lead.ts";
 import { ALLOWED_MENTIONS, toPayload } from "../src/discord/convert.ts";
 import { rotatedSeed } from "../src/app/summary.ts";
 import { buildTurnPrompt } from "../src/app/prompt.ts";
@@ -117,7 +120,13 @@ function okResult(sessionId: string, text: string): Extract<RunResult, { ok: tru
 function setup(
   t: TestContext,
   results: Array<RunResult | Error>,
-  options: { history?: boolean; ownerConnected?: (channelId: string) => boolean; stopping?: () => boolean } = {},
+  options: {
+    history?: boolean;
+    ownerConnected?: (channelId: string) => boolean;
+    stopping?: () => boolean;
+    takeover?: HandlerDeps["takeover"];
+    onTurnEnd?: HandlerDeps["onTurnEnd"];
+  } = {},
 ) {
   const db = tempDb(t);
   // sendMessage で送ったものの ID は posted-<n>
@@ -157,6 +166,8 @@ function setup(
     ...(options.history === true ? { history } : {}),
     ...(options.ownerConnected === undefined ? {} : { ownerConnected: options.ownerConnected }),
     ...(options.stopping === undefined ? {} : { stopping: options.stopping }),
+    ...(options.takeover === undefined ? {} : { takeover: options.takeover }),
+    ...(options.onTurnEnd === undefined ? {} : { onTurnEnd: options.onTurnEnd }),
     log: (line) => (line.startsWith("トークン（") ? tokenLogs : logs).push(line),
   });
   const handle = handler.handleMessage;
@@ -267,6 +278,8 @@ test("受け付けた発言で runner を呼び、usage 記録・session 保存�
       outputTokens: null,
       cacheCreation1hInputTokens: 0,
       steps: turnUsage(10, 2000, 300).steps,
+      // 偽の結果にモデルが無いので NULL
+      model: null,
     },
   ]);
   assert.equal(gateway.typingStarted, 1);
@@ -657,6 +670,31 @@ test("キュー待ちの前に進行中に戻したら、キューの中では�
   assert.equal(channelOps.moves.length, 1);
   assert.equal(logs.length, 1);
   assert.deepEqual(gateway.sent.map((sent) => sent.text), [`${REVIVED_NOTE}\nはい`]);
+});
+
+test("deps の takeover はターンに渡る: resume のターンの prompt の頭に前置きが付き、済んだら noteDone。渡さなければ付かない", async (t) => {
+  const calls: string[] = [];
+  const takeover: NonNullable<HandlerDeps["takeover"]> = {
+    noteFor: (key, sessionId) => {
+      calls.push(`noteFor ${key} ${sessionId}`);
+      return "（前置き）";
+    },
+    noteDone: (key) => void calls.push(`noteDone ${key}`),
+    resumeDropped: (key, sessionId) => void calls.push(`resumeDropped ${key} ${sessionId}`),
+  };
+  const body = buildTurnPrompt("続きを", CREATED_AT, "Asia/Tokyo", "旅行の計画");
+  const withTakeover = setup(t, [okResult("session-a", "了解")], { takeover });
+  withTakeover.topicSessions.create(TOPIC);
+  withTakeover.sessions.set("topic-1", "session-a");
+  await withTakeover.handle(message({ id: "message-1", channelId: "topic-1", content: "続きを" }));
+  assert.equal(withTakeover.runner.inputs[0]!.prompt, `（前置き）\n\n${body}`);
+  assert.deepEqual(calls, ["noteFor topic-1 session-a", "noteDone topic-1"]);
+
+  const without = setup(t, [okResult("session-a", "了解")]);
+  without.topicSessions.create(TOPIC);
+  without.sessions.set("topic-1", "session-a");
+  await without.handle(message({ id: "message-1", channelId: "topic-1", content: "続きを" }));
+  assert.equal(without.runner.inputs[0]!.prompt, body);
 });
 
 test("resume 失敗: SDK セッションを捨てて要約の seed を入れ、sessionId 無しで 1 回だけやり直し、成功したら seed を消す", async (t) => {
@@ -1700,6 +1738,37 @@ test("Web: via right_hand で写しの投稿に失敗したら、log は「右�
   assert.deepEqual(logs, ["右腕の発言の投稿に失敗しました: Missing Access"]);
 });
 
+test("Web: via github なら写しは「（GitHub の通知から）」で始まり、本文に URL があってもターンの allowedUrls は空。履歴の owner の行は source web で本文だけ", async (t) => {
+  const { gateway, runner, topicSessions, history, handler } = setup(t, [okResult("session-1", "見ます")], { history: true });
+  topicSessions.create(TOPIC);
+  const content = "[self-agent から] GitHub の通知の対応依頼。URL: https://github.com/example-org/example-repo/pull/12 。";
+
+  const result = await handler.submitText({ ...webInput("topic-1", content), via: "github" });
+
+  assert.equal(result.result, "accepted");
+  assert.equal(GITHUB_ECHO_PREFIX, "（GitHub の通知から）");
+  assert.deepEqual(gateway.posts, [{ channelId: "topic-1", messageId: "posted-1", message: { text: `${GITHUB_ECHO_PREFIX}\n${content}` } }]);
+  await until(() => gateway.sent.length === 1);
+  assert.deepEqual(runner.inputs.map((input) => input.allowedUrls), [[]]);
+  assert.deepEqual(
+    historyRows(history, "topic-1").filter((row) => row.kind === "owner").map((row) => [row.source, row.text, row.messageId]),
+    [["web", content, "posted-1"]],
+  );
+});
+
+test("Web: via github で写しの投稿に失敗したら、log は「GitHub の通知の発言の投稿に失敗しました」で、チャンネル ID・本文は出ない", async (t) => {
+  const { gateway, topicSessions, handler, logs } = setup(t, [], { history: true });
+  topicSessions.create(TOPIC);
+  gateway.beforeSendMessage = () => {
+    throw new Error("Missing Access");
+  };
+
+  assert.deepEqual(await handler.submitText({ ...webInput("topic-1", "送れない本文"), via: "github" }), { result: "echo_failed" });
+
+  assert.deepEqual(logs, ["GitHub の通知の発言の投稿に失敗しました: Missing Access"]);
+  for (const word of ["topic-1", "送れない本文"]) assert.equal(logs.join("\n").includes(word), false, word);
+});
+
 test("Web: 待ちのセッションに送ると、返す前に進行中に戻して最終発言の時刻を記録し、返事の先頭に REVIVED_NOTE を付ける", async (t) => {
   const { gateway, topicSessions, channelOps, clock, handler } = setup(t, [okResult("session-1", "了解です")], { history: true });
   topicSessions.create(TOPIC);
@@ -1856,6 +1925,76 @@ test("runningTurns: Web から送ったセッションのターンは source web
   assert.deepEqual(handler.runningTurns(), []);
 });
 
+test("queuedChannels: セッションの枠を待つ別のチャンネルの発言だけが入り、始まったら外れる。全部終わると空", async (t) => {
+  const { runner, topicSessions, handler, handle } = setup(t, [okResult("session-1", "はい"), okResult("session-2", "はい")]);
+  topicSessions.create(TOPIC);
+  topicSessions.create({ ...TOPIC, channelId: "topic-2", title: "別の話題" });
+  const first = deferred();
+  const second = deferred();
+  runner.gates = [first.promise, second.promise];
+
+  const a = handle(message({ channelId: "topic-1" }));
+  await until(() => runner.inputs.length === 1);
+  const b = handle(message({ id: "message-2", channelId: "topic-2" }));
+  await settle();
+  // セッションの枠は 1 つなので B は待つ
+  assert.deepEqual(handler.queuedChannels(), ["topic-2"]);
+  assert.deepEqual(handler.runningTurns().map((turn) => turn.channelId), ["topic-1"]);
+
+  first.resolve();
+  await a;
+  await until(() => runner.inputs.length === 2);
+  assert.deepEqual(handler.runningTurns().map((turn) => turn.channelId), ["topic-2"]);
+  assert.deepEqual(handler.queuedChannels(), []);
+
+  second.resolve();
+  await b;
+  assert.deepEqual(handler.queuedChannels(), []);
+  assert.deepEqual(handler.runningTurns(), []);
+});
+
+test("queuedChannels: 同じチャンネルに 2 つ積むと、1 つ目の実行中はそのチャンネルが入る（後ろの発言）。全部終わると空", async (t) => {
+  const { runner, topicSessions, handler, handle } = setup(t, [okResult("session-1", "はい"), okResult("session-1", "はい")]);
+  topicSessions.create(TOPIC);
+  const first = deferred();
+  runner.gates = [first.promise];
+
+  const a = handle(message({ channelId: "topic-1" }));
+  await until(() => runner.inputs.length === 1);
+  assert.deepEqual(handler.queuedChannels(), []);
+  const b = handle(message({ id: "message-2", channelId: "topic-1" }));
+  await settle();
+  assert.deepEqual(handler.queuedChannels(), ["topic-1"]);
+  assert.deepEqual(handler.runningTurns().map((turn) => turn.channelId), ["topic-1"]);
+
+  first.resolve();
+  await Promise.all([a, b]);
+  assert.equal(runner.inputs.length, 2);
+  assert.deepEqual(handler.queuedChannels(), []);
+  assert.deepEqual(handler.runningTurns(), []);
+});
+
+test("queuedChannels: ターンの終わりの返信の投稿中（running から外れた後）は入らない", async (t) => {
+  const { gateway, runner, topicSessions, handler, handle } = setup(t, [okResult("session-1", "はい")]);
+  topicSessions.create(TOPIC);
+  const sending = deferred();
+  const reached = { value: false };
+  gateway.beforeSend = () => {
+    reached.value = true;
+    return sending.promise;
+  };
+
+  const turn = handle(message({ channelId: "topic-1" }));
+  await until(() => reached.value);
+  assert.equal(runner.inputs.length, 1);
+  assert.deepEqual(handler.runningTurns(), []);
+  assert.deepEqual(handler.queuedChannels(), []);
+
+  sending.resolve();
+  await turn;
+  assert.deepEqual(handler.queuedChannels(), []);
+});
+
 test("runningTurns: 許可を待っている間（onPermissionWaiting）は waitingPermission（since は ISO）を出し、待ち終えたら外す", async (t) => {
   const { runner, topicSessions, handler } = setup(t, [okResult("session-1", "済み")]);
   topicSessions.create(TOPIC);
@@ -1875,4 +2014,141 @@ test("runningTurns: 許可を待っている間（onPermissionWaiting）は wait
   assert.equal("waitingPermission" in handler.runningTurns()[0]!, false);
   release();
   await until(() => handler.runningTurns().length === 0);
+});
+
+// 統括のまとめ（lead.ts）に渡すターンの終わりの事象（docs/plan/lead.md の L2）
+
+/** onTurnEnd を受けて溜める setup */
+function setupTurnEnds(t: TestContext, results: Array<RunResult | Error>, options: { history?: boolean } = {}) {
+  const events: TurnEndEvent[] = [];
+  const env = setup(t, results, { ...options, onTurnEnd: (event) => events.push(event) });
+  return { ...env, events };
+}
+
+test("ターンの終わりの事象: セッションのターンが ok なら 1 回（done・history と同じ時間・Discord の発言への返信は pinged）", async (t) => {
+  const { topicSessions, history, handle, events } = setupTurnEnds(t, [okResult("session-1", "できました")], { history: true });
+  topicSessions.create(TOPIC);
+
+  await handle(message({ channelId: "topic-1" }));
+
+  const agent = historyRows(history, "topic-1").find((row) => row.kind === "agent");
+  assert.equal(agent?.durationMs, 4200);
+  assert.deepEqual(events, [
+    { guildId: "guild-1", channelId: "topic-1", durationMs: 4200, outcome: "done", byRightHand: false, pinged: true },
+  ]);
+});
+
+test("ターンの終わりの事象: history が無くても出す", async (t) => {
+  const { topicSessions, handle, events } = setupTurnEnds(t, [okResult("session-1", "できました")]);
+  topicSessions.create(TOPIC);
+
+  await handle(message({ channelId: "topic-1" }));
+
+  assert.deepEqual(events.map((event) => event.outcome), ["done"]);
+});
+
+test("ターンの終わりの事象: #inbox・#tasks のターンと、ターンを行わない発言（本文も画像も無い）では出さない", async (t) => {
+  const { db, topicSessions, handle, events, runner } = setupTurnEnds(t, [okResult("session-1", "a"), okResult("session-2", "b")]);
+  setUpGuild(db);
+  topicSessions.create(TOPIC);
+
+  await handle(message({ id: "message-1", channelId: "inbox-1" }));
+  await handle(message({ id: "message-2", channelId: "tasks-1" }));
+  await handle(message({ id: "message-3", channelId: "topic-1", content: "", images: [], skippedAttachments: { unsupported: 1, overLimit: 0 } }));
+
+  assert.equal(runner.inputs.length, 2);
+  assert.deepEqual(events, []);
+});
+
+test("ターンの終わりの事象: 失敗・中断・手順の上限は 1 回ずつその終わり方で、時間は history と同じ。上限は返信にしないので pinged は偽", async (t) => {
+  const cases: Array<{ label: string; result: RunResult | Error; outcome: TurnEndEvent["outcome"]; pinged: boolean }> = [
+    { label: "失敗", result: CRASH, outcome: "failed", pinged: true },
+    { label: "中断", result: { ok: false, errorMessage: "aborted", sessionRecorded: false, toolCalls: 0 }, outcome: "aborted", pinged: true },
+    {
+      label: "手順の上限",
+      result: { ok: false, errorMessage: "error_max_turns", sessionId: "session-x", sessionRecorded: true, toolCalls: 0 },
+      outcome: "max_turns",
+      pinged: false,
+    },
+  ];
+  for (const c of cases) {
+    const { runner, topicSessions, history, timers, handle, events } = setupTurnEnds(t, [c.result], { history: true });
+    topicSessions.create(TOPIC);
+    const release = deferred();
+    runner.beforeResult = () => release.promise;
+
+    const turn = handle(message({ channelId: "topic-1" }));
+    await timers.advance(7_000);
+    release.resolve();
+    await turn;
+
+    const agent = historyRows(history, "topic-1").find((row) => row.kind === "agent");
+    assert.equal(agent?.durationMs, 7_000, c.label);
+    assert.deepEqual(
+      events,
+      [{ guildId: "guild-1", channelId: "topic-1", durationMs: 7_000, outcome: c.outcome, byRightHand: false, pinged: c.pinged }],
+      c.label,
+    );
+  }
+});
+
+test("ターンの終わりの事象: [続ける] のターンは返信にしないので pinged は偽", async (t) => {
+  const { topicSessions, handler, events } = setupTurnEnds(t, [okResult("session-1", "続けました")]);
+  topicSessions.create(TOPIC);
+
+  await handler.continueTurn("guild-1", "topic-1", NOW);
+
+  assert.deepEqual(events.map((event) => [event.outcome, event.pinged]), [["done", false]]);
+});
+
+test("ターンの終わりの事象: 右腕が始めた話題（origin inbox）は byRightHand", async (t) => {
+  const { topicSessions, handle, events } = setupTurnEnds(t, [okResult("session-1", "できました")]);
+  topicSessions.create({ ...TOPIC, origin: "inbox" });
+
+  await handle(message({ channelId: "topic-1" }));
+
+  assert.deepEqual(events.map((event) => event.byRightHand), [true]);
+});
+
+test("ターンの終わりの事象: submitText の via は事象の via に出て pinged は偽。Web の発言は via なし", async (t) => {
+  const cases: Array<{ label: string; via?: "right_hand" | "github" }> = [
+    { label: "右腕", via: "right_hand" },
+    { label: "GitHub", via: "github" },
+    { label: "Web" },
+  ];
+  for (const c of cases) {
+    const { topicSessions, gateway, handler, events } = setupTurnEnds(t, [okResult("session-1", "見ます")]);
+    topicSessions.create(TOPIC);
+
+    const result = await handler.submitText({ ...webInput("topic-1", "見て"), ...(c.via === undefined ? {} : { via: c.via }) });
+    assert.equal(result.result, "accepted", c.label);
+    await until(() => gateway.sent.length === 1);
+    await until(() => events.length === 1);
+
+    assert.equal(events[0]!.via, c.via, c.label);
+    assert.equal("via" in events[0]!, c.via !== undefined, c.label);
+    assert.equal(events[0]!.pinged, false, c.label);
+  }
+});
+
+test("ターンの終わりの事象: onTurnEnd が投げても返信と history の agent の行はそのままで、log は 1 行", async (t) => {
+  const { topicSessions, gateway, history, logs, handle } = setup(t, [okResult("session-1", "できました")], {
+    history: true,
+    onTurnEnd: () => {
+      throw new Error("boom");
+    },
+  });
+  topicSessions.create(TOPIC);
+
+  await handle(message({ channelId: "topic-1" }));
+
+  assert.deepEqual(gateway.sent, [{ channelId: "topic-1", text: "できました", replyToId: "message-1" }]);
+  assert.deepEqual(
+    historyRows(history, "topic-1").map((row) => [row.kind, row.text]),
+    [
+      ["owner", "明日買い物に行く"],
+      ["agent", "できました"],
+    ],
+  );
+  assert.deepEqual(logs, ["まとめの受け付けに失敗しました"]);
 });

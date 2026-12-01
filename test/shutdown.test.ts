@@ -378,6 +378,7 @@ test("停止を始めたら scheduler を止め（以後 tick しない）、実
                 deletedAt: null,
                 renewedSummary: null,
                 renewedAt: null,
+                place: "discord",
               },
             ]
           : [];
@@ -480,6 +481,28 @@ test("停止を始めたら GitHub の通知のポーリングも止め、実行
   assert.deepEqual(events, ["github stop", "github idle", "stop", "closeDb"]);
 });
 
+test("停止を始めたら統括のまとめも止め（窓の中の分は出さない）、投稿の途中のものが終わってから gateway を止める", async () => {
+  const events: string[] = [];
+  const gate = deferred();
+  const lead = {
+    stop: () => {
+      events.push("lead stop");
+    },
+    idle: async () => {
+      await gate.promise;
+      events.push("lead idle");
+    },
+  };
+  const { shutdown } = createShutdown(deps(events, { lead }), noopInner);
+  const done = shutdown();
+  await flush();
+  assert.deepEqual(events, ["lead stop"]);
+
+  gate.resolve();
+  await done;
+  assert.deepEqual(events, ["lead stop", "lead idle", "stop", "closeDb"]);
+});
+
 test("停止を始めたら作業ジョブも止め（実行中の run を中断）、その後始末が終わってから gateway を止める", async () => {
   const events: string[] = [];
   const gate = deferred();
@@ -552,6 +575,45 @@ test("Claude Code: 停止を始めたら送信の待ち行列を止め、貼っ�
   assert.deepEqual(events, ["send stop", "send idle", "stop", "closeDb"]);
 });
 
+test("Claude Code: 停止を始めたら取り込みの確認の失効も止め、実行中の 1 回が終わってから gateway を止める", async () => {
+  const events: string[] = [];
+  const gate = deferred();
+  const ccTakeoverExpirer = {
+    stop: () => {
+      events.push("takeover stop");
+    },
+    idle: async () => {
+      await gate.promise;
+      events.push("takeover idle");
+    },
+  };
+  const { shutdown } = createShutdown(deps(events, { ccTakeoverExpirer }), noopInner);
+  const done = shutdown();
+  await flush();
+  assert.deepEqual(events, ["takeover stop"]);
+  gate.resolve();
+  await done;
+  assert.deepEqual(events, ["takeover stop", "takeover idle", "stop", "closeDb"]);
+});
+
+test("Claude Code: 取り込みの途中の 1 件が終わってから gateway を止める", async () => {
+  const events: string[] = [];
+  const gate = deferred();
+  const ccTakeover = {
+    idle: async () => {
+      await gate.promise;
+      events.push("takeover idle");
+    },
+  };
+  const { shutdown } = createShutdown(deps(events, { ccTakeover }), noopInner);
+  const done = shutdown();
+  await flush();
+  assert.deepEqual(events, []);
+  gate.resolve();
+  await done;
+  assert.deepEqual(events, ["takeover idle", "stop", "closeDb"]);
+});
+
 test("Claude Code: 停止を始めたらすぐ、保留中の許可の要求に空の本文を返す（受け口を閉じる前）", async () => {
   const events: string[] = [];
   const gate = deferred();
@@ -593,7 +655,7 @@ test("実行中のチャンネルの移動は終わるまで待ってから gate
       createCategory: async () => assert.fail("想定外の呼び出し"),
     },
     guildSettings,
-    topicSessions: { setCategory: () => {} },
+    topicSessions: { get: () => undefined, setCategory: () => {} },
     gapMs: 2000,
     // 間隔は空け終わらない（次の移動は始まらない）
     timers: { sleep: () => new Promise<void>(() => {}) },

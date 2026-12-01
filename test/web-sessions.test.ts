@@ -23,6 +23,10 @@ import {
 import { renewedText } from "../src/app/session-renew.ts";
 import { CcChannelStore } from "../src/store/cc-channels.ts";
 import type { PersonaConfig } from "../src/config.ts";
+import type { Gateway } from "../src/discord/gateway.ts";
+import { LocalGateway } from "../src/discord/local-gateway.ts";
+import { LocalIdStore } from "../src/store/local-places.ts";
+import { PlaceSettingStore } from "../src/store/place-settings.ts";
 import type { CloseDraft, TopicSessionStore } from "../src/store/topic-sessions.ts";
 import { channelRoutes } from "../src/web/routes/channels.ts";
 import { CLOSE_CONFIRM_NOTICE, sessionRoutes } from "../src/web/routes/sessions.ts";
@@ -47,6 +51,7 @@ const MIKA: PersonaConfig = {
   id: "mika",
   name: "ミカ",
   discordTokenEnv: "SELF_AGENT_PERSONA_MIKA_DISCORD_TOKEN",
+  surface: "discord",
   promptFile: "/dev/null",
   model: undefined,
   engine: "claude",
@@ -104,6 +109,22 @@ async function until(condition: () => boolean): Promise<void> {
   assert.fail("待っている状態になりませんでした");
 }
 
+/** 本物の LocalGateway に、呼び出し（メソッドの名前）を全部記録する包みを被せる */
+function recordingLocalGateway(local: LocalGateway): { gateway: Gateway; calls: string[] } {
+  const calls: string[] = [];
+  const gateway = new Proxy(local, {
+    get(target, property, receiver) {
+      const value: unknown = Reflect.get(target, property, receiver);
+      if (typeof value !== "function") return value;
+      return (...args: unknown[]) => {
+        calls.push(String(property));
+        return (value as (...a: unknown[]) => unknown).apply(target, args);
+      };
+    },
+  });
+  return { gateway, calls };
+}
+
 /**
  * /setup 済みのサーバー 111（#inbox 100・#tasks 101・mika の #<NAME> 102・進行中カテゴリ 500）と、許可しているが /setup 前の 222。
  * セッション 200（進行中）・201（完了）・202（削除済み）・203（許可していないサーバー）・204（mika の進行中）。会話のターンは steps の順
@@ -111,11 +132,12 @@ async function until(condition: () => boolean): Promise<void> {
 async function setup(
   t: TestContext,
   steps: (topicSessions: TopicSessionStore) => Array<RunResult | Error | ((input: RunInput) => RunResult)> = () => [],
-  options: { projectSessions?: ProjectSessionGate } = {},
+  options: { projectSessions?: ProjectSessionGate; isLocalPersona?: (personaId: string) => boolean } = {},
 ) {
   const db = tempDb(t);
   const stores = createStores(db, () => NOW);
   const { guildSettings, topicSessions, sessions, seeds, inboxSummaries, memories, usage, projects, tasks, history } = stores;
+  const placeSettings = new PlaceSettingStore(db, () => NOW);
   guildSettings.setChannel(GUILD, "inboxChannelId", "100");
   guildSettings.setChannel(GUILD, "tasksChannelId", "101");
   guildSettings.setStateCategory(GUILD, "active", 1, "500");
@@ -138,6 +160,8 @@ async function setup(
   gateway.alive.add("500");
   const mikaGateway = new FakeGateway({ allow: ["send", "sendMessage", "editMessage"] });
   const connected = { value: true };
+  // ローカルの場所への送信は記録する（Discord の偽 Gateway が空なだけでは、ローカルに吸われた送信が見えない）
+  const local = recordingLocalGateway(new LocalGateway(new LocalIdStore(db)));
   const personas = new PersonaRouter({
     personas: [
       { id: "default", name: "default", engine: "claude", runner: {} as AgentRunner, gateway, connected: () => connected.value },
@@ -145,6 +169,7 @@ async function setup(
     ],
     guildSettings,
     topicSessions,
+    localGateway: local.gateway,
   });
   const cfg = { allowedGuildIds: [GUILD, GUILD_NOT_SET_UP], personas: [MIKA], publicBaseUrl: undefined, inboxChannelId: undefined };
   const resolveChannel = createChannelResolver(cfg, guildSettings, topicSessions);
@@ -182,6 +207,8 @@ async function setup(
       },
       history,
       ...(options.projectSessions === undefined ? {} : { projectSessions: options.projectSessions }),
+      placeSettings,
+      ...(options.isLocalPersona === undefined ? {} : { localPlaces: { isLocalPersona: options.isLocalPersona, ids: new LocalIdStore(db) } }),
       log,
     }),
   ];
@@ -201,7 +228,7 @@ async function setup(
   /** そのチャンネルの履歴の行（種類と本文） */
   const rows = (channelId: string) => history.list(channelId, { limit: 50 }).map((row) => ({ kind: row.kind, text: row.text, persona: row.persona }));
   const openTasks = () => tasks.list({ status: "open", limit: 50 }).map((task) => ({ title: task.title, due: task.due }));
-  return { db, server, gateway, mikaGateway, connected, runner, turnQueue, channelOps, rotations, rotator, logs, rows, openTasks, turn, ...stores };
+  return { db, server, gateway, mikaGateway, localCalls: local.calls, connected, runner, turnQueue, channelOps, rotations, rotator, logs, rows, openTasks, turn, placeSettings, ...stores };
 }
 
 test("POST /api/sessions: 既定の人格の Bot で進行中カテゴリにチャンネルを作り、最初の投稿をして 201 と channelId・link。log は Web から", async (t) => {
@@ -233,6 +260,23 @@ test("POST /api/sessions: 足した人格はチャンネル名 <NAME>-<題名>�
   assert.deepEqual(env.mikaGateway.sent, [{ channelId: "9001", text: welcomeText("相談"), replyToId: undefined }]);
   assert.equal(env.topicSessions.personaOf("9001"), "mika");
   assert.deepEqual(env.logs, [`Web からセッションを作りました（guild=${GUILD}、人格 mika）`]);
+});
+
+test("POST /api/sessions（#530 の WP3）: 場所がローカルの人格はチャンネルを作らず、ローカルの番号で place local・category_id local の行を作る。最初の投稿もしない", async (t) => {
+  const env = await setup(t, undefined, { isLocalPersona: (id) => id === "mika" });
+  const res = await call(env.server, "POST", "/api/sessions", { guildId: GUILD, title: "相談", persona: "mika" });
+  assert.equal(res.status, 201);
+  const channelId = String(res.json.channelId);
+  assert.match(channelId, /^1\d{20}$/);
+  assert.deepEqual(env.gateway.callsOf("createTextChannel"), []);
+  assert.deepEqual(env.gateway.sent, []);
+  assert.deepEqual(env.mikaGateway.sent, []);
+  assert.deepEqual(env.localCalls, []);
+  const row = env.topicSessions.get(channelId);
+  assert.equal(row?.place, "local");
+  assert.equal(row?.categoryId, "local");
+  assert.equal(row?.title, "相談");
+  assert.equal(env.topicSessions.personaOf(channelId), "mika");
 });
 
 test("POST /api/sessions: サーバー・人格・題名の形が違えば 400、空の題名は 400 empty_title、/setup 前は 409、Bot が未接続なら 503。どれも作らない", async (t) => {
@@ -500,6 +544,29 @@ test("POST /renew: #inbox は rotateNow。区切りの行を書かない結果�
   assert.equal(env.runner.inputs.length, 0);
 });
 
+test("POST /close（#530 の WP4）: ローカルの話題は確認の notice と確定の後の divider が履歴に在り、既定の人格・mika の Bot には何も行かない", async (t) => {
+  const local = "100000000000000000001";
+  const env = await setup(t, (topicSessions) => [reports(DRAFT, topicSessions)]);
+  env.topicSessions.create({ channelId: local, guildId: GUILD, title: "ローカルの話題", categoryId: "local", persona: "mika", place: "local" });
+  env.sessions.set(local, "session-3");
+
+  assert.deepEqual(await call(env.server, "POST", `/api/sessions/${local}/close`), { status: 202, json: { accepted: true } });
+  await until(() => env.rows(local).length === 1);
+  await env.turnQueue.idle();
+  assert.deepEqual(env.rows(local), [{ kind: "notice", text: CLOSE_CONFIRM_NOTICE, persona: "mika" }]);
+  assert.deepEqual(await call(env.server, "POST", `/api/sessions/${local}/close/confirm`, { selected: [0] }), {
+    status: 200,
+    json: { summary: DRAFT.summary, registered: 1 },
+  });
+  assert.equal(env.topicSessions.get(local)?.state, "done");
+  assert.deepEqual(env.rows(local).at(-1), { kind: "divider", text: closedText(DRAFT.summary, 1), persona: "mika" });
+  await env.turnQueue.idle();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  for (const [label, gateway] of [["既定の人格", env.gateway], ["mika", env.mikaGateway]] as const) {
+    assert.deepEqual([gateway.calls, gateway.sent, gateway.posts, gateway.edits], [[], [], [], []], label);
+  }
+});
+
 test("POST /api/sessions: 題名の制御文字（改行・タブ）は空白にして連続する空白を 1 つにし、100 字はその後で数える", async (t) => {
   const env = await setup(t);
   assert.equal((await call(env.server, "POST", "/api/sessions", { guildId: GUILD, title: " 旅行\n\tの\r\n計画\u0000 " })).status, 201);
@@ -609,4 +676,17 @@ test("POST /renew: Claude Code のチャンネル（CC14）は SDK のターン�
   assert.deepEqual(await call(env.server, "POST", "/api/channels/300/renew"), { status: 404, json: { error: "not_found" } });
   assert.deepEqual(env.rotations, []);
   assert.equal(env.runner.inputs.length, 0);
+});
+
+test("POST /api/sessions: モデルは選ばせず場所の既定（general）が付き、最初の投稿にモデルの行。足した人格の話題には付けない", async (t) => {
+  const env = await setup(t);
+  env.placeSettings.set("general", { label: null, model: "sonnet" });
+  const res = await call(env.server, "POST", "/api/sessions", { guildId: GUILD, title: "冬の旅行", model: "opus" });
+  assert.equal(res.status, 201);
+  const channelId = String(res.json.channelId);
+  assert.equal(env.topicSessions.modelOf(channelId), "claude-sonnet-5-5");
+  assert.equal(env.gateway.sent.at(-1)?.text, welcomeText("冬の旅行", undefined, "claude-sonnet-5-5"));
+  const mika = await call(env.server, "POST", "/api/sessions", { guildId: GUILD, title: "相談", persona: "mika" });
+  assert.equal(mika.status, 201);
+  assert.equal(env.topicSessions.modelOf((mika.json as { channelId: string }).channelId), undefined);
 });

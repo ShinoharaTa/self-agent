@@ -28,10 +28,6 @@
   const CC_SCREEN_INTERVAL_MS = 3000;
   /** 許可の要求を保留しているセッションがあるときの一覧の間隔 */
   const CC_PERMISSION_INTERVAL_MS = 3000;
-  /** M7 より前の既読（localStorage）。旗（SEEN_SENT_KEY）が無い間だけ始めの値として読む。書かない・消さない（消すのは M8b） */
-  const SEEN_KEY = "self-agent-web:seen";
-  /** 古い既読を一覧の会話の分だけサーバーへ移し終えた旗（"1"） */
-  const SEEN_SENT_KEY = "self-agent-web:seen-sent";
   /** 音がオンで画面が隠れている間、/api/running と /api/cc/sessions を読み続ける間隔（docs/plan/web-ui-sound.md §3） */
   const HIDDEN_SOUND_MS = 10000;
 
@@ -169,7 +165,7 @@
       if (zoneChanged) {
         const tabId = SA.app.activeTabId();
         if (tabId && tabId !== "status" && tabId !== "settings") SA.app.refresh(tabId);
-        // 前に出ているタブのほかに見えている会話（M3b の右腕）も描き直す
+        // 前に出ているタブのほかに見えている会話（新しい殻の帯の留めた列など）も描き直す
         for (const id of SA.app.shownChannelIds()) if ("ch:" + id !== tabId) SA.app.refresh("ch:" + id);
         SA.app.refreshSidebar();
       }
@@ -225,10 +221,9 @@
       };
       // 一覧に無いチャンネル（削除した・開けなくなった）の書きかけを捨てる。形の違う応答では捨てない
       if (Array.isArray(data && data.channels)) SA.app.pruneDrafts(store.channels.channels.map((c) => c && c.id));
-      // サーバーの既読を取り込み、こちらの方が進んでいる会話を送る。一覧の分が全部サーバーに入ったら、古い鍵を以後読まない
-      // 空の一覧では書かない（古い既読を 1 件も送らないまま旗が立つ）
+      // サーバーの既読を取り込み、こちらの方が進んでいる会話を送る
       const readIds = store.channels.channels.map((c) => c && c.id).filter((id) => typeof id === "string");
-      if (store.syncReads(data && data.reads, readIds) && readIds.length > 0) markSeenSent();
+      store.syncReads(data && data.reads, readIds);
       SA.app.refreshSidebar();
       SA.app.refreshStatus();
       SA.chat.channelsChanged();
@@ -400,6 +395,7 @@
   function waitingText(run) {
     const w = run && run.waitingPermission;
     if (!w || typeof w.toolName !== "string") return null;
+    if (w.toolName === "AskUserQuestion") return "質問の答えを待っています";
     return "許可を待っています: " + (typeof w.displayName === "string" && w.displayName !== "" ? w.displayName : w.toolName);
   }
   store.runningWaitingText = waitingText;
@@ -476,38 +472,8 @@
 
   // ===== 既読（サーバーの topic_reads。docs/plan/web-ui-v3.md §3.3。{ [channelId]: 見た最後の history.id }） =====
   // 進めたら sendRead（POST …/ch:<id>/read）で送り、ほかの端末の分は会話の一覧と話題の一覧（topics.js）の応答の reads で取り込む（どちらも大きい方だけ）。
-  // localStorage には書かない（同じブラウザの別のタブへも次の polling で届く）。送れなくてもこのタブのメモリには残る
-  function readOldSeen() {
-    try {
-      if (window.localStorage.getItem(SEEN_SENT_KEY) === "1") return {};
-      const v = JSON.parse(window.localStorage.getItem(SEEN_KEY) || "null");
-      return v !== null && typeof v === "object" && !Array.isArray(v) ? v : {};
-    } catch {
-      return {};
-    }
-  }
-
-  /** チャンネルごとに id の大きい方 */
-  function mergeSeen(a, b) {
-    const merged = {};
-    for (const source of [a, b]) {
-      for (const [channelId, value] of Object.entries(source)) {
-        const id = Number(value);
-        if (Number.isFinite(id) && id > (merged[channelId] || 0)) merged[channelId] = id;
-      }
-    }
-    return merged;
-  }
-
-  store.seen = mergeSeen(readOldSeen(), {});
-
-  function markSeenSent() {
-    try {
-      if (window.localStorage.getItem(SEEN_SENT_KEY) !== "1") window.localStorage.setItem(SEEN_SENT_KEY, "1");
-    } catch {
-      // 書けなくても動く（次に開いたときも古い鍵を読み、サーバーより大きい分だけを送る）
-    }
-  }
+  // localStorage には読みも書きもしない（同じブラウザの別のタブへも次の polling で届く）。送れなくてもこのタブのメモリには残る
+  store.seen = {};
 
   // このタブのメモリだけ: 200 が返った送った値・断られた会話（400・404。このページでは送り直さない）・送っている最中の会話
   const readAcked = {};
@@ -570,8 +536,8 @@
     return rest === 0;
   };
 
-  /** 最後の行が返事で、まだ見ていない */
-  store.isUnread = (channel) => !!(channel && channel.last && channel.last.kind === "agent" && channel.last.id > (Number(store.seen[channel.id]) || 0));
+  /** 最後の行が返事か統括のまとめ（右腕の last.lead。#457 の L2）で、まだ見ていない */
+  store.isUnread = (channel) => !!(channel && channel.last && (channel.last.kind === "agent" || channel.last.lead === true) && channel.last.id > (Number(store.seen[channel.id]) || 0));
 
   store.unreadCount = () => (store.channels ? store.channels.channels.filter(store.isUnread).length : 0);
 
@@ -913,12 +879,18 @@
   /** 操作の後: 読んでいる途中のもの（操作の前の中身かもしれない）が終わるのを待ってから、もう一度読む */
   store.reload = (key) => Promise.resolve(loading[key]).then(() => store.load[key]());
 
+  /** まだ読んでいなくても polling で読み直す一覧（流れの列が出す物。flows.js が store.want で足す） */
+  const wanted = new Set();
+  store.want = (keys) => {
+    for (const key of keys) wanted.add(key);
+  };
+
   /**
-   * 一度読んだ一覧（タスク・リマインド・記憶・GitHub・プロジェクト・ナレッジ）だけを読み直す（polling）。ナレッジは今出している語で読み直す。
+   * 一度読んだ一覧（タスク・リマインド・記憶・GitHub・プロジェクト・ナレッジ）と store.want で足した一覧だけを読み直す（polling）。ナレッジは今出している語で読み直す。
    * 失敗があれば最初の error で resolve する
    */
   store.load.lists = (opts) => {
-    const keys = ["tasks", "reminders", "memories", "github", "projects"].filter((key) => store[key] !== null);
+    const keys = ["tasks", "reminders", "memories", "github", "projects"].filter((key) => store[key] !== null || wanted.has(key));
     const runs = keys.map((key) => store.load[key](opts));
     if (store.knowledge !== null) runs.push(store.load.knowledge(undefined, opts));
     return Promise.all(runs).then((errors) => errors.find((err) => err) || null);

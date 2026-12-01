@@ -1,6 +1,7 @@
 import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
 import { isProjectPermissionMode, type ProjectPermissionMode } from "../agent/runner.ts";
 import { DEFAULT_PERSONA_ID } from "../config.ts";
+import { type ChannelPlace, toChannelPlace } from "./local-places.ts";
 
 /** セッションの状態。deleted はチャンネルを消した後も要約を残すための行 */
 export type TopicSessionState = "active" | "waiting" | "done" | "deleted";
@@ -33,6 +34,8 @@ export type TopicSession = {
   renewedSummary: string | null;
   /** /renew で会話を新しくした時刻。まだ新しくしていなければ null */
   renewedAt: string | null;
+  /** 場所（docs/plan/personas-web-antigravity.md §3.1）。local は Discord にチャンネルが無い */
+  place: ChannelPlace;
 };
 
 /** session_report の summary の文字数の上限 */
@@ -63,6 +66,10 @@ export type NewTopicSession = {
    */
   projectDir?: string;
   permissionMode?: ProjectPermissionMode;
+  /** その話題のモデル（完全な ID。docs/plan/models.md §4）。省略すれば NULL（全体の既定に従う） */
+  model?: string;
+  /** 場所（docs/plan/personas-web-antigravity.md §3.1）。省略すれば discord */
+  place?: ChannelPlace;
 };
 
 const STATES: readonly TopicSessionState[] = ["active", "waiting", "done", "deleted"];
@@ -101,6 +108,7 @@ function toSession(row: Record<string, SQLOutputValue>): TopicSession {
     deletedAt: nullableString(row.deleted_at),
     renewedSummary: nullableString(row.renewed_summary),
     renewedAt: nullableString(row.renewed_at),
+    place: toChannelPlace(row.place, "sessions.place"),
   };
 }
 
@@ -142,8 +150,8 @@ export class TopicSessionStore {
     const at = this.now().toISOString();
     const row = this.db
       .prepare(
-        "INSERT INTO sessions (channel_id, guild_id, title, state, category_id, created_at, last_activity_at, origin, persona, project_dir, permission_mode) " +
-          "VALUES (?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?) RETURNING *",
+        "INSERT INTO sessions (channel_id, guild_id, title, state, category_id, created_at, last_activity_at, origin, persona, project_dir, permission_mode, model, place) " +
+          "VALUES (?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
       )
       .get(
         session.channelId,
@@ -156,14 +164,43 @@ export class TopicSessionStore {
         session.persona ?? DEFAULT_PERSONA_ID,
         session.projectDir ?? null,
         session.permissionMode ?? "default",
+        session.model ?? null,
+        session.place ?? "discord",
       );
     return toSession(row!);
+  }
+
+  /** その話題のモデル（完全な ID。削除済みの行も返す）。行が無い・NULL（全体の既定に従う）なら undefined */
+  modelOf(channelId: string): string | undefined {
+    const row = this.db.prepare("SELECT model FROM sessions WHERE channel_id = ?").get(channelId);
+    return row === undefined || row.model === null || row.model === undefined ? undefined : String(row.model);
+  }
+
+  /** その話題のモデルを変える（完全な ID。null で全体の既定に戻す）。検証は呼び出し側（agent/models.ts）。行があれば true */
+  setModel(channelId: string, model: string | null): boolean {
+    const result = this.db.prepare("UPDATE sessions SET model = ? WHERE channel_id = ?").run(model, channelId);
+    return Number(result.changes) > 0;
   }
 
   /** そのセッションのチャンネルの持ち主の人格の id（削除済みの行も返す）。セッションでなければ undefined */
   personaOf(channelId: string): string | undefined {
     const row = this.db.prepare("SELECT persona FROM sessions WHERE channel_id = ?").get(channelId);
     return row === undefined ? undefined : String(row.persona);
+  }
+
+  /**
+   * そのセッションのチャンネルの持ち主の人格の id と場所（削除済みの行も返す。人格の振り分けが送信のたびに読む）。セッションでなければ undefined。
+   * get と違い、ほかの列（close_draft など）は読まない
+   */
+  ownerPlaceOf(channelId: string): { persona: string; place: ChannelPlace } | undefined {
+    const row = this.db.prepare("SELECT persona, place FROM sessions WHERE channel_id = ?").get(channelId);
+    return row === undefined ? undefined : { persona: String(row.persona), place: toChannelPlace(row.place, "sessions.place") };
+  }
+
+  /** その人格の削除済みでない話題に、場所が place でない物が 1 つでもあるか（起動のときの場所の検査。app/local-entries.ts） */
+  hasPlaceOtherThan(persona: string, place: ChannelPlace): boolean {
+    const row = this.db.prepare("SELECT 1 FROM sessions WHERE persona = ? AND place <> ? AND state <> 'deleted' LIMIT 1").get(persona, place);
+    return row !== undefined;
   }
 
   /**
@@ -183,6 +220,14 @@ export class TopicSessionStore {
       .prepare("UPDATE sessions SET project_dir = ?, permission_mode = ? WHERE channel_id = ?")
       .run(projectDir, permissionMode, channelId);
     return Number(result.changes) > 0;
+  }
+
+  /** プロジェクトのセッションの許可のモードだけを変える（/mode・Web・計画の許可。app/session-mode.ts）。project_dir の在る行を変えたら true */
+  setPermissionMode(channelId: string, mode: ProjectPermissionMode): boolean {
+    const result = this.db
+      .prepare("UPDATE sessions SET permission_mode = ? WHERE channel_id = ? AND project_dir IS NOT NULL")
+      .run(mode, channelId);
+    return Number(result.changes) === 1;
   }
 
   /** 最終発言の時刻を今にする。行が無ければ undefined */
@@ -321,12 +366,13 @@ export class TopicSessionStore {
   }
 
   /**
-   * 完了で、閉じた時刻が before 以前（ちょうどを含む）で、削除の確認をまだ投稿していないセッションを、閉じた時刻の古い順に limit 件まで
+   * 完了で、閉じた時刻が before 以前（ちょうどを含む）で、削除の確認をまだ投稿していないセッションを、閉じた時刻の古い順に limit 件まで。
+   * ローカルの話題（place = 'local'）には削除の確認を出さない（SQL で外す。呼び手で飛ばすと古い順の先頭に居座って limit を埋める）
    */
   listDeleteDue(before: Date, limit: number): TopicSession[] {
     return this.db
       .prepare(
-        "SELECT * FROM sessions WHERE state = 'done' AND closed_at <= ? AND delete_prompt_message_id IS NULL " +
+        "SELECT * FROM sessions WHERE state = 'done' AND closed_at <= ? AND delete_prompt_message_id IS NULL AND place <> 'local' " +
           "ORDER BY closed_at, channel_id LIMIT ?",
       )
       .all(before.toISOString(), limit)

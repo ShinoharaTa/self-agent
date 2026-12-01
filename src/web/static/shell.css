@@ -1,11 +1,10 @@
 /*
- * 新しい殻（v3.html。docs/plan/web-ui-v3.md §2）の配置だけ。セレクタは .v3 で始まるものだけで、色は tokens.css の変数だけを使う。
- * 部品（.btn・.dot・.ed* など）は app.css のものをそのまま使う。幅の段は 639px の 1 つ（GUIDELINES §4）
+ * 新しい殻（index.html。docs/plan/web-ui-v3.md §2）の配置だけ。セレクタは .v3 で始まるものだけで、色は tokens.css の変数だけを使う。
+ * 部品（.btn・.dot・.ed* など）は app.css のものをそのまま使う。幅の段は 639px の 1 つ（GUIDELINES §4。流れの列の数と席の形は shell.js が測って属性に書く）
  */
 
 :root {
   --v3-list-w: 280px;
-  --v3-hand-w: 360px;
 }
 
 /* --vvh はスマホでだけ shell.js が visualViewport の高さを書く（キーボードの分を除く） */
@@ -15,7 +14,7 @@
   height: var(--vvh, 100dvh);
   /* ホーム画面から開いたとき（black-translucent）のステータスバーの裏。列・見出しはこの下から始まる（高さは border-box のままで変わらない） */
   padding-top: env(safe-area-inset-top, 0px);
-  grid-template-columns: var(--v3-list-w) minmax(0, 1fr) auto;
+  grid-template-columns: var(--v3-list-w) minmax(0, 1fr);
   background: var(--bg);
   font-size: var(--font-sm);
   /* 細いスクロールバー（app.css の .wb・.palette・dialog と同じ） */
@@ -85,7 +84,7 @@
 /* 絞り込み欄（一覧の上。開いている間だけ） */
 .v3-search {
   flex: none;
-  padding: 0 var(--space-3) var(--space-2);
+  padding: 0 var(--c-gutter) var(--space-2);
 }
 
 /* 部品の入れ物（c-app.js が描く。箱を作らず、.c-list が .v3-list の縦並びの直接の子になる。K7 で消える） */
@@ -100,6 +99,11 @@
 }
 
 /* ===== 始めるダイアログ（#v3-start。幅は dialog の既定のまま。≤639px は app.css の下からのシート） ===== */
+/* 板は幕で区切るので、base.css・app.css の dialog の枠を外す（D3） */
+.v3-start {
+  border: 0;
+}
+
 .v3-start .textarea {
   resize: vertical;
 }
@@ -107,8 +111,10 @@
 /* ===== シート（「ほか」・見出しの […]）: 幅によらず app.css の ≤639px の .more-list・.more-row・.sheet-head と同じ見た目。PC は中央 ===== */
 .v3-sheet {
   width: min(360px, 100vw - 32px);
-  /* base.css の dialog の余白でなく、今の殻の .more-sheet と同じ */
+  /* base.css の dialog の余白でなく、古い殻の .more-sheet と同じ */
   padding: var(--space-2) 0;
+  /* 板は幕で区切るので、dialog の枠を外す（D3） */
+  border: 0;
 }
 
 .v3-sheet .more-list {
@@ -185,45 +191,6 @@
   min-height: 0;
 }
 
-.v3-bar {
-  display: flex;
-  flex: none;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  padding: var(--space-1) var(--space-3);
-  border-bottom: var(--border-width) solid var(--border);
-}
-
-/* 「場所 ∨」: 帯の中で縮み、文字だけを 1 行で省略する。色は .meta と同じ */
-.v3-place {
-  justify-content: flex-start;
-  min-width: 0;
-  color: var(--text-secondary);
-  font-weight: var(--weight-normal);
-}
-
-.v3-place .icon {
-  flex: none;
-}
-
-.v3-place-text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* 押せないときは今までどおりただの文字に見せる（薄くしない・矢印を出さない。理由は title） */
-.v3-place:disabled {
-  opacity: 1;
-  cursor: default;
-}
-
-.v3-place:disabled .icon {
-  display: none;
-}
-
 .v3-empty {
   display: flex;
   flex: 1;
@@ -238,62 +205,6 @@
 .v3-entry-missing {
   flex-direction: column;
   gap: var(--space-3);
-}
-
-/* ===== 列 3: 右腕（列か、列 2 が 360px を切る幅とスマホでは重ねる形。どちらに置くかは shell.js が測って data-hand-mode に書く） ===== */
-.v3-hand {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-  width: var(--v3-hand-w);
-  border-left: var(--border-width) solid var(--border);
-  background: var(--bg);
-}
-
-/* 畳んだ列は細い帯にボタン 1 つ（場所が動かない） */
-.v3[data-hand="closed"] .v3-hand {
-  width: auto;
-}
-
-.v3[data-hand="closed"] .v3-hand-ed {
-  display: none;
-}
-
-.v3[data-hand="open"] .v3-hand-show {
-  display: none;
-}
-
-.v3-hand-show {
-  margin: var(--space-2);
-}
-
-/* 重ねる形（640px 以上は右から。開いた瞬間に列 2 が帯の幅だけ広がるのは backdrop の下） */
-.v3[data-hand-mode="over"][data-hand="open"] .v3-hand {
-  position: absolute;
-  top: env(safe-area-inset-top, 0px);
-  right: 0;
-  bottom: 0;
-  z-index: var(--z-drawer);
-  width: min(var(--v3-hand-w), 100%);
-}
-
-.v3-hand-backdrop {
-  position: absolute;
-  inset: 0;
-  z-index: var(--z-drawer-backdrop);
-  background: var(--backdrop);
-}
-
-/* 右腕の見出し（列が 360px なので […] を幅によらず出し、区切りの線を付けない） */
-.v3-hand .ed-ops-more {
-  display: inline-flex;
-}
-
-.v3-hand .ed-ops {
-  margin-left: 0;
-  padding-left: 0;
-  border-left: 0;
 }
 
 /* 札（右腕の返事の <#ID>。吹き出しの下に 1 行。地は付けない） */
@@ -323,8 +234,227 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* スマホの上の帯の [右腕] は既定では出さない */
-.v3-hand-open {
+/*
+ * ===== 流れの列（D1。docs/plan/web-ui-deck.md §4）: 640px 以上で入口が在る間だけ shell.js が data-deck（見える列の数）・data-seat・data-find を書く =====
+ * 上の帯 + 3 つの列 + 席（列 2 を開いたときだけ）。一覧は「探す」の板として重ねる。幅の段は足さない（数は shell.js が c-deck.js の deckFit で測る）
+ */
+/* 落ち先（入口が無いとき）では出さない。下のバーの入れ物（.v3-foot）はスマホの流れの列（data-seat="full"。D2）だけ */
+.v3-band,
+.v3-deck,
+.v3-find-backdrop,
+.v3-foot {
+  display: none;
+}
+
+.v3[data-deck] {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: var(--c-deck-band-h) minmax(0, 1fr);
+  gap: var(--space-2);
+}
+
+/* 席: 並ぶ幅（data-seat="side"。境は c-deck.js の DECK.SIDE_MIN）は 幅 − 900（最大 720）、畳む幅は幅の 48%（440〜600）。DECK と同じ数 */
+.v3[data-deck][data-view="body"][data-seat="side"] {
+  grid-template-columns: minmax(0, 1fr) min(720px, calc(100% - 900px));
+}
+
+.v3[data-deck][data-view="body"][data-seat="fold"] {
+  grid-template-columns: minmax(0, 1fr) clamp(440px, 48%, 600px);
+}
+
+/* 列の場所が 1 列に足りない幅（640〜739 で席を開いた）は列を隠して席だけ */
+.v3[data-deck="0"][data-view="body"][data-seat] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.v3[data-deck] .v3-band {
+  display: block;
+  grid-column: 1 / -1;
+  grid-row: 1;
+  min-width: 0;
+  background: var(--surface);
+}
+
+.v3[data-deck] .v3-deck {
+  display: block;
+  grid-column: 1;
+  grid-row: 2;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/*
+ * 留めた話題の会話の列（docs/plan/web-ui-pins.md §4.2）: 留めた数が 1 以上で帯が出る幅の間だけ、shell.js が data-pins と列の幅（--c-deck-col-w・--c-deck-conv-w）を書く。
+ * 帯（.v3-deck）が流れの 3 列（.c-deck[data-strip]）と会話の列を 1 本に並べて横に送り、列の左端で止まる（末尾は右端）。右は空けない（席が開いていれば席との間、閉じていれば画面の右端まで）。
+ * 帯は列の位置（offsetLeft）の基準（pins.js が見えている列を数える）。ホイールは取らない（縦はポインタの下の列の縦送り、横は Shift + ホイール・トラックパッド・送りのバー・指）
+ */
+.v3[data-deck]:not([data-pins="true"]) .v3-pins {
+  display: none;
+}
+
+.v3[data-deck][data-pins="true"] .v3-deck {
+  position: relative;
+  display: flex;
+  gap: var(--space-2);
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: thin;
+}
+
+/* 流れの 3 列（.c-deck[data-strip]）も会話の列も縮めない（帯が送る） */
+.v3[data-deck][data-pins="true"] .c-deck {
+  flex: none;
+}
+
+.v3[data-deck][data-pins="true"] .v3-pins {
+  display: flex;
+  flex: none;
+  gap: var(--space-2);
+}
+
+/* 会話の列は席と同じ 1 枚の板（線で囲まない。D3） */
+.v3[data-deck][data-pins="true"] .v3-pin {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  width: var(--c-deck-conv-w);
+  min-height: 0;
+  background: var(--surface);
+  scroll-snap-align: start;
+}
+
+/* 列の会話の端で、帯や画面へ縦の送りを伝えない */
+.v3[data-deck][data-pins="true"] .v3-pin .ed-scroll {
+  overscroll-behavior-y: contain;
+}
+
+.v3[data-deck] .v3-main {
+  grid-column: 2;
+  grid-row: 2;
+  background: var(--surface);
+}
+
+/* app.css の .ed は --bg を塗るので、流れの列の形では板の色で上書きする（席の #ed） */
+.v3[data-deck] .ed {
+  background: var(--surface);
+}
+
+.v3[data-deck][data-view="list"] .v3-main {
+  display: none;
+}
+
+/*
+ * 席が開くとき（display: none から出る）だけ、右から --c-deck-seat-in + 透明 → 定位置（D5 の PR-1）。data-moves="on" は shell.js が最初の操作の後に付ける（読み込みで開いた席は動かさない）。
+ * 閉じるのはすぐ（display: none）。席が開いたままの切り替え・列の幅と本数・格子は動かさない。reduced-motion では base.css が止める
+ */
+.v3[data-deck][data-moves="on"][data-view="body"] .v3-main {
+  transition-property: opacity, transform;
+  transition-duration: var(--dur-short);
+  transition-timing-function: var(--ease-out);
+}
+
+@starting-style {
+  .v3[data-deck][data-moves="on"][data-view="body"] .v3-main {
+    opacity: 0;
+    transform: translateX(var(--c-deck-seat-in));
+  }
+}
+
+/* スマホの全面の席は long */
+.v3[data-deck][data-moves="on"][data-seat="full"][data-view="body"] .v3-main {
+  transition-duration: var(--dur-long);
+}
+
+/*
+ * 留めた会話の列（docs/plan/web-ui-pins.md §5 の P5）は新しく留めた列（pins.js が data-new を付ける。読み込み・帯が出直した列には付けない）だけ、席と同じく右から --c-deck-seat-in + 透明 → 定位置。
+ * 消えるのはすぐ。帯の送り・列の位置の測り（offsetLeft・offsetWidth。transform に動かされない）は動かさない。reduced-motion では base.css が止める
+ */
+.v3[data-deck][data-moves="on"] .v3-pin[data-new] {
+  transition-property: opacity, transform;
+  transition-duration: var(--dur-short);
+  transition-timing-function: var(--ease-out);
+}
+
+@starting-style {
+  .v3[data-deck][data-moves="on"] .v3-pin[data-new] {
+    opacity: 0;
+    transform: translateX(var(--c-deck-seat-in));
+  }
+}
+
+/* 動きの間だけ列の入れ物を横に切る（transform のはみ出しが帯の scrollWidth を伸ばし、帯が末尾へ送られてほかの列が動くため）。動きの無い時は切らない */
+.v3[data-deck][data-moves="on"] .v3-pins:has(> .v3-pin[data-new]) {
+  overflow-x: clip;
+}
+
+.v3[data-deck="0"][data-view="body"][data-seat] .v3-deck {
+  display: none;
+}
+
+.v3[data-deck="0"][data-view="body"][data-seat] .v3-main {
+  grid-column: 1;
+}
+
+/* 一覧は「探す」の板のときだけ。帯の下の中央に重ねる（一覧の見出しは帯が持つので出さない） */
+.v3[data-deck] .v3-list {
+  display: none;
+}
+
+.v3[data-deck][data-find="open"] .v3-list {
+  display: flex;
+  grid-column: 1 / -1;
+  grid-row: 2;
+  justify-self: center;
+  align-self: start;
+  z-index: var(--z-palette);
+  width: min(480px, 100%);
+  max-height: min(640px, 100%);
+  border-right: 0;
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+}
+
+.v3[data-deck][data-find="open"] .v3-list-head {
+  display: none;
+}
+
+.v3[data-deck] .v3-find-backdrop {
+  display: block;
+  position: absolute;
+  inset: 0;
+  z-index: var(--z-drawer);
+  background: var(--backdrop);
+}
+
+/* スマホの流れの列（data-seat="full"。D2）: 上の帯 / 1 列ずつ横に送る列 / 下のバー。スレッド（data-view="body"）は列の上に重ねる */
+.v3[data-deck][data-seat="full"] {
+  grid-template-rows: var(--c-deck-band-h) minmax(0, 1fr) auto;
+}
+
+.v3[data-deck][data-seat="full"] .v3-foot {
+  display: block;
+  grid-column: 1 / -1;
+  grid-row: 3;
+  min-width: 0;
+}
+
+.v3[data-deck][data-seat="full"][data-view="body"] .v3-main {
+  grid-column: 1 / -1;
+  grid-row: 1 / -1;
+}
+
+/* スレッドの間の帯・列・下のバーは見せないが、場所は残す（列の横・縦の位置を保つ。display: none にしない） */
+.v3[data-deck][data-seat="full"][data-view="body"] .v3-band,
+.v3[data-deck][data-seat="full"][data-view="body"] .v3-deck,
+.v3[data-deck][data-seat="full"][data-view="body"] .v3-foot {
+  visibility: hidden;
+}
+
+/* キーボードが出ている間（板の絞り込み欄）は下のバーを隠す */
+.v3[data-deck].is-keyboard .v3-foot {
   display: none;
 }
 
@@ -349,36 +479,6 @@
   /* 会話の列の下端。app.css の .composer-wrap は下の安全域を持たない（古い殻は下タブが持つ）。キーボードの間は足さない */
   .v3-main {
     padding-bottom: env(safe-area-inset-bottom, 0px);
-  }
-
-  /* 右腕は畳んだ帯を持たず、口から下からの枠で出す（上の安全域の下に 48px、後ろの画面を残す。.composer-wrap は下の安全域を持たない） */
-  .v3-hand-show {
-    display: none;
-  }
-
-  .v3[data-hand="closed"] .v3-hand {
-    display: none;
-  }
-
-  .v3[data-hand-mode="over"][data-hand="open"] .v3-hand {
-    top: calc(var(--space-8) + env(safe-area-inset-top, 0px));
-    left: 0;
-    width: auto;
-    padding-bottom: env(safe-area-inset-bottom, 0px);
-    overflow: hidden;
-    border-left: 0;
-    border-top: var(--border-width) solid var(--border);
-    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
-  }
-
-  .v3-hand-open {
-    display: inline-flex;
-    margin-left: auto;
-  }
-
-  /* 帯の「場所 ∨」は指で押せる高さ */
-  .v3-place {
-    min-height: var(--tap);
   }
 
   /* シートは今までどおり下から（app.css の dialog の全幅） */
@@ -412,4 +512,46 @@
   .v3 .ed-toolbar-kb .ed-actions {
     display: flex;
   }
+}
+
+/* 会話の行を部品（c-talk）が描くとき、その下の古い .tl（カード・空の文など）は部品の列と左右の端を揃え、上の余白を重ねない（スマホの .tl の余白にも勝つ） */
+.v3 .ed-scroll > [data-talk] + .tl {
+  padding: 0 var(--c-gutter) var(--c-gutter);
+}
+
+.v3 .ed-scroll > [data-talk] + .tl:empty {
+  display: none;
+}
+
+/* カードの根（会話の根のすぐ次）。左右は会話の列と同じ余白、上は会話の下の余白に任せる。空なら出さない */
+.v3 .ed-scroll > [data-cards] {
+  box-sizing: border-box;
+  max-width: var(--c-talk-max);
+  margin-inline: auto;
+  padding: 0 var(--c-gutter) var(--c-gutter);
+}
+
+.v3 .ed-scroll > [data-cards]:empty {
+  display: none;
+}
+
+.v3 .ed-scroll > [data-cards] + .tl {
+  padding: 0 var(--c-gutter) var(--c-gutter);
+}
+
+.v3 .ed-scroll > [data-cards] + .tl:empty {
+  display: none;
+}
+
+/* 端末のセッションの札の根。左右は会話の列と同じ余白 */
+.v3 .ed-scroll > [data-term] {
+  box-sizing: border-box;
+  max-width: var(--c-talk-max);
+  margin-inline: auto;
+  padding: var(--c-gutter);
+}
+
+/* 入力欄を部品（c-composer）が描くときの根。古い .composer-wrap と同じく縮まず、列の下に置く */
+.v3 .ed > [data-composer] {
+  flex: none;
 }

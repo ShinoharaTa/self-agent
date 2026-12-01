@@ -10,6 +10,15 @@
   const WEEKDAYS = ["日", "月", "火", "水", "木", "金", "土"];
 
   function toolbar(iconName, title, extras, actions, cls) {
+    // 新しい殻（入口 c-app.js の SA.top がある）は題と戻るを見出しの部品が出す。ここは添え物と操作の段だけ（どちらも無ければ隠す）
+    if (SA.top) {
+      const rest = (extras || []).filter(Boolean);
+      const ops = (actions || []).filter(Boolean);
+      return el("header", { class: "ed-toolbar" + (cls ? " " + cls : ""), hidden: rest.length === 0 && ops.length === 0 }, [
+        el("div", { class: "ed-title" }, rest),
+        el("div", { class: "ed-actions" }, ops),
+      ]);
+    }
     return el("header", { class: "ed-toolbar" + (cls ? " " + cls : "") }, [
       el("div", { class: "ed-title" }, [SA.ui.backButton(), icon(iconName), el("h1", { text: title }), ...(extras || [])]),
       el("div", { class: "ed-actions" }, actions || []),
@@ -335,16 +344,17 @@
 
   /**
    * POST して、通ったら一覧を読み直して then を呼ぶ。押したボタンは終わるまで押せなくし、読み直しが終わったら（失敗でも）押せる状態に戻す
-   * （読み直せていれば行ごと描き直されている）
+   * （読み直せていれば行ごと描き直されている）。返す Promise は、通れば読み直しの後、通らなければすぐに終わる（流れの列の押してから応答まで）
    */
   function act(button, path, key, then) {
     if (button) button.disabled = true;
-    SA.api.post(path, {}, { quiet: true }).then(
+    return SA.api.post(path, {}, { quiet: true }).then(
       (data) => {
-        store.reload(key).then(() => {
+        const reloaded = store.reload(key).then(() => {
           if (button) button.disabled = false;
         });
         if (then) then(data);
+        return reloaded;
       },
       (err) => {
         if (button) button.disabled = false;
@@ -375,7 +385,7 @@
   }
 
   function completeTask(button, t) {
-    act(button, "/api/tasks/" + t.id + "/complete", "tasks", () => {
+    return act(button, "/api/tasks/" + t.id + "/complete", "tasks", () => {
       toast("「" + t.title + "」を完了にしました", {
         label: "取り消す",
         run: () => act(null, "/api/tasks/" + t.id + "/reopen", "tasks"),
@@ -439,6 +449,31 @@
     return String(text).replace(/\s*[\r\n]+\s*/g, " ");
   }
 
+  /** リマインドの次の回を飛ばす（確認なし。古い表と流れの列の両方） */
+  function skipReminder(button, r) {
+    return act(button, "/api/reminders/" + r.id + "/skip", "reminders", (data) => {
+      toast("次の回を飛ばしました。次は " + (data && data.next ? dateTime(data.next) : "-") + " です");
+    });
+  }
+
+  /** リマインドを止める（確認は含まない。先に stopReminderAsk の確認を出す） */
+  function stopReminder(button, r) {
+    return act(button, "/api/reminders/" + r.id + "/cancel", "reminders", () => {
+      toast("「" + oneLine(r.text) + "」を止めました");
+    });
+  }
+
+  /** リマインドを止める前の確認の opts（run は呼ぶ側が足す） */
+  function stopReminderAsk(r) {
+    return {
+      title: "止めますか",
+      target: r.text,
+      body: "止めたリマインドは戻せません。",
+      ok: "止める",
+      danger: true,
+    };
+  }
+
   function renderReminders(container) {
     const list = store.reminders;
     if (!list) {
@@ -450,27 +485,11 @@
       const actions = el("div", { class: "td-apart" });
       if (r.rule !== null) {
         const skip = el("button", { class: "btn btn-ghost btn-sm", type: "button", text: "次を飛ばす" });
-        skip.addEventListener("click", () =>
-          act(skip, "/api/reminders/" + r.id + "/skip", "reminders", (data) => {
-            toast("次の回を飛ばしました。次は " + (data && data.next ? dateTime(data.next) : "-") + " です");
-          }),
-        );
+        skip.addEventListener("click", () => skipReminder(skip, r));
         actions.append(skip);
       }
       const stop = el("button", { class: "btn btn-ghost btn-sm", type: "button", text: "止める" });
-      stop.addEventListener("click", () =>
-        confirm({
-          title: "止めますか",
-          target: r.text,
-          body: "止めたリマインドは戻せません。",
-          ok: "止める",
-          danger: true,
-          run: () =>
-            act(stop, "/api/reminders/" + r.id + "/cancel", "reminders", () => {
-              toast("「" + oneLine(r.text) + "」を止めました");
-            }),
-        }),
-      );
+      stop.addEventListener("click", () => confirm(Object.assign(stopReminderAsk(r), { run: () => stopReminder(stop, r) })));
       actions.append(stop);
       return el("tr", {}, [
         td(r.nextAt ? dateTime(r.nextAt) : "-", "td-nowrap td-next"),
@@ -553,35 +572,28 @@
     return parts.join("・");
   }
 
-  /** [対応] と [起動して送る] の結果（サーバーの文をトーストに。積んだら [やめる]、セッションが無ければ起動の確認） */
+  /** [対応] の結果（サーバーの文をトーストに。作った・もうある話題なら [開く]。会話の一覧を読み直してからその会話を開く） */
   function githubHandoffDone(n, data) {
-    const text = data && typeof data.text === "string" ? data.text : "送りました";
-    if (data && data.result === "no_session" && data.startable === true) {
-      confirm({
-        title: "Claude Code を起動して送りますか",
-        body: text,
-        ok: "起動して送る",
-        run: () => githubHandoff(null, n, "start"),
-      });
+    const text = data && typeof data.text === "string" ? data.text : "この通知の話題を作りました";
+    const channelId = data && typeof data.channelId === "string" ? data.channelId : null;
+    if (channelId === null) {
+      toast(text);
       return;
     }
-    const sendId = data && typeof data.sendId === "number" ? data.sendId : null;
-    const cancellable = sendId !== null && (data.result === "started" || data.state === "queued");
-    toast(
-      text,
-      cancellable
-        ? {
-            label: "やめる",
-            run: () => cancelCcSend(sendId, null, null),
-          }
-        : undefined,
-    );
+    toast(text, {
+      label: "開く",
+      run: () => {
+        if (SA.topics) SA.topics.load();
+        else SA.store.load.channels();
+        SA.app.open("ch:" + channelId);
+      },
+    });
   }
 
-  /** POST /api/github/<id>/act（[対応]）・start（[起動して送る]）。押したボタンは終わるまで押せなくする */
+  /** POST /api/github/<id>/act（[対応]）。押したボタンは終わるまで押せなくする（返す Promise は応答の後に終わる） */
   function githubHandoff(button, n, action) {
     if (button) button.disabled = true;
-    SA.api.post("/api/github/" + n.id + "/" + action, {}, { quiet: true }).then(
+    return SA.api.post("/api/github/" + n.id + "/" + action, {}, { quiet: true }).then(
       (data) => {
         if (button) button.disabled = false;
         githubHandoffDone(n, data);
@@ -618,11 +630,11 @@
       attrs.disabled = true;
       attrs.title =
         store.github && store.github.handoff
-          ? "この通知は送れません。この機械に無いリポジトリか、[対応] を足す前の通知です"
+          ? "この通知は対応できません。この機械に無いリポジトリか、[対応] を足す前の通知です"
           : "Claude Code の連携が無効です（設定で有効にできます）";
       return el("button", attrs);
     }
-    attrs.title = "このリポジトリの Claude Code のセッションに対応依頼（リポジトリ、番号、URL の 1 行）を送ります。セッションが無ければ起動するか確かめます";
+    attrs.title = "この通知の PR・Issue の話題を作り、対応依頼（リポジトリ、番号、URL の 1 行）を最初の一言として送ります";
     const button = el("button", attrs);
     button.addEventListener("click", () => githubHandoff(button, n, "act"));
     return button;
@@ -785,6 +797,7 @@
     invalid_text: "改行のほかの制御文字（タブなど）は送れません",
     empty: "本文がありません",
     stopping: "再起動中です。終わったら送ってください",
+    taking_over: "取り込みの途中です。終わってから送ってください",
   };
   /** 送った本文の状態の文（一覧の pending.state） */
   const CC_SEND_STATES = {
@@ -878,42 +891,68 @@
     );
   }
 
-  /** 届け待ちを取り下げる（[やめる]）。sessionId があれば終わった後にそのセッションを読み直す。button は押したもの（[もう一度] からは null） */
-  function cancelCcSend(sendId, sessionId, button) {
-    if (button) button.disabled = true;
-    SA.api.post("/api/cc/sends/" + sendId + "/cancel", {}, { quiet: true }).then(
-      () => {
-        toast("送るのをやめました");
+  /**
+   * 届け待ちを取り下げる（[やめる]）。通ったかに resolve する（reject しない）。
+   * sessionId があれば、通っても失敗しても終わった後にそのセッションを読み直す
+   */
+  function ccSendCancel(sendId, sessionId) {
+    return SA.api
+      .post("/api/cc/sends/" + sendId + "/cancel", {}, { quiet: true })
+      .then(
+        () => {
+          toast("送るのをやめました");
+          return true;
+        },
+        (err) => {
+          if (err && err.status === 409) toast("この操作は古くなっています（届けている途中か、終わっています）");
+          else toast((err && err.toast) || "送るのをやめられませんでした", null, { level: "error", retry: () => ccSendCancel(sendId, sessionId) });
+          return false;
+        },
+      )
+      .then((ok) => {
         if (sessionId) store.load.ccSession(sessionId);
-      },
-      (err) => {
-        if (button) button.disabled = false;
-        if (err && err.status === 409) toast("この操作は古くなっています（届けている途中か、終わっています）");
-        else toast((err && err.toast) || "送るのをやめられませんでした", null, { level: "error", retry: () => cancelCcSend(sendId, sessionId, null) });
-        if (sessionId) store.load.ccSession(sessionId);
-      },
-    );
+        return ok;
+      });
   }
 
-  /** 送った本文の状態の行。届け待ちなら [やめる] */
-  function ccPendingBar(sessionId, pending) {
+  /** 古い描き方の [やめる]。button は押したもの（[もう一度] からは null）で、通らなければ押せる形に戻す */
+  function cancelCcSend(sendId, sessionId, button) {
+    if (button) button.disabled = true;
+    ccSendCancel(sendId, sessionId).then((ok) => {
+      if (!ok && button) button.disabled = false;
+    });
+  }
+
+  /** 送った本文の状態の文と色の種類（tone は done・warning・""）。届け待ちなら cancel。pending が無い・id が数でなければ null */
+  function ccSendNote(pending) {
     if (!pending || typeof pending.id !== "number") return null;
     // ダイアログ（trust・許可など）が出ている間は積んだまま待つ（再起動の後も、最後に見たペインの状態で分かる）
     const text =
       pending.state === "queued" && pending.lastPaneState === "dialog"
         ? "ダイアログが出ているため待っています（端末か RC で答えてください）"
         : CC_SEND_STATES[pending.state] || String(pending.state);
-    const cls = pending.state === "delivered" ? " is-done" : pending.state === "unconfirmed" || pending.state === "failed" || pending.state === "gave_up" ? " is-warning" : "";
+    const tone = pending.state === "delivered" ? "done" : pending.state === "unconfirmed" || pending.state === "failed" || pending.state === "gave_up" ? "warning" : "";
     const reply = pending.state === "delivered" && pending.replyState ? CC_REPLY_STATES[pending.replyState] : null;
-    const children = [el("span", { text: "本文 #" + pending.id + ": " + text + (reply ? "・" + reply : "") })];
+    return { id: pending.id, text: "本文 #" + pending.id + ": " + text + (reply ? "・" + reply : ""), tone, cancel: pending.state === "queued" };
+  }
+
+  /** 送った本文の状態の行。届け待ちなら [やめる] */
+  function ccPendingBar(sessionId, pending) {
+    const note = ccSendNote(pending);
+    if (!note) return null;
+    const cls = note.tone === "done" ? " is-done" : note.tone === "warning" ? " is-warning" : "";
+    const children = [el("span", { text: note.text })];
     if (pending.state === "queued" || pending.state === "delivering") children.unshift(el("span", { class: "spinner spinner-sm", "aria-hidden": "true" }));
-    if (pending.state === "queued") {
+    if (note.cancel) {
       const cancel = el("button", { class: "btn btn-ghost btn-sm", type: "button", text: "やめる" });
       cancel.addEventListener("click", () => cancelCcSend(pending.id, sessionId, cancel));
       children.push(cancel);
     }
     return el("div", { class: "cc-send-state" + cls, "data-cc-pending": sessionId, "aria-live": "polite" }, children);
   }
+
+  /** 新しい殻の入力欄の部品（c-composer）の帯に渡す、DOM を作らない出口 */
+  const ccSend = { note: ccSendNote, cancel: ccSendCancel };
 
   /** 入力欄（会話の入力欄と同じキー。chat.js の bindSendKeys）。描き直しでは作り直さない（書きかけ・フォーカス・IME の変換を保つ） */
   function ccComposer(sessionId, title) {
@@ -1013,6 +1052,9 @@
   }
 
   const PERMISSION_NOTE = "端末や RC のダイアログでも答えられます。先に答えた方が効きます。";
+  /** 端末の無いセッション（terminal が false）の許可・質問のカードの説明の文（c-cards.js と同じ文） */
+  const SESSION_PERMISSION_NOTE = "時間が過ぎると拒否になります。";
+  const SESSION_QUESTION_NOTE = "時間切れになったら、答えを発言で送ってください。";
 
   /** 保留の残り（m 分 s 秒）。過ぎていれば null */
   function remainingText(iso) {
@@ -1047,33 +1089,42 @@
     }
   }, 1000);
 
-  /** tabId は描き直すタブ（Claude Code のチャンネルの会話のタブから押したときは ch:<id>。CC14） */
+  /** tabId は描き直すタブ（Claude Code のチャンネルの会話のタブから押したときは ch:<id>。CC14）。通ったかに resolve する（既に送っている間は false） */
   function answerCcPermission(sessionId, p, decision, tabId) {
-    if (ccPermissionBusy.has(p.id)) return;
+    if (ccPermissionBusy.has(p.id)) return Promise.resolve(false);
     ccPermissionBusy.add(p.id);
     SA.app.refresh(tabId || "cc:" + sessionId);
-    SA.api.post("/api/cc/permissions/" + p.id + "/" + decision, { requestHash: p.requestHash }, { quiet: true }).then(
+    return SA.api.post("/api/cc/permissions/" + p.id + "/" + decision, { requestHash: p.requestHash }, { quiet: true }).then(
       () => {
         ccPermissionAlways.delete(p.id);
         toast(decision === "allow" ? "許可しました" : decision === "always" ? "このセッションでは常に許可しました" : "拒否しました");
+        return true;
       },
       (err) => {
-        if (err && err.status === 409) toast("この操作は古くなっています（端末か RC で答えられたか、時間切れです）");
+        if (err && err.status === 409) toast("この操作は古くなっています（もう答えられたか、時間切れです）");
         else if (err && err.status === 404) toast("この要求はもうありません");
         else if (err && err.toast) toast(err.toast, null, { level: "error", retry: () => answerCcPermission(sessionId, p, decision, tabId) });
+        return false;
       },
-    ).then(() => {
+    ).then((ok) => {
       ccPermissionBusy.delete(p.id);
-      // プロジェクトのセッションの会話のタブ（kind session）のカードは /turns の channel から出す（docs/plan/unify.md §6.1 の 5）
-      const ch = tabId && tabId.startsWith("ch:") ? SA.chat.channelById(tabId.slice(3)) : null;
-      if (ch && ch.kind === "session") {
-        store.load.turns(ch.id, { quiet: true });
-        SA.app.refresh(tabId);
-        return;
-      }
-      store.load.ccSession(sessionId);
-      store.load.cc({ quiet: true });
+      reloadAfterCcAnswer(sessionId, tabId);
+      return ok;
     });
+  }
+
+  /** 許可・質問に答えた後の読み直し（通っても失敗でも）。
+   * プロジェクトのセッションの会話のタブ（kind session）のカードは /turns の channel から出す（docs/plan/unify.md §6.1 の 5） */
+  function reloadAfterCcAnswer(sessionId, tabId) {
+    const ch = tabId && tabId.startsWith("ch:") ? SA.chat.channelById(tabId.slice(3)) : null;
+    if (ch && ch.kind === "session") {
+      // 描き直すのは読み直しが返ってから（先に描くと、通った直後に、まだ保留中のままの要求が答える前の形で一度出る）
+      const redraw = () => SA.app.refresh(tabId);
+      Promise.resolve(store.load.turns(ch.id, { quiet: true })).then(redraw, redraw);
+      return;
+    }
+    store.load.ccSession(sessionId);
+    store.load.cc({ quiet: true });
   }
 
   // ----- 質問（AskUserQuestion。docs/plan/claude-code-questions.md §4。Q3）: 問ごとに選択肢（1 つ選ぶ形はラジオ・複数はチェック）と「その他」。
@@ -1153,28 +1204,30 @@
     return [ccPermissionEndText(p)];
   }
 
-  /** 質問の答えを送る（path は answer か deny） */
+  /** 質問の答えを送る（path は answer か deny）。通ったかに resolve する（既に送っている間は false） */
   function postCcQuestion(sessionId, p, path, body, tabId) {
-    if (ccPermissionBusy.has(p.id)) return;
+    if (ccPermissionBusy.has(p.id)) return Promise.resolve(false);
     ccPermissionBusy.add(p.id);
     SA.app.refresh(tabId || "cc:" + sessionId);
-    SA.api.post("/api/cc/permissions/" + p.id + "/" + path, body, { quiet: true }).then(
+    return SA.api.post("/api/cc/permissions/" + p.id + "/" + path, body, { quiet: true }).then(
       () => {
         ccQuestionDrafts.delete(p.id);
         toast(path === "answer" ? "答えました" : "答えませんでした");
+        return true;
       },
       (err) => {
-        if (err && err.status === 409) toast("この操作は古くなっています（端末か RC で答えられたか、時間切れです）");
+        if (err && err.status === 409) toast("この操作は古くなっています（もう答えられたか、時間切れです）");
         else if (err && err.status === 400) toast("答えの形が合いません");
         else if (err && err.status === 404) toast("この質問はもうありません");
         // 古い・無い要求の選んだ状態は使わない
         if (err && (err.status === 404 || err.status === 409)) ccQuestionForget(p.id);
         else if (err && err.toast) toast(err.toast, null, { level: "error", retry: () => postCcQuestion(sessionId, p, path, body, tabId) });
+        return false;
       },
-    ).then(() => {
+    ).then((ok) => {
       ccPermissionBusy.delete(p.id);
-      store.load.ccSession(sessionId);
-      store.load.cc({ quiet: true });
+      reloadAfterCcAnswer(sessionId, tabId);
+      return ok;
     });
   }
 
@@ -1188,6 +1241,20 @@
         text: pending ? permissionLeftText(p.expiresAt) : ago(p.resolvedAt || p.createdAt),
       }),
     ]);
+  }
+
+  /** 選択肢を選んだ・外した（「その他」と選択肢は同時に選べない。1 つ選ぶ形は入れ替える） */
+  function pickOption(draft, multi, label, checked) {
+    draft.other = false;
+    if (!multi) draft.labels = [label];
+    else if (checked) draft.labels = draft.labels.includes(label) ? draft.labels : [...draft.labels, label];
+    else draft.labels = draft.labels.filter((l) => l !== label);
+  }
+
+  /** 「その他」を選んだ・外した（外せるのは複数選ぶ形だけ） */
+  function pickOtherOption(draft, multi, checked) {
+    draft.other = multi ? checked : true;
+    if (draft.other) draft.labels = [];
   }
 
   /** 1 問の fieldset（legend に見出し・問の文・選択肢と「その他」）。sync は選んだ状態を input に写す（ほかのタブで選んだものも） */
@@ -1214,16 +1281,8 @@
       // 「その他」の文の欄に焦点を移すのは指・マウスで選んだときだけ（矢印キーで選んだ瞬間には飛ばさない）
       let byPointer = false;
       input.addEventListener("change", () => {
-        if (label === null) {
-          // 「その他」と選択肢は同時に選べない（答えは labels か other の 1 つ）
-          draft.other = multi ? input.checked : true;
-          if (draft.other) draft.labels = [];
-        } else {
-          draft.other = false;
-          if (!multi) draft.labels = [label];
-          else if (input.checked) draft.labels = draft.labels.includes(label) ? draft.labels : [...draft.labels, label];
-          else draft.labels = draft.labels.filter((l) => l !== label);
-        }
+        if (label === null) pickOtherOption(draft, multi, input.checked);
+        else pickOption(draft, multi, label, input.checked);
         sync();
         onChange();
         if (label === null && draft.other && byPointer && typeof other.focus === "function") other.focus();
@@ -1254,8 +1313,9 @@
     return { node, sync };
   }
 
-  /** 質問のカード（問・選択肢・説明は hook から来たデータなので textContent で出す。GUIDELINES §5 質問のカード）。ccPermissionCard が委ねる */
-  function ccQuestionCard(sessionId, p, rc, tabId) {
+  /** 質問のカード（問・選択肢・説明は hook から来たデータなので textContent で出す。GUIDELINES §5 質問のカード）。ccPermissionCard が委ねる。terminal が false なら端末の無いセッションの説明の文 */
+  function ccQuestionCard(sessionId, p, rc, tabId, terminal) {
+    const cardNote = terminal === false ? SESSION_QUESTION_NOTE : PERMISSION_NOTE;
     const questions = p.question.questions;
     const pending = p.state === "pending";
     const cacheKey = tabId || "cc:" + sessionId;
@@ -1276,7 +1336,7 @@
     }
     const busy = ccPermissionBusy.has(p.id);
     // 中身が変わらなければ同じ要素を返す（描き直しで「その他」の書きかけ・焦点を保つ。親は placeChildren でこの要素を動かさない）
-    const key = JSON.stringify([p.requestHash, p.expiresAt, busy, rc, who ? who.textContent : null]);
+    const key = JSON.stringify([p.requestHash, p.expiresAt, busy, rc, who ? who.textContent : null, cardNote]);
     const cached = ccQuestionNodes.get(cacheKey);
     if (cached && cached.id === p.id && cached.key === key) {
       // ほかのタブ（cc: と ch:）で選んだものをこのカードにも写す
@@ -1318,13 +1378,13 @@
     drop.addEventListener("click", () => postCcQuestion(sessionId, p, "deny", { requestHash: p.requestHash }, tabId));
     const node = el(
       "section",
-      { class: "card card-sm cc-permission cc-question-card is-pending", "aria-label": "質問", title: PERMISSION_NOTE },
+      { class: "card card-sm cc-permission cc-question-card is-pending", "aria-label": "質問", title: cardNote },
       [
         questionHead("質問を待っています", p, true),
         who,
         ...fieldsets.map((f) => f.node),
         el("div", { class: "msg-actions" }, [answer, drop]),
-        el("p", { class: "cc-permission-note show-sm", text: PERMISSION_NOTE }),
+        el("p", { class: "cc-permission-note show-sm", text: cardNote }),
       ],
     );
     ccQuestionNodes.set(cacheKey, { id: p.id, key, node, sync });
@@ -1345,12 +1405,13 @@
     }
   }
 
-  /** 許可のカード（要約・ツール名は hook から来たデータなので textContent で出す。GUIDELINES §5 許可のカード）。tabId は押した後に描き直すタブ（省けば cc:<sessionId>） */
-  function ccPermissionCard(sessionId, p, rc, tabId) {
+  /** 許可のカード（要約・ツール名は hook から来たデータなので textContent で出す。GUIDELINES §5 許可のカード）。tabId は押した後に描き直すタブ（省けば cc:<sessionId>）。terminal が false（端末の無いプロジェクトのセッション）なら端末の無い説明の文 */
+  function ccPermissionCard(sessionId, p, rc, tabId, terminal) {
     if (!p || typeof p.id !== "number") return null;
     // 質問（AskUserQuestion）は質問のカード（Q3）
-    if (p.question && Array.isArray(p.question.questions) && p.question.questions.length > 0) return ccQuestionCard(sessionId, p, rc, tabId);
+    if (p.question && Array.isArray(p.question.questions) && p.question.questions.length > 0) return ccQuestionCard(sessionId, p, rc, tabId, terminal);
     const pending = p.state === "pending";
+    const cardNote = terminal === false ? SESSION_PERMISSION_NOTE : PERMISSION_NOTE;
     const head = el("div", { class: "card-head" }, [
       el("h2", { text: pending ? "許可を待っています" : "許可の要求" }),
       el("span", {
@@ -1407,12 +1468,97 @@
       {
         class: "card card-sm cc-permission is-pending",
         "aria-label": "許可の要求",
-        title: PERMISSION_NOTE,
+        title: cardNote,
       },
       // title はタッチで出ないので、スマホでは同じ文を 12px で常設する（PC は title）
-      [head, ...facts, el("div", { class: "msg-actions" }, [allow, deny]), el("p", { class: "cc-permission-note show-sm", text: PERMISSION_NOTE })],
+      [head, ...facts, el("div", { class: "msg-actions" }, [allow, deny]), el("p", { class: "cc-permission-note show-sm", text: cardNote })],
     );
   }
+
+  // ----- 新しい殻の会話の列のカード（部品 c-cards。chat.js が描く）に渡す項目と、選ぶ・送るの出口。DOM は作らない。
+  // 選んだ状態・チェック・送っている間は古いカードと同じ覚えを使う（古い描き方に戻っても残る） -----
+  /** 保留中の要求をカードの項目にする（許可か質問。保留中でない・id が数でなければ null）。文はここで作る */
+  function ccAskItem(sessionId, p) {
+    if (!p || typeof p.id !== "number" || p.state !== "pending") return null;
+    const left = permissionLeftText(p.expiresAt);
+    const urgent = typeof p.expiresAt === "string" && permissionUrgent(p.expiresAt);
+    const busy = ccPermissionBusy.has(p.id);
+    if (p.question && Array.isArray(p.question.questions) && p.question.questions.length > 0) {
+      const questions = p.question.questions;
+      const drafts = ccQuestionDraft(p.id, questions.length);
+      const s = store.ccSessions ? ccSessionOf(sessionId) : null;
+      return {
+        kind: "question",
+        id: p.id,
+        who: s ? ccName(s) + (p.permissionMode ? " ・ " + permissionModeText(p.permissionMode) : "") : "",
+        left,
+        urgent,
+        busy,
+        ready: ccQuestionPicks(questions, drafts) !== null,
+        questions: questions.map((q, i) => ({
+          legend: questionLegend(q, i),
+          text: String(q.question || ""),
+          multi: !!q.multiSelect,
+          options: (Array.isArray(q.options) ? q.options : []).map((o) => ({ label: o.label, description: o.description })),
+          picked: drafts[i].labels.slice(),
+          other: drafts[i].other,
+          otherText: drafts[i].text,
+        })),
+      };
+    }
+    return {
+      kind: "permission",
+      id: p.id,
+      tool: String(p.toolName),
+      mode: p.permissionMode ? permissionModeText(p.permissionMode) : "",
+      summary: String(p.summary || ""),
+      rule: typeof p.alwaysRule === "string" ? p.alwaysRule : "",
+      ruleNote: typeof p.alwaysNote === "string" ? p.alwaysNote : "",
+      always: ccPermissionAlways.has(p.id),
+      left,
+      urgent,
+      busy,
+    };
+  }
+
+  /** 質問の index 番目の問の draft と、複数選ぶ形か（範囲の外・質問でなければ null） */
+  function ccAskDraft(p, index) {
+    const questions = p && p.question && Array.isArray(p.question.questions) ? p.question.questions : null;
+    if (!questions || !Number.isInteger(index) || index < 0 || index >= questions.length) return null;
+    return { draft: ccQuestionDraft(p.id, questions.length)[index], multi: !!questions[index].multiSelect };
+  }
+
+  const ccAsk = {
+    item: ccAskItem,
+    /** 「このセッションでは常に許可」のチェック */
+    always(id, checked) {
+      if (checked) ccPermissionAlways.add(id);
+      else ccPermissionAlways.delete(id);
+    },
+    pick(p, index, label, checked) {
+      const d = ccAskDraft(p, index);
+      if (d) pickOption(d.draft, d.multi, label, checked);
+    },
+    pickOther(p, index, checked) {
+      const d = ccAskDraft(p, index);
+      if (d) pickOtherOption(d.draft, d.multi, checked);
+    },
+    /** 「その他」の文 */
+    other(p, index, value) {
+      const d = ccAskDraft(p, index);
+      if (d) d.draft.text = String(value);
+    },
+    /** 以下は通ったかに resolve する */
+    permit: (sessionId, p, decision, tabId) => answerCcPermission(sessionId, p, decision, tabId),
+    answer(sessionId, p, tabId) {
+      const questions = p && p.question && Array.isArray(p.question.questions) ? p.question.questions : null;
+      // 質問でない要求（許可）には答えない（投げない）
+      const picks = questions ? ccQuestionPicks(questions, ccQuestionDraft(p.id, questions.length)) : null;
+      if (!picks) return Promise.resolve(false);
+      return postCcQuestion(sessionId, p, "answer", { requestHash: p.requestHash, answers: picks }, tabId);
+    },
+    dismiss: (sessionId, p, tabId) => postCcQuestion(sessionId, p, "deny", { requestHash: p.requestHash }, tabId),
+  };
 
   function renderCcSession(container, sessionId) {
     const loaded = store.ccSessions[sessionId];
@@ -1639,7 +1785,9 @@
     const s = store.status;
     // 更新の間隔は常設の文にせず見出しの title に（GUIDELINES §5）
     const head = toolbar("activity", "状態");
-    head.querySelector("h1").title = "10 秒ごとに更新";
+    // 新しい殻は見出しの部品が題を出すので h1 が無い（更新の間隔の title は出さない）
+    const h = head.querySelector("h1");
+    if (h) h.title = "10 秒ごとに更新";
     if (!s) {
       container.replaceChildren(head, scroll([loading()]));
       return;
@@ -1678,27 +1826,12 @@
     ["Enter / Shift+Enter", "送る / 改行（タッチの端末では Enter で改行）"],
     ["Ctrl+Enter / ⌘+Enter", "送る"],
   ];
-  // 古い殻（workbench.js）のキー（M8b で消す）
-  const KEYS_CLASSIC = [
-    ["Ctrl+K / Ctrl+P", "移動（画面）"],
-    ["Ctrl+Shift+P", "コマンド"],
-    ["Ctrl+B", "サイドバーの表示"],
-    ["Ctrl+J", "パネルの表示"],
-    ["Alt+W", "タブを閉じる"],
-    ["Alt+数字", "その番号のタブ（1 から 9）"],
-    ["Esc", "パレット・ドロワーを閉じる"],
-  ];
   // 新しい殻（shell.js の onKey・onListKey）のキー
   const KEYS_V3 = [
     ["Ctrl+K / ⌘+K", "話題を絞り込む"],
     ["↑ / ↓ / Home / End", "一覧の行を移る"],
     ["Esc", "絞り込み・重ねた右腕を閉じる"],
   ];
-
-  /** 新しい殻（v3.html の根 #v3）で描いているか。描くときに呼ぶ（M8b で分岐ごと消す） */
-  function isV3Shell() {
-    return document.getElementById("v3") !== null;
-  }
 
   function renderSettings(container) {
     const theme = SA.app.theme();
@@ -1723,7 +1856,7 @@
           ]),
           soundSection,
           // キーボードは ≤639px で隠し、代わりにスマホの操作（Enter の扱いは chat.js の指の端末の判定によるので、条件に触れる文にする）
-          el("div", { class: "hide-sm" }, [section("キーボード", [el("ul", { class: "kv-list" }, KEYS_COMMON.concat(isV3Shell() ? KEYS_V3 : KEYS_CLASSIC).map(([k, v]) => kv(el("kbd", { text: k }), v)))])]),
+          el("div", { class: "hide-sm" }, [section("キーボード", [el("ul", { class: "kv-list" }, KEYS_COMMON.concat(KEYS_V3).map(([k, v]) => kv(el("kbd", { text: k }), v)))])]),
           el("div", { class: "show-sm" }, [
             section("スマホの操作", [
               el("p", { class: "meta", text: "送るのは入力欄の [送る] です。タッチの端末では Enter は改行で、Ctrl+Enter（⌘+Enter）でも送れます。" }),
@@ -1812,7 +1945,7 @@
     ]);
   }
 
-  // ===== 知らせ（スマホの鈴で開くタブ。PC はパネルの「知らせ」。行は workbench.js の noticeLine を共用） =====
+  // ===== 知らせ（スマホの鈴で開くタブ。PC はパネルの「知らせ」。行は shell.js の noticeLine（SA.app.noticeLine）を共用） =====
   function renderNotices(container) {
     const data = store.notices;
     if (data === null) {
@@ -1964,6 +2097,12 @@
     kbSelectedId: () => (store.knowledge ? (kbSelected(store.knowledge.entries) || { id: null }).id : null),
     kbInput,
     githubParts,
+    // 流れの列の操作（flows.js。button は null）
+    completeTask,
+    githubHandoff,
+    skipReminder,
+    stopReminder,
+    stopReminderAsk,
     ccName,
     ago,
     secondsAgo,
@@ -1973,12 +2112,14 @@
     oneLine,
     todayTokens,
     ccPermissionCard,
+    ccAsk,
     ccQuestionPicks,
     ccQuestionForget,
     placeChildren,
     // Claude Code のチャンネルの会話のタブ（chat.js。CC14）と共用する
     ccPendingBar,
     cancelCcSend,
+    ccSend,
     ccSessionOf,
     rcUrl,
     CC_STATES,

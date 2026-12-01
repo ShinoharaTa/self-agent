@@ -41,6 +41,69 @@ export function procParentPid(procDir: string = "/proc"): ParentPidReader {
   };
 }
 
+/**
+ * claude（pid）が、ペイン（pane_pid）の端末と同じ端末の前面のプロセスの組に居るか。claude の stat が分からなければ undefined（#502）。
+ * 中継（`script`・vim の `:terminal` など自前の pty を持つ物）の下の claude は、内側の pty では前面でもペインの端末の前面ではないので false
+ */
+export type ForegroundReader = (pid: number, panePid: number) => boolean | undefined;
+
+/** /proc/<pid>/stat の端末の欄（parseStatTerminal の戻り値） */
+export type StatTerminal = { state: string; pgrp: number; tty: number; tpgid: number };
+
+/**
+ * /proc/<pid>/stat の中身から、状態・プロセスの組・制御端末・端末の前面の組を読む（純関数。#502）。parseStatParentPid と同じく最後の `)` の後ろから
+ * 読む（`<state> <ppid> <pgrp> <session> <tty_nr> <tpgid> …`。添字 0・2・4・5）。欄が足りない・どれかが整数として読めなければ undefined
+ */
+export function parseStatTerminal(stat: string): StatTerminal | undefined {
+  const close = stat.lastIndexOf(")");
+  if (close < 0) return undefined;
+  const fields = stat.slice(close + 1).trim().split(/\s+/);
+  const state = fields[0];
+  if (state === undefined || state === "") return undefined;
+  const numbers: number[] = [];
+  for (const raw of [fields[2], fields[4], fields[5]]) {
+    if (raw === undefined || !/^-?\d{1,10}$/.test(raw)) return undefined;
+    const value = Number(raw);
+    if (!Number.isSafeInteger(value)) return undefined;
+    numbers.push(value);
+  }
+  const [pgrp, tty, tpgid] = numbers as [number, number, number];
+  return { state, pgrp, tty, tpgid };
+}
+
+/**
+ * claude がペインの端末と同じ端末の前面の組に居るか（純関数。#502）: claude が生きていて（R・S・D）、pgrp・tpgid がどちらも 1 以上で同じ、
+ * 制御端末が在り（tty_nr が 0 でない）、ペインの pane_pid と同じ端末。中継の pty の下の claude は tty が違うので false
+ */
+export function sameTerminalFront(claude: StatTerminal, pane: StatTerminal): boolean {
+  if (!["R", "S", "D"].includes(claude.state)) return false;
+  if (claude.pgrp < 1 || claude.tpgid < 1 || claude.pgrp !== claude.tpgid) return false;
+  if (claude.tty === 0) return false;
+  return pane.tty === claude.tty;
+}
+
+/**
+ * /proc/<pid>/stat（claude）と /proc/<panePid>/stat（ペイン）から、claude がペインの端末の前面の組に居るかを読む（procDir はテスト用。#502）。
+ * claude の stat が読めなければ undefined、ペインの stat が読めなければ false
+ */
+export function procForeground(procDir: string = "/proc"): ForegroundReader {
+  const read = (pid: number): StatTerminal | undefined => {
+    if (!Number.isSafeInteger(pid) || pid < 1) return undefined;
+    try {
+      return parseStatTerminal(readFileSync(join(procDir, String(pid), "stat"), "utf8"));
+    } catch {
+      return undefined;
+    }
+  };
+  return (pid, panePid) => {
+    const claude = read(pid);
+    if (claude === undefined) return undefined;
+    const pane = read(panePid);
+    if (pane === undefined) return false;
+    return sameTerminalFront(claude, pane);
+  };
+}
+
 /** pid の祖先（親から順に depth 段まで）。1 以下（init・不明）に着いたら止める */
 export function ancestorPids(pid: number, parentOf: ParentPidReader, depth: number): number[] {
   const result: number[] = [];
@@ -103,7 +166,7 @@ export type SendablePane = { ok: true; pane: TmuxPane } | { ok: false; reason: "
  * 送ってよいペイン（§3.1・§7 の 2。純関数）: claude の pid そのものか CC_PANE_ANCESTOR_DEPTH 段までの祖先が pane_pid の、死んでいないペイン。
  * sessions/<pid>.json の tmux 欄（補助）だけで採れるペインには送らない。たどる途中で一覧のほかのセッションの pid に当たったら（入れ子）tmux の外とする。
  * pane_current_command は見ない: pid のたどりで当たれば claude は生きていて、Bash のツールでコマンドを動かしている間は前面がその子（bash など）になるだけ。
- * 貼るかどうかは pane-state.ts の probePaneState が決める（前面が claude でなければ not_claude で、sender は作業中と同じく待つ。#284）
+ * 貼るかどうかは pane-state.ts の probePaneState が決める（名前が claude でなく、claude の pid も端末の前面の組に居なければ not_claude で、sender は作業中と同じく待つ。#284・#502）
  */
 export function findSendablePane(
   target: Pick<PaneTarget, "pid">,

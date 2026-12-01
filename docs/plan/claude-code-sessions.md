@@ -1,5 +1,7 @@
 # この機械の Claude Code（CLI）の対話セッションを self-agent から一覧・指示・起動する（確定版）
 
+> **2026-11-18（#428）**: この機能（リモコン）は投資を止めた。取り込み（#341）とプロジェクトのセッション（#277）を本線にし、使う期間の後に消す。残す物・消す物と段は `docs/plan/terminal-handover.md`。
+
 > 2026-11-01。spec-writer。v1（案）→ v2（改行・Web からの許可・SDK のツール）→ v3（常に許可・保留 5 分・返事を戻す）→ v4（確定版）→ **v5（実機確認の反映。§1 に事実を移し、§2.4 の hooks（`SessionStart` 無し）、§3.2 の印の形、§3.4 の許可（保留中もダイアログは出る・[RC で答える] を廃止・「他で答えられた」の検知）、§4 の trust の扱いを直した）**。関連 issue は #191。状態: **設計は確定。CC1（PR #203）・CC2（PR #204）はレビュー中、CC3 は実装中**。v5 で CC1 に戻す直しは §8 の CC1 の行に書いた。**チャンネルとの統合（Web の会話欄の群「Claude Code」・セッションごとの Discord のチャンネル・端末の指示の写し）は `docs/plan/claude-code-channels.md`（CC9〜CC14。本書の §5.2 の投稿先・§5.4 の追いかけ・「`/cc` を持たない」をそこで改める）。**
 > リポジトリ・`~/.local/share/self-agent`・`~/.config/self-agent`・`~/.claude/settings.json` は変更していない。
 > 「確認（文書）」= 公式文書（code.claude.com/docs の hooks・remote-control・agent-view・sessions）。「確認（実機）」= 2026-11-01 に CLI 2.1.316・tmux 3.4・Ubuntu 24.04 で、**専用の tmux サーバー・空のディレクトリ・`--settings` で渡した hooks・RC を切った試験のセッション**で確かめた事実（オーナーの既定の tmux サーバーと `~/.claude/settings.json` は使っていない）。「未確認」= 実装・実機で確かめるまで前提にしない（§12）。
@@ -144,10 +146,11 @@ self-agent は `~/.claude` を触らない。README（日・英）に次の形�
   - `INPUT_BOX_MAX_LINES` は 20 のまま（まとまらないのは改行 2 つ以下・800 字以下だけで、80 桁でも 13 行以内）。
   - `classifyScreen` がまとまらない複数行を `no_prompt` にするのは貼った後の判定だけなので害が無い（送る前の判定は貼る前の画面）。オーナーが複数行を書きかけているときも idle にならないので安全側。
   - 入力欄の上下の罫線は `─` が 20 本以上の行で、**上の罫線の中か末尾に ` <名前> ` の区切りを許す**（§1.6。`-n` の名前。名前は `─` を含まない 1〜60 字で前後が空白でなく、前の `─` が 2 本以上・後ろが 1 本以上、合わせて 20 本以上。罫線の後ろに文が続く行・名前の後に `─` の無い行は罫線にしない）。
+  - 入力欄の下に出るバックグラウンドのエージェントの一覧（`● main` と `◯ <名前>` の行）は読み飛ばして入力欄を探し、2 回の撮り比べからも除く（docs/plan/github-notifications.md §5.3。#456・#447）。
   - **入力欄の見える文字が全部 dim なら idle とみなす**（`classifyScreen` の変更。`Try "` の候補に限らない。ターンの後に出る dim の提案は貼れば置き換わり、提案の文字は入らない。オーナーが打った文字は dim にならない。§1.6）。これを変えないと、提案が出た後のセッションには積んだまま 120 分で `gave_up` になる。github-notifications の G4 の判定にも同じ変更が効く。
   - **ブラケット貼り付けが効いていない（1 行目で送信された）ことを検出したら、その送信は `unconfirmed` にして以後の送信を止め**（`cc_state.multiline_ok = false`。#system に 1 行）、オーナーが実機で確かめ直すまで `multiline: false`（改行を空白に）で送る。検出: Enter を押す前の確かめで入力欄に 1 行目だけがあり、画面に 2 行目以降の文字が「返答の側」に見える（`busy` に変わっている）とき。**実機では起きていない**（決定 3 の保険として残す。優先度は低い）。
 - idle でなければ `cc_sends` に `queued` で積み、30 秒ごとと、`Stop` の hook を受けたとき（ターンが終わった。周期を待たない）に古い順に試す。上限 `SELF_AGENT_CC_SEND_WAIT_MIN`（既定 120 分）で `gave_up`。[やめる] で `cancelled`。再起動の後も続ける。
-- 送れないとき: `no_server` / `not_in_tmux`（RC のリンクを出す）/ `gone` / `not_claude`（前面が claude でない。pid のたどりで claude が生きていれば作業中として待ち、貼るのは前面が claude で入力待ちのときだけ。シェルには**絶対に貼らない**。#284）/ `unconfirmed`（Enter を押さず、画面の確認を頼む。やり直さない）。
+- 送れないとき: `no_server` / `not_in_tmux`（RC のリンクを出す）/ `gone` / `not_claude`（前面が claude でない。pid のたどりで claude が生きていれば作業中として待ち、貼るのは前面が claude で入力待ちのときだけ。シェルには**絶対に貼らない**。#284。前面が claude かは `pane_current_command` が `claude` か、claude の pid がペインの端末と同じ端末で前面のプロセスの組に居る（`/proc/<pid>/stat` の pgrp と tpgid が同じで、tty_nr がペインの pane_pid と同じ）かで見分ける。`bash -c 'claude …; exec $SHELL'` のように包みの bash が組の先頭の起動の形でも届く。`script`・vim の `:terminal` のように自前の pty を持つ中継の下の claude は、ペインの端末の前面ではないので貼らない。#502）/ `unconfirmed`（Enter を押さず、画面の確認を頼む。やり直さない）。
 - 二重送信: (1) 同じセッション・同じ本文が 5 秒以内なら前回の id で 202。(2) 同じセッションに `queued`・`delivering`・`awaiting_confirm`（§5.3）があれば 409 `already_queued`。(3) 送信の本体は mutex。(4) 再起動で `delivering` のまま残った行は `unconfirmed`。
 
 ### 3.3 RC と同時に使うときの衝突

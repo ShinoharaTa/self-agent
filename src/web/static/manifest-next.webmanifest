@@ -1,12 +1,12 @@
 {
-  "name": "self-agent v3",
-  "short_name": "self-agent v3",
-  "id": "/static/v3.html",
-  "start_url": "/static/v3.html",
+  "name": "self-agent next",
+  "short_name": "self-agent next",
+  "id": "/static/next.html",
+  "start_url": "/static/next.html",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#0b0d14",
-  "theme_color": "#11141c",
+  "background_color": "#10132A",
+  "theme_color": "#10132A",
   "lang": "ja",
   "dir": "ltr",
   "icons": [

@@ -20,26 +20,31 @@ import {
   createPermissionBridge,
   createPermissionPoster,
   denyAllPermissions,
+  questionPlacesByOrigin,
   resolvedMessageByOrigin,
 } from "./agent/permission-bridge.ts";
 import { createProjectProfile } from "./agent/project-profile.ts";
 import { checkSharedLinks } from "./agent/unify-setup-check.ts";
-import type { ProjectSessionGate } from "./app/session-ops.ts";
-import { personaSystemPrompts } from "./agent/system-prompt.ts";
+import { checkSessionProject, createTopicChannel, type ProjectSessionGate, resolveTopicModel, startTopic } from "./app/session-ops.ts";
+import { personaSystemPrompts, TAKEOVER_NOTE } from "./agent/system-prompt.ts";
 import { createTaskMcpServer } from "./agent/tools.ts";
 import { createChannelResolver, logUnconfiguredGuilds } from "./app/access.ts";
 import { prepareImages, pruneAttachments } from "./app/attachments.ts";
 import { ChannelOpsQueue } from "./app/channel-ops.ts";
 import { createHandler } from "./app/handler.ts";
 import { InboxRotator } from "./app/inbox-rotate.ts";
+import { createLead, leadCounts } from "./app/lead.ts";
+import { checkPersonaPlaces, ensureLocalEntries } from "./app/local-entries.ts";
 import type { CcPermissionButtons } from "./app/commands/cc.ts";
 import { createConfirmKbDelete } from "./app/commands/kb-delete.ts";
 import { CcConfirmExpirer, type CcConfirmRuntime } from "./app/commands/cc-confirm.ts";
+import type { CcTakeGetter } from "./app/commands/cc-take.ts";
 import { ccRcUrl } from "./cc/labels.ts";
 import { createCcTools } from "./app/cc-tools.ts";
 import type { CcToolDeps } from "./agent/tools.ts";
 import { createNotifyMemoryChange } from "./app/commands/memory-undo.ts";
 import { GithubHandoff } from "./app/github-handoff.ts";
+import { GithubTopicHandoff } from "./app/github-topics.ts";
 import { createCommands, createComponents, createInteractionHandler, registerCommands } from "./app/interactions.ts";
 import { createMoveProposalButtons } from "./app/commands/move-proposal.ts";
 import { createTopicProposals, TopicProposalExpirer } from "./app/topic-proposals.ts";
@@ -48,12 +53,23 @@ import { ReminderScheduler } from "./app/reminders.ts";
 import { createRightHand } from "./app/right-hand.ts";
 import { Scheduler, TICK_INTERVAL_MS } from "./app/scheduler.ts";
 import { PersonaStatus, startPersonaGateways } from "./app/persona-status.ts";
-import { PersonaRouter, type PersonaRuntime } from "./app/personas.ts";
+import {
+  discordPersonas,
+  type LocalPersonaPlaces,
+  PersonaRouter,
+  type PersonaRuntime,
+  personaBot,
+  webPersonaPredicate,
+} from "./app/personas.ts";
+import { createPlaceRefs } from "./app/place-refs.ts";
 import { createShutdown } from "./app/shutdown.ts";
 import { ShellState, shellRefresher } from "./app/shell-state.ts";
 import { createSystemNotifier } from "./app/system-notice.ts";
 import { formatDate, startOfLocalDay } from "./app/time.ts";
+import { buildTopics } from "./app/topics.ts";
 import { type MoveDeps, recoverMoves } from "./app/topic-move.ts";
+import { MODE_PLAN_APPROVED_TEXT, type SessionModeDeps, setSessionMode } from "./app/session-mode.ts";
+import type { TurnDeps } from "./app/turn.ts";
 import { AgentsClient, resolveClaudePath, resolveTmuxPath } from "./cc/agents.ts";
 import { ClaudeDirs } from "./cc/claude-dirs.ts";
 import { CcChannels, ccEndedHandler, ccPermissionAnsweredHandler, routeCcChannelMessages } from "./cc/channels.ts";
@@ -61,15 +77,17 @@ import { CcChannelPosts } from "./cc/channel-posts.ts";
 import { CcQuestionFlow } from "./cc/question-flow.ts";
 import { CcWaitBudget } from "./cc/notice-text.ts";
 import { createCcHookServer, type CcHookServer } from "./cc/hook-server.ts";
-import { CcPaneResolver, procParentPid } from "./cc/panes.ts";
+import { CcPaneResolver, procForeground, procParentPid } from "./cc/panes.ts";
 import { CcPermissionHold } from "./cc/permission-hold.ts";
 import { CcRegistry } from "./cc/registry.ts";
 import { CcReplier } from "./cc/replies.ts";
 import { CcSender } from "./cc/sender.ts";
-import { ccPlacesOf, CcStarter, ensureGeneralDir, procMemAvailable } from "./cc/starter.ts";
+import { ccPlacesOf, CcStarter, ensureGeneralDir, procMemAvailable, projectDir as verifiedProjectDir } from "./cc/starter.ts";
+import { CcTakeover, CcTakeoverExpirer, readProcBtime, readProcStat } from "./cc/takeover.ts";
 import { DEFAULT_PERSONA_ID, loadConfig, missingForStart } from "./config.ts";
 import { createDevLogSink, devLogDir, pruneDevLogs } from "./devlog/log.ts";
 import { DiscordGateway } from "./discord/discord-gateway.ts";
+import { LocalGateway } from "./discord/local-gateway.ts";
 import { GhClient, resolveCommandPath, resolveGhPath } from "./github/gh.ts";
 import { createGithubPoller } from "./github/poller.ts";
 import { GUEST_TURNS_KEEP_DAYS } from "./guest/constants.ts";
@@ -82,6 +100,7 @@ import { createStaticServer, type StaticServer } from "./serve/static-server.ts"
 import { AttachmentStore } from "./store/attachments.ts";
 import { ChannelSeedStore } from "./store/channel-seeds.ts";
 import { GithubStore } from "./store/github.ts";
+import { GithubTopicStore } from "./store/github-topics.ts";
 import { GuestStore } from "./store/guest.ts";
 import { GuestGuildStore } from "./store/guest-guilds.ts";
 import { GuestInviteStore } from "./store/guest-invites.ts";
@@ -92,14 +111,17 @@ import { CC_REPLY_KEEP_DAYS, CcReplyStore } from "./store/cc-replies.ts";
 import { CC_SEND_KEEP_DAYS, CcSendStore } from "./store/cc-sends.ts";
 import { CC_SESSION_KEEP_DAYS, CcSessionStore } from "./store/cc-sessions.ts";
 import { CC_START_KEEP_DAYS, CcStartStore } from "./store/cc-starts.ts";
+import { CcTakeoverStore } from "./store/cc-takeovers.ts";
 import { backupBeforeMigration, openDb } from "./store/db.ts";
 import { GuildSettingsStore } from "./store/guild-settings.ts";
 import { HistoryStore } from "./store/history.ts";
 import { InboxSummaryStore } from "./store/inbox-summaries.ts";
+import { LocalIdStore } from "./store/local-places.ts";
 import { JobStore } from "./store/jobs.ts";
 import { KnowledgeStore } from "./store/knowledge.ts";
 import { MemoryStore } from "./store/memories.ts";
 import { NOTICE_KEEP_DAYS, NoticeStore } from "./store/notices.ts";
+import { PlaceSettingStore } from "./store/place-settings.ts";
 import { ProjectStore } from "./store/projects.ts";
 import { ReminderStore } from "./store/reminders.ts";
 import { RoutineRecordStore } from "./store/routine-records.ts";
@@ -107,11 +129,14 @@ import { RoutineStore } from "./store/routines.ts";
 import { SdkSessionStore } from "./store/sdk-sessions.ts";
 import { TaskStore } from "./store/tasks.ts";
 import { TopicMoveStore } from "./store/topic-moves.ts";
+import { TopicPinStore } from "./store/topic-pins.ts";
 import { TopicReadStore } from "./store/topic-reads.ts";
 import { TopicSessionStore } from "./store/topic-sessions.ts";
 import { USAGE_KEEP_DAYS, UsageStore } from "./store/usage.ts";
+import { probePaneState } from "./tmux/pane-state.ts";
 import { createTmux, type Tmux } from "./tmux/tmux.ts";
 import { ccChannelDescriber, ccRoutes, ccStatus, type CcStatus } from "./web/routes/cc.ts";
+import { ccTakeoverRoutes } from "./web/routes/cc-takeover.ts";
 import { channelRoutes, webChannelLookup, webChannelNamer } from "./web/routes/channels.ts";
 import { createTopicCollector, topicRoutes } from "./web/routes/topics.ts";
 import { devlogRoutes } from "./web/routes/devlog.ts";
@@ -200,6 +225,22 @@ const sessions = new SdkSessionStore(db, now);
 const usage = new UsageStore(db, now);
 const guildSettings = new GuildSettingsStore(db, now);
 const topicSessions = new TopicSessionStore(db, now);
+// ローカルの番号（docs/plan/personas-web-antigravity.md §3.1）。振り分けのローカルの Gateway と、話題・入口を作る所が同じ 1 つを使う
+const localIds = new LocalIdStore(db);
+// 場所がローカルの人格（Web だけ。docs/plan/personas-web-antigravity.md §3.1）。述語は設定の SELF_AGENT_PERSONA_<ID>_SURFACE=web の人格で真。
+// 起動のときの検査と入口作り・/new・ホームパネル・POST /api/topics・右腕の session_open・POST /api/sessions・/setup が同じ 1 つを見る
+const localPlaces: LocalPersonaPlaces = { isLocalPersona: webPersonaPredicate(config.personas), ids: localIds };
+// 人格の場所は id に付き、後から変えられない。述語と今在る入口・話題の場所が食い違えば起動しない（両向き）。
+// 揃っていれば、/setup 済みのサーバーに Web だけの人格の入口（ローカルの番号）を作る。どちらも Discord・Web の待ち受けより前
+const localEntriesDeps = { cfg: config, guildSettings, topicSessions, localPlaces, log };
+const placeErrors = checkPersonaPlaces(localEntriesDeps);
+if (placeErrors.length > 0) {
+  for (const error of placeErrors) console.error(error);
+  process.exit(1);
+}
+ensureLocalEntries(localEntriesDeps);
+// 場所ごとの既定のモデル（docs/plan/models.md §3・§4。書く口は PR-4）
+const placeSettings = new PlaceSettingStore(db, now);
 const seeds = new ChannelSeedStore(db, now);
 const inboxSummaries = new InboxSummaryStore(db, now);
 const knowledge = new KnowledgeStore(db, now);
@@ -222,18 +263,24 @@ const topicMoves = new TopicMoveStore(db, now);
 recoverMoves({ moves: topicMoves, topicSessions, ...history, log });
 // 既読（#378。docs/plan/web-ui-v3.md §3.3）。書くのは Web の POST /api/topics/ch:<id>/read だけ
 const topicReads = new TopicReadStore(db, now);
+// 話題のピン留め（#507）。書くのは Web の POST /api/topics/ch:<id>/pin だけ
+const topicPins = new TopicPinStore(db, now);
 // この機械の Claude Code のセッション（docs/plan/claude-code-sessions.md §9）。書くのは SELF_AGENT_CC=1 のときだけで、古い行は有効・無効を問わず tick で消す
 const ccSessions = new CcSessionStore(db, now);
 const ccSends = new CcSendStore(db, now);
 const ccPermissionStore = new CcPermissionStore(db, now);
 // GitHub の通知のスレッド・出来事・ポーリングの状態（SELF_AGENT_GITHUB=1 のときだけ書く。古い行は tick で消す）
 const githubStore = new GithubStore(db, now);
+// GitHub の［対応］で作った話題（docs/plan/terminal-handover.md の H5。スレッド → 話題のチャンネル）
+const githubTopicStore = new GithubTopicStore(db);
 // cc_start の起動の確認（CC7）
 const ccStarts = new CcStartStore(db, now);
 // Claude Code の返事を Discord に戻した記録（CC8。本文は持たない）
 const ccReplies = new CcReplyStore(db, now);
 // Claude Code のセッションの Discord のチャンネル（CC10。docs/plan/claude-code-channels.md）。作る・終わった・戻ったは下の CcChannels
 const ccChannelStore = new CcChannelStore(db, now);
+// 端末の Claude Code の会話の取り込み（docs/plan/takeover.md）。行を作る・進めるのは下の CcTakeover
+const ccTakeovers = new CcTakeoverStore(db, now);
 // 再起動の前の [起動して続ける]（resuming）は起動を追えないので、終わったままに戻す（CC13）
 {
   const reset = ccChannelStore.resetResuming();
@@ -257,11 +304,12 @@ const projectsDir = join(realWorkDir, "projects");
 const diskQuota = new DiskQuota({ workDir: realWorkDir, projectsDir, now });
 
 // 人格ごとの Bot（docs/plan/personas.md）。既定の人格は DISCORD_TOKEN で、管理の操作（カテゴリ・チャンネル・ピン留め・#system・再同期・コマンドの登録）もこの Bot が行う。
-// 足した人格は SELF_AGENT_PERSONA_<ID>_DISCORD_TOKEN（値は start で読む）で、自分のチャンネルの返事・途中経過・ボタンだけを投稿する
+// 足した人格は SELF_AGENT_PERSONA_<ID>_DISCORD_TOKEN（値は start で読む）で、自分のチャンネルの返事・途中経過・ボタンだけを投稿する。
+// Web だけの人格（surface が web）には Bot を作らない（Client・接続の知らせ・終わるときに止める一覧のどれにも入らない）
 const gateway = new DiscordGateway(config.allowedGuildIds);
 // #system への知らせ（シェルの状態・人格の Bot の接続・GitHub の取得の失敗・削除の確認・ゲスト）は既定の人格の Bot で、notices に記録してから投稿する
 const notify = createSystemNotifier({ guildSettings, gateway, notices, log });
-const personaGateways = config.personas.map((persona) => ({
+const personaGateways = discordPersonas(config.personas).map((persona) => ({
   persona,
   gateway: new DiscordGateway(config.allowedGuildIds, { persona: persona.id, tokenEnv: persona.discordTokenEnv }),
 }));
@@ -280,8 +328,15 @@ const projectTools = {
   log,
   now,
 };
-// リマインドのツール（reminder_set・reminder_list・reminder_cancel）と task_list の remind
-const reminderTools = { reminders, log, now };
+// 場所（place）の引き方と、Discord に出す文の中での場所の書き方（docs/plan/personas-web-antigravity.md §3.2・§3.3 の 1）。
+// ローカルの話題・入口は `「題名」（Web）`・`「人格の表示名」（Web）`、Discord の場所は今と同じ `<#ID>`。まとめ・/reminders・/projects・記憶の知らせ・kb_delete・cc_send／cc_start・リマインド（発火と reminder_set）が同じ 1 つを見る
+const placeRefs = createPlaceRefs({
+  guildSettings,
+  topicSessions,
+  personaName: (personaId) => config.personas.find((persona) => persona.id === personaId)?.name,
+});
+// リマインドのツール（reminder_set・reminder_list・reminder_cancel）と task_list の remind。ローカルの場所の notify は、作った結果に #tasks に出る旨を足す
+const reminderTools = { reminders, log, now, places: placeRefs };
 // dev モードなら run ごとの会話を <dataDir>/devlog/<日付>.jsonl に残す（dev モードでなければ受け口を作らない）
 const devLogSink = createDevLogSink(config);
 if (devLogSink !== undefined) log(`dev モード: 会話を記録します（${config.devLogDays} 日で消します）`);
@@ -346,9 +401,11 @@ const projectSessions: ProjectSessionGate | undefined =
 if (config.personas.some((persona) => persona.engine === "codex")) {
   log("codex のエンジンはまだ無いため、codex の人格も Claude で動かします");
 }
+// 場所がローカルのチャンネルの Gateway（Discord に何も送らない）。振り分けと、Web だけの人格の runtime が同じ 1 つを使う
+const localGateway = new LocalGateway(localIds);
 const personaRuntimes: PersonaRuntime[] = [
   { id: DEFAULT_PERSONA_ID, name: DEFAULT_PERSONA_ID, engine: "claude", runner, gateway, connected: () => gateway.connected() },
-  ...personaGateways.map(({ persona, gateway: personaGateway }): PersonaRuntime => {
+  ...config.personas.map((persona): PersonaRuntime => {
     const modelAndEffort =
       persona.engine === "claude"
         ? { model: persona.model ?? config.model, effort: persona.effort ?? config.effort }
@@ -369,26 +426,52 @@ const personaRuntimes: PersonaRuntime[] = [
       name: persona.name,
       engine: "claude",
       runner: personaRunner,
-      gateway: personaGateway,
-      connected: () => personaGateway.connected(),
+      // Web だけの人格はローカルの Gateway・接続はいつも真。Discord の人格はその Bot
+      ...personaBot(persona, personaGateways.find((bot) => bot.persona.id === persona.id)?.gateway, localGateway),
     };
   }),
 ];
-// チャンネルの持ち主の人格（persona_channels・sessions.persona）への振り分け。返事などは持ち主の Bot（ownerPosts）、管理の操作は既定の人格の Bot（gateway）
-const personas = new PersonaRouter({ personas: personaRuntimes, guildSettings, topicSessions });
+// チャンネルの持ち主の人格（persona_channels・sessions.persona）への振り分け。返事などは持ち主の Bot（ownerPosts）、管理の操作は既定の人格の Bot（gateway）。
+// 場所がローカルのチャンネルはローカルの Gateway（Discord に何も送らない）
+const personas = new PersonaRouter({
+  personas: personaRuntimes,
+  guildSettings,
+  topicSessions,
+  localGateway,
+});
 const ownerPosts = personas.ownerPosts();
-// ナレッジベースと記憶のツール: kb_delete の確認と記憶の変更の知らせは run のチャンネルに、その持ち主の Bot で投稿する
+// ナレッジベースと記憶のツール: kb_delete の確認と記憶の変更の知らせは run のチャンネルに、その持ち主の Bot で投稿する。
+// ローカルの場所（placeRefs）では、kb_delete は確認を出さずに断り、記憶の知らせは送らずに履歴に書く
 const kbMemory = {
   knowledge,
   memories,
-  confirmKbDelete: createConfirmKbDelete({ gateway: ownerPosts }),
-  notifyMemoryChange: createNotifyMemoryChange({ gateway: ownerPosts, log }),
+  confirmKbDelete: createConfirmKbDelete({ gateway: ownerPosts, places: placeRefs }),
+  notifyMemoryChange: createNotifyMemoryChange({
+    gateway: ownerPosts,
+    places: placeRefs,
+    ...history,
+    personaOf: (channelId) => personas.ownerOf(channelId),
+    log,
+  }),
   timeZone: config.timeZone,
 };
 // 発言と /close・/renew のターンのキュー（key は channelId）。SELF_AGENT_SHELL=1 ならセッションのジョブは同時に 1 つだけ
 const turnQueue = createTurnQueue(config);
 // ターンはチャンネルの持ち主の人格の runner で動かす（personas）
 // プロジェクトのセッションの発言・[続ける]・/close・/renew のターンは projectRunner（予約した依頼は軽いモード。無ければ「SELF_AGENT_CC=1 が要ります」）
+// 取り込み（docs/plan/takeover.md。SELF_AGENT_CC=1 で連携が動くときだけ下で作る）
+let ccTakeover: CcTakeover | undefined;
+let ccTakeoverExpirer: CcTakeoverExpirer | undefined;
+// /cc take の入口が使うもの（ccTakeover と同じく下で作る）
+let ccTakeEntry: ReturnType<CcTakeGetter>;
+// 取り込んだ会話の最初のターンの前置きと、resume できずに捨てたときの知らせ（ccTakeover は下で作る）
+const turnTakeover: TurnDeps["takeover"] = config.cc
+  ? {
+      noteFor: (key, sessionId, current) => ccTakeover?.noteFor(key, sessionId, current),
+      noteDone: (key) => ccTakeover?.noteDone(key),
+      resumeDropped: (key, sessionId) => ccTakeover?.resumeDropped(key, sessionId),
+    }
+  : undefined;
 const turn = {
   runner,
   ...(projectRunner === undefined ? {} : { projectRunner }),
@@ -400,6 +483,7 @@ const turn = {
   memories,
   usage,
   log,
+  ...(turnTakeover === undefined ? {} : { takeover: turnTakeover }),
 };
 const channelOps = new ChannelOpsQueue({
   gateway,
@@ -412,6 +496,21 @@ const channelOps = new ChannelOpsQueue({
 // 発言はチャンネルの持ち主の Bot が受け取った分だけを受け付け、返信・途中経過・入力中表示もその Bot で行う。
 // 発言の画像はキューの中で取り、そのターンに渡して原本を <dataDir>/attachments/ に置く。
 // Web からの発言は持ち主の Bot が接続しているときだけ受け付け、その Bot で「（Web から）」を投稿してから同じ経路で 1 ターン入れる
+// 統括のまとめ（SELF_AGENT_LEAD_NOTIFY=0 なら作らない）: 話題のターンの終わりを 60 秒の窓で束ね、既定の人格の #inbox に 1 通出す
+const lead = config.leadNotify
+  ? createLead({
+      settings: () => ({ ring: config.leadRing, scope: config.leadScope }),
+      ownerUserId: config.ownerUserId,
+      inboxOf: (guildId) => guildSettings.get(guildId)?.inboxChannelId ?? null,
+      post: (channelId, message) => ownerPosts.sendMessage(channelId, message),
+      // 残りの数は Web の一覧と同じ集め方（topicCollect は下で作る。Web が無効なら無い）
+      counts: () => (topicCollect === undefined ? null : leadCounts(buildTopics(topicCollect(now().getTime(), null)))),
+      // Discord に投げる文だけ、ローカルの話題を題名で書く（履歴の行は <#ID> のまま）
+      refOf: placeRefs.refOf,
+      ...history,
+      log,
+    })
+  : undefined;
 const handler = createHandler({
   cfg: config,
   resolveChannel,
@@ -425,6 +524,7 @@ const handler = createHandler({
   ownerConnected: (channelId) => personas.ownerConnected(channelId),
   // lifecycle は下で作る（Web からの発言のときに読む）
   stopping: () => lifecycle.stopping(),
+  onTurnEnd: (event) => lead?.onTurnEnd(event),
 });
 // #inbox・#tasks の切り替え: 要約のターンは発言と同じキュー（turnQueue、key はそのチャンネルの channelId）で行う。
 // 定期処理と、#inbox・#tasks での /renew で使う
@@ -506,6 +606,18 @@ const moveDeps: MoveDeps = {
   ...(projectSessions === undefined ? {} : { projectSessions }),
   log,
 };
+// プロジェクトのセッションの許可のモード（/mode と POST /api/topics/ch:<id>/mode と計画の許可。SELF_AGENT_CC=1 のときだけ。実行中のターンは呼ばれたときに引く）
+const sessionMode: SessionModeDeps | undefined =
+  projectRunner === undefined
+    ? undefined
+    : {
+        topicSessions,
+        runningTurns: () => handler.runningTurns(),
+        turnQueue,
+        moves: topicMoves,
+        history: config.web ? historyStore : undefined,
+        log,
+      };
 // 右腕の場所を変える確認（move: のボタンと Web の「あなたの番」。期限の判定は topicMoves と同じ時計）
 const topicProposals = createTopicProposals({ move: moveDeps, moves: topicMoves, ownerPosts, now, log });
 // コマンドは既定の人格のアプリだけが登録して受ける。/close・/renew のターンはチャンネルの持ち主の人格で動かし、結果は持ち主の Bot が投稿する
@@ -526,22 +638,31 @@ const commands = createCommands({
   turn,
   inboxRotator,
   reminders,
+  // /reminders・/projects の行の場所の書き方
+  refOf: placeRefs.refOf,
   // /job（SELF_AGENT_JOBS=1 のときだけ登録する）
   ...(jobs === undefined ? {} : { jobs }),
   // /guests（ゲストが有効のときだけ登録する。メインサーバーでオーナーが認証コードの発行・許可の取り消し・一覧を行う）
   ...(guest === undefined ? {} : { guests: guest.admin }),
   // /close の確定と /renew の区切りの行（Web UI が有効なときだけ）
   ...history,
-  // /cc（SELF_AGENT_CC=1 のときだけ登録する。チャンネルの操作は下で作る）
-  ...(config.cc ? { ccChannels: () => ccChannels } : {}),
+  // /cc（SELF_AGENT_CC=1 のときだけ登録する。チャンネルの操作と取り込みは下で作る）
+  ...(config.cc ? { ccChannels: () => ccChannels, ccTakeover: () => ccTakeEntry } : {}),
   // /new の project（SELF_AGENT_CC=1 のときだけ）
   ...(projectSessions === undefined ? {} : { projectSessions }),
+  // /new とホームパネルの場所の既定のモデル
+  placeSettings,
   // /move（結果は /renew と同じく持ち主の人格の形で出す）
   move: { ...moveDeps, personas, ownerPosts },
+  // /mode（SELF_AGENT_CC=1 のときだけ登録する）
+  ...(sessionMode === undefined ? {} : { mode: sessionMode }),
+  localPlaces,
   log,
 });
 // GitHub の通知の [対応]（下の Claude Code の配線の後で作る。ボタンは押されたときに読む）
 let githubHandoff: GithubHandoff | undefined;
+// GitHub の通知の [対応] で PR・Issue ごとの話題を作る口（下で作る。配線しているのはこちら。古い githubHandoff は [やめる] だけに使う）
+let githubTopics: GithubTopicHandoff | undefined;
 const handleInteraction = createInteractionHandler({
   cfg: config,
   commands,
@@ -566,6 +687,8 @@ const handleInteraction = createInteractionHandler({
     turnQueue,
     turn,
     reminders,
+    // /reminders の詳細の行の場所の書き方
+    refOf: placeRefs.refOf,
     // cc_send・cc_start の確認のボタン（cc:）。送信・起動は SELF_AGENT_CC=1 のときだけ下で作る（押したときに読む）。書き換えは確認を投稿した持ち主の Bot
     ccSends,
     ccStarts,
@@ -576,6 +699,8 @@ const handleInteraction = createInteractionHandler({
     ccPosts: ownerPosts,
     // /cc open のセレクト（cc:pick）と終わったチャンネルの [起動して続ける]（cc:resume）
     ccChannels: () => ccChannels,
+    // 取り込みのセレクト（cc:takepick）と確認の [取り込む][やめる]（cc:take）
+    ccTakeover: () => ccTakeEntry,
     // Claude Code のチャンネルの削除の確認の [削除する][残す]（cc:del。DB だけで動く）
     ccDelete: { deleteAfterDays: config.deleteAfterDays, store: ccChannelStore, gateway, channelOps },
     // #jobs のボタンとモーダル（SELF_AGENT_JOBS=1 のときだけ）
@@ -583,9 +708,10 @@ const handleInteraction = createInteractionHandler({
     // #system の許可の要求のボタン（SELF_AGENT_CC=1 で SELF_AGENT_CC_NOTIFY が 1 のときだけ。下で作る）
     ccPermissionButtons: () => ccPermissionButtons,
     // #github の [対応]（SELF_AGENT_GITHUB と SELF_AGENT_CC のときだけ。送り込みは下で作る）
-    ...(config.github && config.cc ? { githubHandoff: () => githubHandoff } : {}),
+    ...(config.github && config.cc ? { githubTopics: () => githubTopics, githubHandoff: () => githubHandoff } : {}),
     // /close の確定の区切りの行（Web UI が有効なときだけ）
     ...history,
+    localPlaces,
     log,
   }).concat(
     // 右腕の場所を変える確認の [変える][このまま]（move:。DB だけで動くので SELF_AGENT_CC が無効でも登録する）
@@ -711,6 +837,8 @@ const reminderScheduler = new ReminderScheduler({
   gateway: { ...ownerPosts, channelExists: (channelId) => gateway.channelExists(channelId) },
   // 足した人格の Bot が接続していない・投稿に失敗したら、既定の人格の Bot で #tasks・#inbox に出す
   personas,
+  // 頼んだ場所がローカル（Web だけ）の知らせは、頼んだ場所に出さず #tasks・#inbox に注記つきで出し、頼んだ場所の履歴に 1 行書く
+  places: placeRefs,
   resolveChannel,
   turnQueue,
   turn,
@@ -776,6 +904,7 @@ if (
     cfg: config,
     home: homedir(),
     holdSec: config.ccPermissionHoldSec,
+    questionHoldSec: config.ccQuestionHoldSec,
     ...history,
     log,
   });
@@ -785,8 +914,21 @@ if (
     hold: permissionHold,
     poster: projectPoster,
     holdSec: config.ccPermissionHoldSec,
+    questionHoldSec: config.ccQuestionHoldSec,
     workspaceDir: config.workspaceDir,
     home: homedir(),
+    // 計画（ExitPlanMode）を許可したら許可のモードを default に戻し、そのチャンネルに 1 行出す（失敗は log だけ）
+    ...(sessionMode === undefined
+      ? {}
+      : {
+          planApproved: (context: RunContext) => {
+            const outcome = setSessionMode({ guildId: context.guildId, channelId: context.channelId, mode: "default", by: "plan" }, sessionMode);
+            if (outcome.result !== "changed") return;
+            ownerPosts.send(context.channelId, MODE_PLAN_APPROVED_TEXT).catch((error: unknown) => {
+              log(`計画の許可の後のモードの知らせを投稿できませんでした（${error instanceof Error ? error.name : typeof error}）`);
+            });
+          },
+        }),
     log,
   });
   const registry = new CcRegistry({
@@ -838,6 +980,8 @@ if (
   });
   ccChannelPosts = channelPosts;
   permissionHold.listen(channelPosts);
+  // 質問の今の問と次の 1 通。プロジェクトのセッションの質問（origin sdk）はそのセッションの題名・プロジェクトで（端末の文なし）
+  const questionPlaces = questionPlacesByOrigin({ permissions: ccPermissionStore, sdk: projectPoster, hook: channelPosts });
   // 許可の要求のボタン（チャンネルの 1 通。再起動の前に #system に出したものも）。SELF_AGENT_CC_NOTIFY によらず作る
   ccPermissionButtons = {
     answer: (id, decision) => permissionHold.answer(id, decision, "discord"),
@@ -852,9 +996,9 @@ if (
     // 質問（AskUserQuestion）の選択肢のボタン・セレクト・モーダル（Q2）。途中の答えはプロセスの中
     questions: {
       flow: new CcQuestionFlow(),
-      pendingQuestion: (id) => channelPosts.pendingQuestion(id),
+      pendingQuestion: questionPlaces.pendingQuestion,
       answerQuestion: (id, requestHash, picks) => permissionHold.answerQuestion(id, requestHash, picks, "discord"),
-      stepMessage: (id, picks) => channelPosts.questionStepMessage(id, picks),
+      stepMessage: questionPlaces.stepMessage,
     },
   };
   // 受け付けを始める前に、再起動で pending のまま残った許可の要求を expired にする（出した 1 通は Discord につないだ後に書き換える）
@@ -875,10 +1019,15 @@ if (
   ccTmux = tmux;
   const panes = new CcPaneResolver({ tmux, parentOf: procParentPid() });
   ccPanes = panes;
+  // claude の pid がペインの端末と同じ端末の前面の組に居るか（包みの bash で起動したペインの見分け。#502）
+  const frontOf = procForeground();
   ccSender = new CcSender({
     cfg: config,
     registry,
+    // 取り込みの途中のセッションには積まない・届けない
+    holds: (sessionId) => ccTakeover?.holds(sessionId) === true,
     panes,
+    frontOf,
     tmux,
     sends: ccSends,
     sessions: ccSessions,
@@ -947,7 +1096,7 @@ if (
       permissions: ccPermissionStore,
       unifyReady: () => unifyReady,
     });
-  // 確認は頼んだチャンネルに、その持ち主の Bot で投稿する
+  // 確認は頼んだチャンネルに、その持ち主の Bot で投稿する（ローカルの場所では cc_send・cc_start を断る）
   ccTools = createCcTools({
     cfg: config,
     registry,
@@ -957,6 +1106,7 @@ if (
     sends: ccSends,
     starts: ccStarts,
     gateway: ownerPosts,
+    places: placeRefs,
     log,
   });
   ccRuntime = { sender: ccSender, starter: ccStarter, registry, panes };
@@ -983,6 +1133,76 @@ if (
     now,
     log,
   });
+  // 取り込みの待ち（チャンネル作成の期限・SIGTERM の前の間・終了の見届け）。reject しない。作成が先に返ると期限のタイマーだけ残るので、unref して終了を引き止めない
+  const takeoverSleep = (ms: number): Promise<void> =>
+    new Promise((resolve) => {
+      setTimeout(resolve, ms).unref();
+    });
+  const takeover = new CcTakeover({
+    db,
+    cfg: config,
+    home: homedir(),
+    claudeConfigDir: config.claudeConfigDir,
+    registry,
+    panes,
+    probePane: (paneId, pid, panePid) => probePaneState({ tmux, paneId, now: () => now().getTime(), front: () => frontOf(pid, panePid) }),
+    dirs: new ClaudeDirs(),
+    takeovers: ccTakeovers,
+    ccChannels: ccChannelStore,
+    ccSessions,
+    ccSends,
+    ccPermissions: ccPermissionStore,
+    topicSessions,
+    placeModel: (project) => resolveTopicModel({ persona: false, projectDir: project, generalDir: config.generalDir, placeSettings })?.model,
+    sdkSessions: sessions,
+    ready: () => projectSessions?.ready() === true,
+    checkSessionProject: (name) =>
+      projectSessions === undefined ? { ok: false, reason: "not_set_up" } : checkSessionProject(name, projectSessions),
+    verifiedProjectDir: (name) => verifiedProjectDir(name, ccPlacesOf(config, homedir())),
+    // /new と同じ作り方（既定の人格の Bot。sessions の行は本体が commit で作る）
+    createChannel: (guildId, title, projectDir) => createTopicChannel(guildId, title, { gateway, guildSettings, log }, undefined, projectDir),
+    queue: layoutQueue,
+    channelOps,
+    gateway,
+    ...history,
+    kill: (pid) => {
+      process.kill(pid, "SIGTERM");
+    },
+    readProc: readProcStat,
+    readBtime: readProcBtime,
+    sleep: takeoverSleep,
+    now,
+    ownPid: process.pid,
+    note: TAKEOVER_NOTE,
+    log,
+  });
+  ccTakeover = takeover;
+  ccTakeEntry = {
+    takeover,
+    takeovers: ccTakeovers,
+    gateway,
+    ready: () => projectSessions?.ready() === true,
+    counts: () => {
+      const views = registry.snapshot().sessions;
+      return {
+        running: views.filter((view) => view.state === "running").length,
+        waiting: views.filter((view) => view.state === "needs_input").length,
+      };
+    },
+    rcUrl: (sessionId) => {
+      const bridge = registry.snapshot().sessions.find((view) => view.sessionId === sessionId)?.bridgeSessionId;
+      return bridge === undefined ? undefined : ccRcUrl(bridge);
+    },
+    timeZone: config.timeZone,
+  };
+  // 確認の失効（10 分）を 1 分ごとに確かめる
+  ccTakeoverExpirer = new CcTakeoverExpirer({ takeover, log });
+  // 起動時の前段（DB だけ）: 再起動の前に running だった行を failed（restart）にする。一覧の最初の読み取りと操作の受け付けより前
+  try {
+    takeover.recoverRunning();
+  } catch (error) {
+    log(`Claude Code: 取り込みの起動時の片付け（前段）に失敗しました（${error instanceof Error ? error.name : typeof error}）`);
+  }
 }
 // cc_send・cc_start の確認の失効（10 分）。SELF_AGENT_CC が無効でも動かし、再起動の前に出した確認が残っていれば取り消して注記する
 const ccConfirmExpirer = new CcConfirmExpirer({
@@ -1001,6 +1221,7 @@ const topicProposalExpirer = new TopicProposalExpirer({ proposals: topicProposal
 // GitHub の通知の [対応]（docs/plan/github-notifications.md §5・§6、docs/plan/claude-code-sessions.md §6。SELF_AGENT_GITHUB と SELF_AGENT_CC の両方のときだけ）:
 // そのリポジトリの Claude Code のセッションに固定のテンプレートを cc_sends（origin github）で積み、無ければそのディレクトリで起動して積む。
 // 地図（~/workspace の remote）を読む git は起動時に PATH から 1 回解決する。無い・ワークスペースが workDir・dataDir と重なるなら [対応] を付けない（§7.2）
+// 配線する [対応] の宛先は、同じ条件の下で作る githubTopics（その PR・Issue の話題。docs/plan/terminal-handover.md の H5）。githubHandoff は [やめる] だけに使う
 if (config.github && ccRegistry !== undefined && ccPanes !== undefined && ccTmux !== undefined && ccSender !== undefined && ccStarter !== undefined) {
   const handoffGitPath = resolveCommandPath("git");
   const workspaceReal = (() => {
@@ -1035,6 +1256,24 @@ if (config.github && ccRegistry !== undefined && ccPanes !== undefined && ccTmux
       now,
       log,
     });
+    // [対応] の宛先（docs/plan/terminal-handover.md の H5）: その PR・Issue の話題（プロジェクトのセッション）を作る。
+    // プロジェクトのセッションの設定（unify-setup）が済んでいなくても作る（ボタンは付き、押すと「設定が済んでいません」の文を返す。projectSessions は
+    // SELF_AGENT_CC=1 なら在るので、この if は型のため）。topicStart は下で定義するので、押したときに読むクロージャで渡す
+    if (projectSessions !== undefined) {
+      githubTopics = new GithubTopicHandoff({
+        workspaceDir: config.workspaceDir,
+        gitPath: handoffGitPath,
+        store: githubStore,
+        topics: githubTopicStore,
+        topicSessions,
+        channelExists: (id) => gateway.channelExists(id),
+        setUpGuild: () => config.allowedGuildIds.find((id) => guildSettings.get(id) !== undefined),
+        start: (input) => startTopic(input, topicStart),
+        runningTurns: () => handler.runningTurns(),
+        now,
+        log,
+      });
+    }
   }
 }
 
@@ -1043,8 +1282,8 @@ if (config.github && ccRegistry !== undefined && ccPanes !== undefined && ccTmux
 const ghPath = config.github ? resolveGhPath() : undefined;
 const githubPoller = createGithubPoller({
   cfg: config,
-  // [対応] を付ける（SELF_AGENT_CC も有効で、送り込みを準備できたときだけ）
-  ...(githubHandoff === undefined ? {} : { handoff: githubHandoff }),
+  // [対応] を付ける（SELF_AGENT_CC も有効で、話題を作る口を準備できたときだけ。地図はワークスペースの直下のリポジトリだけ）
+  ...(githubTopics === undefined ? {} : { handoff: githubTopics }),
   gh: ghPath === undefined ? undefined : new GhClient({ ghPath }),
   store: githubStore,
   guildSettings,
@@ -1085,6 +1324,8 @@ const topicStart = {
   defaultConnected: () => gateway.connected(),
   seeds,
   ...(projectSessions === undefined ? {} : { projectSessions }),
+  placeSettings,
+  localPlaces,
   log,
 };
 // GET /api/topics の元（右腕の topic_list と共有する。Web が無効なら undefined）
@@ -1167,10 +1408,23 @@ if (config.web && config.webPort !== undefined && config.webAllowedLogin !== und
       start: topicStart,
       // POST /api/topics/ch:<id>/place（M5。/move と同じ実体。結果は持ち主の Bot でチャンネルに投稿する）
       move: { ...moveDeps, ownerPosts },
+      // POST /api/topics/ch:<id>/mode（/mode と同じ実体。変えた文は持ち主の Bot でチャンネルに投稿する）
+      ...(sessionMode === undefined
+        ? {}
+        : {
+            mode: {
+              deps: sessionMode,
+              post: async (channelId: string, text: string) => {
+                await ownerPosts.send(channelId, text);
+              },
+            },
+          }),
       // 右腕の場所を変える確認を「あなたの番」に付ける（M6e）。POST /api/topics/moves/<id>/accept・/keep（M6g）も同じ実体
       proposals: topicProposals,
       // 既読（M7）。GET /api/topics の reads と POST /api/topics/ch:<id>/read（会話の判定は /messages と同じ webChannelOf）
       reads: { store: topicReads, lookup: webChannelOf },
+      // ピン留め（#507）。GET /api/topics の pins・pinMax・handPins と POST /api/topics/ch:<id>/pin（会話の判定は reads と同じ webChannelOf）
+      pins: { store: topicPins, lookup: webChannelOf },
       now,
   };
   const webTopicCollect = createTopicCollector(webTopicDeps);
@@ -1259,8 +1513,8 @@ if (config.web && config.webPort !== undefined && config.webAllowedLogin !== und
         cfg: config,
         store: githubStore,
         status: githubPoller === undefined ? undefined : () => githubPoller.status(),
-        // [対応]・[起動して送る]（SELF_AGENT_CC も有効なときだけ）
-        ...(githubHandoff === undefined ? {} : { handoff: githubHandoff }),
+        // [対応]（話題を作る。SELF_AGENT_CC も有効なときだけ）
+        ...(githubTopics === undefined ? {} : { handoff: githubTopics }),
       }),
       ...knowledgeRoutes({ knowledge }),
       // この機械の Claude Code のセッションの一覧と画面の写し（SELF_AGENT_CC が無効なら 404）
@@ -1293,6 +1547,8 @@ if (config.web && config.webPort !== undefined && config.webAllowedLogin !== und
         ...(ccChannels === undefined ? {} : { channels: { store: ccChannels, allowedGuildIds: config.allowedGuildIds, lookup: webChannelOf } }),
         now,
       }),
+      // 取り込み（札の判定・確認・進める・やめる。取り込みの本体が無ければ（Claude Code の連携が動いていなければ）404）
+      ...ccTakeoverRoutes({ takeover: () => ccTakeover, takeovers: ccTakeovers, cfg: config, guildSettings }),
       // 作ったプロジェクトのファイルを読むだけ（配信が無効でも出す）
       ...projectRoutes({
         cfg: config,
@@ -1323,6 +1579,8 @@ if (config.web && config.webPort !== undefined && config.webAllowedLogin !== und
         inboxRotator,
         history: historyStore,
         ...(projectSessions === undefined ? {} : { projectSessions }),
+        placeSettings,
+        localPlaces,
         log,
       }),
     ],
@@ -1379,8 +1637,13 @@ const lifecycle = createShutdown(
     ...(ccChannelPosts === undefined ? {} : { ccChannelPosts }),
     ...(ccHookServer === undefined ? {} : { ccHookServer }),
     ccConfirmExpirer,
+    ...(ccTakeoverExpirer === undefined ? {} : { ccTakeoverExpirer }),
+    // 取り込みの途中の 1 件（チャンネルの作成 → SIGTERM → 写し → commit）は猶予の中で終わるのを待つ
+    ...(ccTakeover === undefined ? {} : { ccTakeover }),
     topicProposalExpirer,
     ...(ccReplier === undefined ? {} : { ccReplier }),
+    // 統括のまとめ。窓の中の分は出さずに捨てる（再起動の後は一覧に状態が残る）
+    ...(lead === undefined ? {} : { lead }),
     closeDb: () => db.close(),
     log,
   },
@@ -1446,6 +1709,14 @@ void guest?.start(lifecycle.stopping);
 logUnconfiguredGuilds({ cfg: config, guildSettings, log });
 // 作業ジョブ: 再起動で止まった run の #jobs への知らせを出してから、入れ直した queued を始める
 await jobs?.announceRecovered();
+// 取り込みの起動時の後段（Discord が要る）: 前段が失敗にした行の確認の文の書き換え・残った行き先のチャンネルの削除・後始末の残り
+if (ccTakeover !== undefined) {
+  try {
+    await ccTakeover.recoverEffects();
+  } catch (error) {
+    log(`Claude Code: 取り込みの起動時の片付け（後段）に失敗しました（${error instanceof Error ? error.name : typeof error}）`);
+  }
+}
 // 起動直後に 1 回（止まっていた間に過ぎた分を拾う）、以後は一定間隔で（リマインドは分の境目ごと）。停止を始めていれば何もしない
 scheduler.start(TICK_INTERVAL_MS);
 reminderScheduler.start();
@@ -1458,6 +1729,7 @@ ccChannelPosts?.rewriteRecovered(ccRecoveredPermissions);
 projectPermissionPoster?.rewriteRecovered(ccRecoveredPermissions);
 ccChannelPosts?.start();
 ccConfirmExpirer.start();
+ccTakeoverExpirer?.start();
 topicProposalExpirer.start();
 ccReplier?.start();
 console.log(`self-agent: 起動しました（model=${config.model}）`);

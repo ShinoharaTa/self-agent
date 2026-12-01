@@ -1,0 +1,63 @@
+// 新しい入口の組み立て（docs/plan/web-ui-home.md §4.5 の N0b）: 帯 → 下のタブの面 → 下のタブ → 押して入る画面。組むだけで、状態は入口（n-app.js）が持つ。
+// 会話のタブは会話の面（Conv。§4.6 の N1a-4）、ほかの 4 つのタブの中身は仮の面（Soon）。各域の段が 1 つずつ置き換える。押して入る画面が出ている間、裏の面とタブは inert（焦点が行かない）
+import { html } from "./c-lib.js";
+import { Band } from "./n-band.js";
+import { Conv } from "./n-conv.js";
+import { Gate } from "./n-gate.js";
+import { Look } from "./n-look.js";
+import { PUSH_TITLE } from "./n-route.js";
+import { Soon } from "./n-soon.js";
+import { Tabs } from "./n-tabs.js";
+import { Push, View } from "./n-view.js";
+
+/** タブの面の題（あなたの番は、0 件でタブの名前が「次にやる事」でも同じ題） */
+export const TAB_TITLE = Object.freeze({ talk: "会話", topics: "話題", turn: "あなたの番", tasks: "タスク", notices: "通知" });
+
+/** 根のクラス（打っている間は下のタブを描かず、入力欄の帯が下の安全域を持つ。字をつないで作らない） */
+const ROOT = { plain: { class: "n-shell" }, typing: { class: "n-shell n-shell-typing" } };
+
+/**
+ * route は今の経路、base はその下に在るタブの経路（n-route.js の baseOf）、leaving は押して入る画面の出の最中、band は帯の字か null、
+ * gate が真ならつなぎ直しの面だけ、pref = { theme, color }、badges はタブの印（N0b は null）、talk は会話の面の形（n-talk.js の talkView に配線が below・compose を足した物。会話のタブの時だけ使う）。
+ * typing が真なら打っている間（§4.6 の N1b-3。タッチが主の端末で入力欄に焦点が在る間）で、下のタブを描かない。
+ * on = { tab(id), look(), back(), gone(), theme(id), color(id), reopen(), open(id), hand(), older(), end(), scroll(box), input(id, text), send(id), key(id, k) → boolean, focus(), blur() }
+ */
+export function Shell({ route, base, leaving, band, gate, pref, badges, talk, typing, on }) {
+  const h = on || {};
+  const call = (name, ...args) => {
+    if (typeof h[name] === "function") h[name](...args);
+  };
+  if (gate === true) return html`<${Gate} onReopen=${() => call("reopen")} />`;
+  const tab = base && Object.hasOwn(TAB_TITLE, base.tab) ? base.tab : "talk";
+  const pushed = !!route && route.kind === "push" && Object.hasOwn(PUSH_TITLE, route.name);
+  const p = pref || {};
+  // 会話の面の口（鍵は Enter で送ったかを返す。返した真で部品が改行を止める）
+  const talkOn = {
+    open: (id) => call("open", id),
+    hand: () => call("hand"),
+    older: () => call("older"),
+    end: () => call("end"),
+    scroll: (box) => call("scroll", box),
+    input: (id, text) => call("input", id, text),
+    send: (id) => call("send", id),
+    key: (id, k) => typeof h.key === "function" && h.key(id, k) === true,
+    focus: () => call("focus"),
+    blur: () => call("blur"),
+  };
+  const hide = typing === true;
+  const body = pushed && route.name === "look"
+    ? html`<${Look} theme=${p.theme} color=${p.color} onTheme=${(id) => call("theme", id)} onColor=${(id) => call("color", id)} />`
+    : html`<p class="n-soon-text">この画面は準備中です。</p>`;
+  return html`<div class=${hide ? ROOT.typing.class : ROOT.plain.class}>
+    <${Band} text=${band} />
+    <main class="n-main" inert=${pushed}>
+      ${tab === "talk"
+        ? html`<${Conv} view=${talk} on=${talkOn} />`
+        : html`<${View} title=${TAB_TITLE[tab]}><${Soon} onLook=${() => call("look")} /><//>`}
+    </main>
+    ${hide ? null : html`<${Tabs} current=${tab} badges=${badges} onTab=${(id) => call("tab", id)} inert=${pushed} />`}
+    ${pushed
+      ? html`<${Push} title=${PUSH_TITLE[route.name]} leaving=${leaving === true} onBack=${() => call("back")} onGone=${() => call("gone")}>${body}<//>`
+      : null}
+  </div>`;
+}

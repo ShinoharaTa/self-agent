@@ -8,22 +8,28 @@ import type { AgentRunner } from "../src/agent/runner.ts";
 import { createChannelResolver } from "../src/app/access.ts";
 import { createHandler, type RunningTurn, type SubmitTextResult, WEB_ECHO_PREFIX } from "../src/app/handler.ts";
 import { PersonaRouter } from "../src/app/personas.ts";
+import { leadText } from "../src/app/lead.ts";
 import { KeyedSerialQueue } from "../src/app/queue.ts";
 import { welcomeText } from "../src/app/session-ops.ts";
 import { MOVE_FAILED_TEXT, type MoveDeps, moveRefusalText, movedPostText } from "../src/app/topic-move.ts";
+import { MODE_PLAN_NOTE, modeChangedText } from "../src/app/session-mode.ts";
 import { createTopicProposals, type TopicProposals } from "../src/app/topic-proposals.ts";
 import type { Topic, TopicsResult } from "../src/app/topics.ts";
 import { buildTopics } from "../src/app/topics.ts";
 import type { CcSessionView } from "../src/cc/registry.ts";
 import type { PersonaConfig } from "../src/config.ts";
 import type { Gateway } from "../src/discord/gateway.ts";
+import { LocalGateway } from "../src/discord/local-gateway.ts";
 import { CcChannelStore } from "../src/store/cc-channels.ts";
 import { CcPermissionStore } from "../src/store/cc-permissions.ts";
 import { CcSendStore } from "../src/store/cc-sends.ts";
 import { CcStartStore } from "../src/store/cc-starts.ts";
+import { LocalIdStore } from "../src/store/local-places.ts";
+import { PlaceSettingStore } from "../src/store/place-settings.ts";
 import { TopicMoveStore } from "../src/store/topic-moves.ts";
+import { TOPIC_PIN_MAX, TopicPinStore } from "../src/store/topic-pins.ts";
 import { CLOSE_CONFIRM_NOTICE, webChannelLookup } from "../src/web/routes/channels.ts";
-import { TOPIC_START_DUPLICATE_MS, topicRoutes } from "../src/web/routes/topics.ts";
+import { handPinsOfResult, TOPIC_START_DUPLICATE_MS, topicRoutes } from "../src/web/routes/topics.ts";
 import { createTopicCollector, type TopicRouteDeps } from "../src/web/routes/topics.ts";
 import { WEB_DUPLICATE_WINDOW_MS } from "../src/web/routes/turns.ts";
 import { createWebServer, type WebServer } from "../src/web/server.ts";
@@ -50,6 +56,7 @@ const MIKA: PersonaConfig = {
   id: "mika",
   name: "ミカ",
   discordTokenEnv: "SELF_AGENT_PERSONA_MIKA_DISCORD_TOKEN",
+  surface: "discord",
   promptFile: "/dev/null",
   model: undefined,
   engine: "claude",
@@ -93,7 +100,9 @@ function view(sessionId: string, cwd: string | undefined, overrides: Partial<CcS
  * postFails を true にすると結果の投稿は投げる。waitLog で log の行を待てる。
  * proposals を true にすると右腕の場所を変える確認（topic-proposals.ts）を渡す。確認の行は moves.propose と setMessageId（札が出た印）で足し、期限の判定は proposalClock の時刻。
  * fakeProposals を渡すと、本物の代わりにそれを渡す（proposals より優先）
+ * queued を渡すと、そのチャンネルを順番待ちとする handler.queuedChannels を渡す（無ければ queuedChannels を渡さない）
  * reads を true にすると既読（topic_reads）を渡す。会話の判定は main と同じ webChannelLookup（cc のときだけ Claude Code のチャンネルも通す）
+ * pins を true にするとピン留め（topic_pins）を渡す。会話の判定は reads と同じ
  */
 async function setup(
   t: TestContext,
@@ -108,6 +117,9 @@ async function setup(
     proposals?: boolean;
     fakeProposals?: Pick<TopicProposals, "pendingAll" | "accept" | "keep" | "channelOf">;
     reads?: boolean;
+    pins?: boolean;
+    mode?: boolean;
+    queued?: string[];
   } = {},
 ) {
   const db = tempDb(t);
@@ -188,10 +200,12 @@ async function setup(
     ],
     guildSettings,
     topicSessions,
+    localGateway: new LocalGateway(new LocalIdStore(db)),
   });
   const running = options.running ?? [];
   const handler = {
     runningTurns: (): RunningTurn[] => running.map((channelId) => ({ guildId: GUILD, channelId }) as RunningTurn),
+    ...(options.queued === undefined ? {} : { queuedChannels: (): string[] => [...options.queued!] }),
   };
   // プロジェクトのセッションの許可を探したチャンネル
   const sdkLookups: string[] = [];
@@ -279,19 +293,17 @@ async function setup(
   const waitLog = (match: (line: string) => boolean): Promise<void> =>
     logs.some(match) ? Promise.resolve() : new Promise((resolve) => logWaiters.push({ match, resolve }));
   const allowedGuildIds = options.allowed ?? [GUILD, GUILD_NOT_SET_UP];
-  const reads =
-    options.reads === true
-      ? {
-          store: stores.topicReads,
-          lookup: webChannelLookup({
-            cfg: { allowedGuildIds, personas: [MIKA], publicBaseUrl: undefined },
-            resolveChannel: createChannelResolver({ inboxChannelId: undefined, personas: [MIKA] }, guildSettings, topicSessions),
-            guildSettings,
-            topicSessions,
-            ...(options.cc === true ? { ccChannels: ccStore } : {}),
-          }),
-        }
-      : undefined;
+  const channelLookup = (): ReturnType<typeof webChannelLookup> =>
+    webChannelLookup({
+      cfg: { allowedGuildIds, personas: [MIKA], publicBaseUrl: undefined },
+      resolveChannel: createChannelResolver({ inboxChannelId: undefined, personas: [MIKA] }, guildSettings, topicSessions),
+      guildSettings,
+      topicSessions,
+      ...(options.cc === true ? { ccChannels: ccStore } : {}),
+    });
+  const reads = options.reads === true ? { store: stores.topicReads, lookup: channelLookup() } : undefined;
+  const topicPins = new TopicPinStore(db, () => NOW);
+  const pins = options.pins === true ? { store: topicPins, lookup: channelLookup() } : undefined;
   const routes = topicRoutes({
     cfg: { allowedGuildIds, personas: [MIKA], workspaceDir: workspace },
     guildSettings,
@@ -308,6 +320,11 @@ async function setup(
       ? { cc: { registry, channels: ccStore, permissions, sends, starts, holdSec: 300, questionHoldSec: 900 } }
       : {}),
     ...(reads === undefined ? {} : { reads }),
+    ...(pins === undefined ? {} : { pins }),
+    // 許可のモードの配線（mode のときだけ）。変えた文の投稿は posts に入る
+    ...(options.mode === true
+      ? { mode: { deps: { topicSessions, runningTurns: () => handler.runningTurns(), turnQueue, moves, history, log }, post } }
+      : {}),
     now: () => options.at ?? NOW,
   });
   const server = createWebServer({
@@ -347,6 +364,7 @@ async function setup(
     proposalClock,
     cardEdits,
     topicReads: stores.topicReads,
+    topicPins,
   };
 }
 
@@ -523,6 +541,126 @@ test("web topics: 実行中のターンのあるチャンネルは mark が runn
   assert.equal(general.running, 1);
 });
 
+test("web topics: 順番待ち（queuedChannels）に在り実行中でない話題は queued。入口・Claude Code は queued にならない", async (t) => {
+  const { server } = await setup(t, { cc: true, queued: ["200", "201", "101", "300"], running: ["201"] });
+  const result = await topics(server);
+  assert.equal(byId(result, "ch:200")!.queued, true);
+  assert.equal(byId(result, "ch:201")!.queued, false);
+  assert.equal(byId(result, "ch:101")!.queued, false);
+  assert.equal(byId(result, "ch:300")!.queued, false);
+  assert.equal(byId(result, "ch:204")!.queued, false);
+});
+
+test("web topics: queuedChannels が無ければ queued は全部 false", async (t) => {
+  const { server } = await setup(t, { cc: true });
+  const result = await topics(server);
+  assert.equal(result.topics.length > 0, true);
+  assert.equal(result.topics.every((topic) => topic.queued === false), true);
+});
+
+test("web topics: 右腕が始めた話題は byRightHand。最後の agent の行の終わり方・時間が ended・tookMs で、後に発言が無ければ stopped", async (t) => {
+  const { server, topicSessions, history } = await setup(t);
+  topicSessions.create({ channelId: "206", guildId: GUILD, title: "右腕から", categoryId: "c", origin: "inbox" });
+  history.add({ guildId: GUILD, channelId: "206", kind: "owner", source: "system", text: "始め" });
+  history.add({ guildId: GUILD, channelId: "206", kind: "agent", source: "discord", text: "返事", outcome: "max_turns", durationMs: 120_000 });
+  history.add({ guildId: GUILD, channelId: "206", kind: "notice", source: "system", text: "上限" });
+  const result = await topics(server);
+  const topic = byId(result, "ch:206")!;
+  assert.deepEqual([topic.byRightHand, topic.ended, topic.tookMs, topic.stopped, topic.queued], [true, "max_turns", 120_000, true, false]);
+  // 上限で止まった話題は あなたの番（since は最後の agent の行の時刻。#457 の L1c PR-3）
+  const agentAt = history.list("206", { limit: 10 }).find((row) => row.kind === "agent")!.at;
+  assert.equal(topic.mark, "turn");
+  assert.deepEqual(topic.turn, { kind: "max_turns", summary: "", since: agentAt, expiresAt: null });
+  assert.equal(result.turnIds.includes("ch:206"), true);
+  // last は id・at・kind だけ
+  assert.deepEqual(Object.keys(topic.last!).sort(), ["at", "id", "kind"]);
+  assert.equal(byId(result, "ch:200")!.byRightHand, false);
+  assert.equal(byId(result, "ch:200")!.ended, null);
+  // 後に owner の行が来れば止まっていない（番からも外れる）
+  history.add({ guildId: GUILD, channelId: "206", kind: "owner", source: "discord", text: "続けて" });
+  const after = await topics(server);
+  assert.deepEqual([byId(after, "ch:206")!.stopped, byId(after, "ch:206")!.mark, byId(after, "ch:206")!.turn], [false, null, null]);
+  assert.equal(after.turns, result.turns - 1);
+  assert.equal(after.turnIds.includes("ch:206"), false);
+});
+
+test("web topics: 入口（#tasks）・右腕（#inbox）・Claude Code のチャンネルは、上限・失敗で止まっても あなたの番 が変わらない", async (t) => {
+  const { server, history } = await setup(t, { cc: true });
+  const before = await topics(server);
+  const pick = (result: TopicsResult) => ({
+    tasks: [byId(result, "ch:101")!.mark, byId(result, "ch:101")!.turn],
+    cc: [byId(result, "ch:300")!.mark, byId(result, "ch:300")!.turn],
+    hand: result.rightHands[0]!.turn,
+    turns: result.turns,
+    turnIds: result.turnIds,
+  });
+  for (const [channelId, outcome] of [["101", "max_turns"], ["100", "failed"], ["300", "max_turns"]] as const) {
+    history.add({ guildId: GUILD, channelId, kind: "owner", source: "discord", text: "始め" });
+    history.add({ guildId: GUILD, channelId, kind: "agent", source: "discord", text: "返事", outcome, durationMs: 60_000 });
+  }
+  assert.deepEqual(pick(await topics(server)), pick(before));
+});
+
+test("web topics: 上限で止まった後に区切り（divider）の行が来れば stopped は false。後に notice の行が在るだけなら true のまま", async (t) => {
+  const { server, topicSessions, history } = await setup(t);
+  topicSessions.create({ channelId: "206", guildId: GUILD, title: "区切り", categoryId: "c" });
+  history.add({ guildId: GUILD, channelId: "206", kind: "owner", source: "discord", text: "始め" });
+  history.add({ guildId: GUILD, channelId: "206", kind: "agent", source: "discord", text: "返事", outcome: "max_turns", durationMs: 120_000 });
+  history.add({ guildId: GUILD, channelId: "206", kind: "notice", source: "system", text: "上限" });
+  assert.equal(byId(await topics(server), "ch:206")!.stopped, true);
+  assert.equal(byId(await topics(server), "ch:206")!.mark, "turn");
+  history.add({ guildId: GUILD, channelId: "206", kind: "divider", source: "system", text: "新しい会話" });
+  assert.equal(byId(await topics(server), "ch:206")!.stopped, false);
+  assert.deepEqual([byId(await topics(server), "ch:206")!.mark, byId(await topics(server), "ch:206")!.turn], [null, null]);
+});
+
+test("web topics: 右腕の最後の行が統括のまとめの notice（source system）のときだけ last.lead が true。ほかの notice・agent の行・system でない同じ文・話題の行には lead の鍵が無い", async (t) => {
+  const { server, history } = await setup(t);
+  const text = leadText([{ guildId: GUILD, channelId: "200", durationMs: 240_000, outcome: "done", byRightHand: false, pinged: false }], null);
+  const handLast = async () => (await topics(server)).rightHands[0]!.last!;
+  history.add({ guildId: GUILD, channelId: "100", kind: "agent", source: "discord", text, outcome: "done" });
+  assert.equal(Object.hasOwn(await handLast(), "lead"), false);
+  history.add({ guildId: GUILD, channelId: "100", kind: "notice", source: "system", text: "待ちに移しました" });
+  assert.equal(Object.hasOwn(await handLast(), "lead"), false);
+  history.add({ guildId: GUILD, channelId: "100", kind: "notice", source: "web", text });
+  assert.equal(Object.hasOwn(await handLast(), "lead"), false);
+  const id = history.add({ guildId: GUILD, channelId: "100", kind: "notice", source: "system", text });
+  const last = await handLast();
+  assert.equal(last.lead, true);
+  assert.equal(last.kind, "notice");
+  assert.equal(last.id, id);
+  // 話題の行には付けない（同じ文の notice が最後でも）
+  history.add({ guildId: GUILD, channelId: "200", kind: "notice", source: "system", text });
+  const topic = byId(await topics(server), "ch:200")!;
+  assert.equal(topic.last!.kind, "notice");
+  assert.equal(Object.hasOwn(topic.last!, "lead"), false);
+});
+
+test("web topics: 統括のまとめの notice の後に owner の行・agent の行が来たら、右腕の last.lead は付かない", async (t) => {
+  const { server, history } = await setup(t);
+  const text = leadText([{ guildId: GUILD, channelId: "200", durationMs: 240_000, outcome: "done", byRightHand: false, pinged: false }], null);
+  const handLast = async () => (await topics(server)).rightHands[0]!.last!;
+  history.add({ guildId: GUILD, channelId: "100", kind: "notice", source: "system", text });
+  assert.equal((await handLast()).lead, true);
+  history.add({ guildId: GUILD, channelId: "100", kind: "owner", source: "discord", text: "ありがとう" });
+  assert.equal((await handLast()).kind, "owner");
+  assert.equal(Object.hasOwn(await handLast(), "lead"), false);
+  history.add({ guildId: GUILD, channelId: "100", kind: "agent", source: "discord", text: "どういたしまして", outcome: "done" });
+  assert.equal((await handLast()).kind, "agent");
+  assert.equal(Object.hasOwn(await handLast(), "lead"), false);
+});
+
+test("web topics: 統括のまとめの後に別の notice（まとめでない）が最後に来たら、右腕の last.lead は付かない", async (t) => {
+  const { server, history } = await setup(t);
+  const text = leadText([{ guildId: GUILD, channelId: "200", durationMs: 240_000, outcome: "done", byRightHand: false, pinged: false }], null);
+  const handLast = async () => (await topics(server)).rightHands[0]!.last!;
+  history.add({ guildId: GUILD, channelId: "100", kind: "notice", source: "system", text });
+  assert.equal((await handLast()).lead, true);
+  history.add({ guildId: GUILD, channelId: "100", kind: "notice", source: "system", text: "待ちに移しました" });
+  assert.equal((await handLast()).kind, "notice");
+  assert.equal(Object.hasOwn(await handLast(), "lead"), false);
+});
+
 test("web topics: setUp していないサーバーの行は出ない", async (t) => {
   const { server } = await setup(t, { cc: true });
   const result = await topics(server, "/api/topics?done=general");
@@ -673,6 +811,7 @@ async function startServer(
   const db = tempDb(t);
   const stores = createStores(db, () => NOW);
   const { guildSettings, topicSessions, history } = stores;
+  const placeSettings = new PlaceSettingStore(db, () => NOW);
   if (options.setUp !== false) {
     guildSettings.setChannel(GUILD, "inboxChannelId", "100");
     guildSettings.setChannel(GUILD, "tasksChannelId", "101");
@@ -695,6 +834,7 @@ async function startServer(
     personas: [{ id: "default", name: "default", engine: "claude", runner: {} as AgentRunner, gateway, connected: () => connected.value }],
     guildSettings,
     topicSessions,
+    localGateway: new LocalGateway(new LocalIdStore(db)),
   });
   const allowed = options.allowed ?? [GUILD, GUILD_NOT_SET_UP];
   const logs: string[] = [];
@@ -748,6 +888,7 @@ async function startServer(
                   },
             defaultConnected: () => connected.value,
             ...(options.cc === false ? {} : { projectSessions: { places, ready: () => ready.value } }),
+            placeSettings,
             log,
           },
         }),
@@ -766,7 +907,7 @@ async function startServer(
   });
   await server.start();
   t.after(() => server.close());
-  return { server, gateway, topicSessions, history, ready, connected, submits, next, logs, clock, runner };
+  return { server, gateway, topicSessions, placeSettings, history, ready, connected, submits, next, logs, clock, runner };
 }
 
 /** 作ったチャンネル（createTextChannel の呼び出し）の数 */
@@ -923,6 +1064,39 @@ test("POST /api/topics: 同じ内容を 5 秒以内に 2 回送っても作る�
   assert.deepEqual(await postJson(s.server, "/api/topics", retry), { status: 503, json: { error: "unify_not_ready" } });
   s.ready.value = true;
   assert.equal((await postJson(s.server, "/api/topics", retry)).status, 201);
+});
+
+test("POST /api/topics: model の key で 201・sessions.model が完全な ID。知らない key・空文字は 400 invalid_model、型違いは 400 bad_request で作らない。省略は場所の既定", async (t) => {
+  const s = await startServer(t);
+  const picked = await postJson(s.server, "/api/topics", { place: "general", title: "a", model: "sonnet" });
+  assert.equal(picked.status, 201);
+  assert.equal(s.topicSessions.modelOf(picked.json.channelId as string), "claude-sonnet-5-5");
+  // 201 の json は変えない（PR-3）
+  assert.equal("model" in picked.json, false);
+  assert.equal(s.gateway.sent[0]?.text, welcomeText("a", "General", "claude-sonnet-5-5"));
+  for (const model of ["xxx", ""]) {
+    assert.deepEqual(await postJson(s.server, "/api/topics", { place: "general", title: "b", model }), { status: 400, json: { error: "invalid_model" } });
+  }
+  assert.deepEqual(await postJson(s.server, "/api/topics", { place: "general", title: "b", model: 1 }), { status: 400, json: { error: "bad_request" } });
+  assert.equal(createdCount(s.gateway), 1);
+  // 省略は場所の既定（p:alpha）。既定が無い general は NULL
+  s.placeSettings.set("p:alpha", { label: null, model: "haiku" });
+  const placed = await postJson(s.server, "/api/topics", { place: "p:alpha", title: "c" });
+  assert.equal(s.topicSessions.modelOf(placed.json.channelId as string), "claude-haiku-4-5");
+  const none = await postJson(s.server, "/api/topics", { place: "general", title: "d" });
+  assert.equal(s.topicSessions.modelOf(none.json.channelId as string), undefined);
+});
+
+test("POST /api/topics: 重複よけは model も見る（違えば 2 つ、同じ key なら大文字小文字が違っても 1 つ）", async (t) => {
+  const s = await startServer(t);
+  const body = { place: "general", title: "旅行" };
+  const sonnet = await postJson(s.server, "/api/topics", { ...body, model: "Sonnet" });
+  assert.deepEqual(await postJson(s.server, "/api/topics", { ...body, model: "sonnet" }), sonnet);
+  assert.equal(createdCount(s.gateway), 1);
+  const opus = await postJson(s.server, "/api/topics", { ...body, model: "opus" });
+  assert.equal(opus.status, 201);
+  assert.notEqual(opus.json.channelId, sonnet.json.channelId);
+  assert.equal(createdCount(s.gateway), 2);
 });
 
 test("POST /api/topics: 最初の一言が受け付けられなければ 201 で turn failed", async (t) => {
@@ -1192,6 +1366,7 @@ test("createTopicCollector: 同じ依存で集めて buildTopics した物が GE
     personas: [{ id: "default", name: "default", engine: "claude", runner: {} as AgentRunner, gateway: {} as Gateway, connected: () => true }],
     guildSettings,
     topicSessions,
+    localGateway: new LocalGateway(new LocalIdStore(db)),
   });
   const deps: TopicRouteDeps = {
     cfg: { allowedGuildIds: [GUILD], personas: [], workspaceDir: workspace },
@@ -1228,10 +1403,42 @@ test("createTopicCollector: 同じ依存で集めて buildTopics した物が GE
   t.after(() => server.close());
   const fromRoute = await topics(server);
   const fromCollector = JSON.parse(
-    JSON.stringify({ ...buildTopics(createTopicCollector(deps)(NOW.getTime(), null)), reads: {} }),
+    JSON.stringify({ ...buildTopics(createTopicCollector(deps)(NOW.getTime(), null)), reads: {}, pins: [], pinMax: 0, handPins: [] }),
   ) as TopicsResult;
   assert.deepEqual(fromCollector, fromRoute);
   assert.ok(fromRoute.topics.length >= 4);
+});
+
+test("createTopicCollector: 種の queued は順番待ち（queuedChannels）に在り実行中でないセッションだけ（入口は false）", (t) => {
+  const db = tempDb(t);
+  const { guildSettings, topicSessions, history } = createStores(db, () => NOW);
+  const workspace = realpathSync(tempDir(t));
+  guildSettings.setChannel(GUILD, "inboxChannelId", "100");
+  guildSettings.setChannel(GUILD, "tasksChannelId", "101");
+  topicSessions.create({ channelId: "200", guildId: GUILD, title: "実行中", categoryId: "c" });
+  topicSessions.create({ channelId: "201", guildId: GUILD, title: "待ち", categoryId: "c" });
+  const personas = new PersonaRouter({
+    personas: [{ id: "default", name: "default", engine: "claude", runner: {} as AgentRunner, gateway: {} as Gateway, connected: () => true }],
+    guildSettings,
+    topicSessions,
+    localGateway: new LocalGateway(new LocalIdStore(db)),
+  });
+  const seeds = createTopicCollector({
+    cfg: { allowedGuildIds: [GUILD], personas: [], workspaceDir: workspace },
+    guildSettings,
+    topicSessions,
+    history,
+    personas,
+    handler: {
+      runningTurns: (): RunningTurn[] => [{ guildId: GUILD, channelId: "200" } as RunningTurn],
+      queuedChannels: () => ["100", "101", "200", "201"],
+    },
+    places: { workspaceDir: workspace, protectedDirs: [] },
+    home: "/home/owner",
+    now: () => NOW,
+  })(NOW.getTime(), null).seeds;
+  const queuedOf = (id: string) => seeds.find((item) => item.id === id)?.queued;
+  assert.deepEqual([queuedOf("ch:200"), queuedOf("ch:201"), queuedOf("ch:101")], [false, true, false]);
 });
 
 // ---- 右腕の場所を変える確認（M6e） ----
@@ -1520,4 +1727,340 @@ test("POST /api/topics/ch:<id>/read: 知らない ID でも lastId が 0 なら 
   assert.deepEqual(await postJson(s.server, "/api/topics/ch:999/read", { lastId: 0 }), { status: 400, json: { error: "bad_request" } });
   assert.deepEqual(await postJson(s.server, "/api/topics/ch:200/read", { lastId: 2 ** 53 }), { status: 400, json: { error: "bad_request" } });
   assert.deepEqual(s.topicReads.all(), new Map());
+});
+
+test("★ POST /mode は 3 つ以外で 400、知らないチャンネルで 404、busy・closed・not_project で 409", async (t) => {
+  const s = await setup(t, { mode: true, running: ["205"], allowed: [GUILD] });
+  for (const body of [{}, { mode: 1 }, { mode: "bypassPermissions" }, { mode: "auto" }, { mode: "dontAsk" }, { mode: "PLAN" }, { mode: null }]) {
+    assert.deepEqual(await postJson(s.server, "/api/topics/ch:201/mode", body), { status: 400, json: { error: "bad_request" } }, JSON.stringify(body));
+  }
+  for (const id of ["999", "400", "100"]) {
+    assert.deepEqual(await postJson(s.server, `/api/topics/ch:${id}/mode`, { mode: "plan" }), { status: 404, json: { error: "not_found" } }, id);
+  }
+  // cc:<sessionId> の話題はパスが当たらない
+  assert.equal((await postJson(s.server, `/api/topics/cc:${S3}/mode`, { mode: "plan" })).status, 404);
+  const cases: Array<[string, string]> = [
+    ["205", "busy"],
+    ["202", "closed"],
+    ["200", "not_project"],
+  ];
+  for (const [id, error] of cases) {
+    assert.deepEqual(await postJson(s.server, `/api/topics/ch:${id}/mode`, { mode: "plan" }), { status: 409, json: { error } }, id);
+  }
+  // 枠待ちの発言・場所の付け替え中も busy
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const queued = s.turnQueue.run("201", () => gate);
+  assert.deepEqual(await postJson(s.server, "/api/topics/ch:201/mode", { mode: "plan" }), { status: 409, json: { error: "busy" } });
+  release();
+  await queued;
+  s.moves.start({ channelId: "201", fromDir: "alpha", toDir: "beta", by: "web" });
+  assert.deepEqual(await postJson(s.server, "/api/topics/ch:201/mode", { mode: "plan" }), { status: 409, json: { error: "busy" } });
+  assert.deepEqual(s.posts, []);
+  assert.deepEqual(s.topicSessions.projectDirOf("201"), { projectDir: "alpha", permissionMode: "default" });
+  assert.deepEqual(s.topicSessions.projectDirOf("205"), { projectDir: "beta", permissionMode: "default" });
+});
+
+test("POST /mode: changed で 200 とチャンネルへの投稿 1 通、unchanged は投稿しない", async (t) => {
+  const s = await setup(t, { mode: true });
+  assert.deepEqual(await postJson(s.server, "/api/topics/ch:201/mode", { mode: "acceptEdits" }), { status: 200, json: { result: "changed", mode: "acceptEdits" } });
+  await s.waitPosts(1);
+  assert.deepEqual(s.posts, [{ channelId: "201", text: modeChangedText("acceptEdits") }]);
+  assert.deepEqual(s.topicSessions.projectDirOf("201"), { projectDir: "alpha", permissionMode: "acceptEdits" });
+  assert.deepEqual(await postJson(s.server, "/api/topics/ch:201/mode", { mode: "acceptEdits" }), { status: 200, json: { result: "unchanged", mode: "acceptEdits" } });
+  // plan は 2 行
+  assert.deepEqual(await postJson(s.server, "/api/topics/ch:201/mode", { mode: "plan" }), { status: 200, json: { result: "changed", mode: "plan" } });
+  await s.waitPosts(2);
+  assert.deepEqual(s.posts.at(-1), { channelId: "201", text: `${modeChangedText("plan")}\n${MODE_PLAN_NOTE}` });
+  assert.equal(s.posts.length, 2);
+  assert.ok(s.logs.includes(`Web から許可のモードを変えました（guild=${GUILD}）`));
+  assert.ok(s.logs.every((line) => !line.includes("201") && !line.includes("alpha")), s.logs.join("\n"));
+  // 投稿が投げても 200 のまま（log だけ）
+  s.postFails.value = true;
+  assert.deepEqual(await postJson(s.server, "/api/topics/ch:201/mode", { mode: "default" }), { status: 200, json: { result: "changed", mode: "default" } });
+  await s.waitLog((line) => line.startsWith("許可のモードの変更を Discord に投稿できませんでした"));
+});
+
+test("POST /mode: mode の配線が無ければルートが無い", async (t) => {
+  const s = await setup(t, { move: "cc", general: true });
+  // 201 はプロジェクトのセッションなので、ルートがあれば 200 になる
+  assert.deepEqual(await postJson(s.server, "/api/topics/ch:201/mode", { mode: "plan" }), { status: 404, json: { error: "not_found" } });
+  assert.deepEqual(s.posts, []);
+  assert.deepEqual(s.topicSessions.projectDirOf("201"), { projectDir: "alpha", permissionMode: "default" });
+});
+
+// ---- ピン留め（#507 の P1） ----
+
+async function pinsOf(server: WebServer, path = "/api/topics"): Promise<{ pins: unknown; pinMax: unknown }> {
+  const { status, json } = await getJson(server, path);
+  assert.equal(status, 200);
+  return { pins: json.pins, pinMax: json.pinMax };
+}
+
+/** GET の応答の handPins（#514 の R5） */
+async function handPinsOf(server: WebServer, path = "/api/topics"): Promise<unknown> {
+  const { status, json } = await getJson(server, path);
+  assert.equal(status, 200);
+  return json.handPins;
+}
+
+const pin = (s: Awaited<ReturnType<typeof setup>>, channelId: string, body: unknown) =>
+  postJson(s.server, `/api/topics/ch:${channelId}/pin`, body);
+
+test("web topics: pins を渡さないと GET の pins は [] で pinMax は 0、POST /api/topics/ch:<id>/pin は 404", async (t) => {
+  const s = await setup(t);
+  s.topicPins.add("200");
+  assert.deepEqual(await pinsOf(s.server), { pins: [], pinMax: 0 });
+  assert.deepEqual(await handPinsOf(s.server), []);
+  assert.deepEqual(await pin(s, "201", { on: true }), { status: 404, json: { error: "not_found" } });
+  assert.deepEqual(s.topicPins.all(), ["200"]);
+});
+
+test("GET /api/topics: pins は留めた順の生きている話題（ch: の無い ID）で pinMax は 4。完了・一覧に無い ID・/setup 前のサーバー・右腕は入らない", async (t) => {
+  const s = await setup(t, { pins: true });
+  for (const channelId of ["205", "202", "200", "999", "100", "400", "203"]) s.topicPins.add(channelId);
+  assert.equal(TOPIC_PIN_MAX, 4);
+  assert.deepEqual(await pinsOf(s.server), { pins: ["205", "200", "203"], pinMax: 4 });
+  // 完了・右腕などの行は消さない
+  assert.deepEqual(s.topicPins.all(), ["205", "202", "200", "999", "100", "400", "203"]);
+});
+
+test("GET /api/topics: done=<群> 付きでも完了の話題は pins に入らない", async (t) => {
+  const s = await setup(t, { pins: true });
+  s.topicPins.add("202");
+  s.topicPins.add("200");
+  const withDone = await topics(s.server, "/api/topics?done=general");
+  assert.equal(byId(withDone, "ch:202")?.state, "done");
+  assert.deepEqual(await pinsOf(s.server, "/api/topics?done=general"), { pins: ["200"], pinMax: 4 });
+});
+
+test("GET /api/topics: 上限を越えて生きている物が在っても切らずに全部返す", async (t) => {
+  const s = await setup(t, { pins: true });
+  for (const channelId of ["200", "201", "203", "204", "205"]) s.topicPins.add(channelId);
+  assert.deepEqual(await pinsOf(s.server), { pins: ["200", "201", "203", "204", "205"], pinMax: 4 });
+});
+
+test("POST /api/topics/ch:<id>/pin: on: true で留め、返事は書いた後の pins（留めた順）と pinMax。on: false で外す", async (t) => {
+  const s = await setup(t, { pins: true });
+  assert.deepEqual(await pin(s, "205", { on: true }), { status: 200, json: { pins: ["205"], pinMax: 4, handPins: [] } });
+  assert.deepEqual(await pin(s, "200", { on: true }), { status: 200, json: { pins: ["205", "200"], pinMax: 4, handPins: [] } });
+  assert.deepEqual(await pin(s, "205", { on: false }), { status: 200, json: { pins: ["200"], pinMax: 4, handPins: [] } });
+  assert.deepEqual(await pin(s, "205", { on: true }), { status: 200, json: { pins: ["200", "205"], pinMax: 4, handPins: [] } });
+  assert.deepEqual(await pinsOf(s.server), { pins: ["200", "205"], pinMax: 4 });
+});
+
+test("POST /api/topics/ch:<id>/pin: on が真偽値でない・本文なしは 400 で、何も変えない", async (t) => {
+  const s = await setup(t, { pins: true });
+  for (const body of [{}, { on: "true" }, { on: 1 }, { on: null }, undefined]) {
+    assert.deepEqual(await pin(s, "200", body), { status: 400, json: { error: "bad_request" } }, JSON.stringify(body));
+  }
+  // 知らない ID でも 400 を先に見る
+  assert.deepEqual(await pin(s, "999", { on: "x" }), { status: 400, json: { error: "bad_request" } });
+  assert.deepEqual(s.topicPins.all(), []);
+});
+
+test("POST /api/topics/ch:<id>/pin: 引けない（知らない ID・/setup 前のサーバー・削除済み）・一覧に無い（終わった Claude Code のチャンネル）・完了の話題は 404 で、留めない", async (t) => {
+  const s = await setup(t, { pins: true, cc: true });
+  s.topicSessions.create({ channelId: "206", guildId: GUILD, title: "消した話", categoryId: "c" });
+  s.topicSessions.markDeleted("206");
+  for (const channelId of ["999", "400", "206", "301", "202"]) {
+    assert.deepEqual(await pin(s, channelId, { on: true }), { status: 404, json: { error: "not_found" } }, channelId);
+  }
+  assert.deepEqual(await postJson(s.server, `/api/topics/cc:${S1}/pin`, { on: true }), { status: 404, json: { error: "not_found" } });
+  assert.deepEqual(s.topicPins.all(), []);
+});
+
+test("POST /api/topics/ch:<id>/pin: 右腕（#inbox）は 200 で留め、handPins に出て pins には出ない。on: false で外す。GET にも handPins（#514 の R5）", async (t) => {
+  const s = await setup(t, { pins: true });
+  assert.deepEqual(await handPinsOf(s.server), []);
+  assert.deepEqual(await pin(s, "100", { on: true }), { status: 200, json: { pins: [], pinMax: 4, handPins: ["100"] } });
+  assert.deepEqual(s.topicPins.all(), ["100"]);
+  assert.deepEqual(await pinsOf(s.server), { pins: [], pinMax: 4 });
+  assert.deepEqual(await handPinsOf(s.server), ["100"]);
+  // 2 回留めても表の行は 1 つ
+  assert.deepEqual(await pin(s, "100", { on: true }), { status: 200, json: { pins: [], pinMax: 4, handPins: ["100"] } });
+  assert.deepEqual(s.topicPins.all(), ["100"]);
+  assert.deepEqual(await pin(s, "100", { on: false }), { status: 200, json: { pins: [], pinMax: 4, handPins: [] } });
+  assert.deepEqual(s.topicPins.all(), []);
+  assert.deepEqual(await handPinsOf(s.server), []);
+});
+
+test("POST /api/topics/ch:<id>/pin: 右腕は上限の外。話題を 4 つ留めた後でも 200、右腕を留めた後でも話題を 4 つ留められ 5 つ目は 409（#514 の R5）", async (t) => {
+  const s = await setup(t, { pins: true });
+  for (const channelId of ["200", "201", "203", "205"]) {
+    assert.equal((await pin(s, channelId, { on: true })).status, 200, channelId);
+  }
+  assert.deepEqual(await pin(s, "100", { on: true }), {
+    status: 200,
+    json: { pins: ["200", "201", "203", "205"], pinMax: 4, handPins: ["100"] },
+  });
+  assert.deepEqual(await pin(s, "204", { on: true }), { status: 409, json: { error: "pin_limit", max: 4 } });
+
+  const u = await setup(t, { pins: true });
+  assert.equal((await pin(u, "100", { on: true })).status, 200);
+  for (const channelId of ["200", "201", "203", "205"]) {
+    assert.equal((await pin(u, channelId, { on: true })).status, 200, channelId);
+  }
+  assert.deepEqual(await pin(u, "204", { on: true }), { status: 409, json: { error: "pin_limit", max: 4 } });
+  assert.deepEqual(await pinsOf(u.server), { pins: ["200", "201", "203", "205"], pinMax: 4 });
+  assert.deepEqual(await handPinsOf(u.server), ["100"]);
+  assert.deepEqual(u.topicPins.all(), ["100", "200", "201", "203", "205"]);
+});
+
+test("handPinsOfResult: 表の順の、応答の右腕に在る channelId だけ。話題・右腕でも話題でもない ID は出ない（#514 の R5）", async (t) => {
+  const s = await setup(t, { pins: true });
+  const result = await topics(s.server);
+  assert.ok(result.rightHands.some((hand) => hand.id === "ch:100"));
+  assert.deepEqual(handPinsOfResult(result, ["999", "200", "100", "400"]), ["100"]);
+  assert.deepEqual(handPinsOfResult(result, ["999", "200", "400"]), []);
+  // GET でも同じ（表に右腕でも話題でもない行が残っていても出ない）
+  for (const channelId of ["999", "200", "100", "400"]) s.topicPins.add(channelId);
+  assert.deepEqual(await handPinsOf(s.server), ["100"]);
+  assert.deepEqual(await pinsOf(s.server), { pins: ["200"], pinMax: 4 });
+});
+
+test("POST /api/topics/ch:<id>/pin: #inbox が替わると古い右腕の行は handPins に出ず、on: true は 404・on: false は 200 で消える。新しい右腕は留められる（#514 の R5）", async (t) => {
+  const s = await setup(t, { pins: true });
+  assert.equal((await pin(s, "100", { on: true })).status, 200);
+  s.guildSettings.setChannel(GUILD, "inboxChannelId", "110");
+  assert.deepEqual(await handPinsOf(s.server), []);
+  assert.deepEqual(s.topicPins.all(), ["100"]);
+  assert.deepEqual(await pin(s, "100", { on: true }), { status: 404, json: { error: "not_found" } });
+  assert.deepEqual(await pin(s, "100", { on: false }), { status: 200, json: { pins: [], pinMax: 4, handPins: [] } });
+  assert.deepEqual(s.topicPins.all(), []);
+  assert.deepEqual(await pin(s, "110", { on: true }), { status: 200, json: { pins: [], pinMax: 4, handPins: ["110"] } });
+});
+
+test("GET /api/topics: 右腕を留めても応答の topics・rightHands などは変わらない（pins・handPins の外。#514 の R5）", async (t) => {
+  const s = await setup(t, { pins: true });
+  const { pins: _beforePins, handPins: _beforeHand, ...before } = (await getJson(s.server, "/api/topics")).json;
+  assert.equal((await pin(s, "100", { on: true })).status, 200);
+  const { pins: _afterPins, handPins: afterHand, ...after } = (await getJson(s.server, "/api/topics")).json;
+  assert.deepEqual(afterHand, ["100"]);
+  assert.deepEqual(after, before);
+  assert.equal((after.topics as Topic[]).some((topic) => topic.id === "ch:100"), false);
+});
+
+test("GET /api/topics: 右腕が 2 つ（サーバーが 2 つ）なら handPins は表の順（rightHands の順でない。#514 の R5）", async (t) => {
+  const s = await setup(t, { pins: true });
+  s.guildSettings.setChannel(GUILD_NOT_SET_UP, "inboxChannelId", "500");
+  const result = await topics(s.server);
+  assert.deepEqual(
+    result.rightHands.map((hand) => hand.id),
+    ["ch:100", "ch:500"],
+  );
+  assert.deepEqual(await pin(s, "500", { on: true }), { status: 200, json: { pins: [], pinMax: 4, handPins: ["500"] } });
+  assert.deepEqual(await pin(s, "100", { on: true }), { status: 200, json: { pins: [], pinMax: 4, handPins: ["500", "100"] } });
+  assert.deepEqual(await handPinsOf(s.server), ["500", "100"]);
+});
+
+test("POST /api/topics/ch:<id>/pin: 生きている留めた話題が 4 つなら 5 つ目は 409 pin_limit。完了した留めた話題は数に入らない", async (t) => {
+  const s = await setup(t, { pins: true });
+  // 完了した話題の行（数えない）
+  s.topicPins.add("202");
+  for (const channelId of ["200", "201", "203", "205"]) {
+    assert.equal((await pin(s, channelId, { on: true })).status, 200, channelId);
+  }
+  assert.deepEqual(await pin(s, "204", { on: true }), { status: 409, json: { error: "pin_limit", max: 4 } });
+  assert.deepEqual(s.topicPins.all(), ["202", "200", "201", "203", "205"]);
+  // もう留めてある物は上限でも 200 で、何も変えない
+  assert.deepEqual(await pin(s, "201", { on: true }), { status: 200, json: { pins: ["200", "201", "203", "205"], pinMax: 4, handPins: [] } });
+  // 1 つ外せば留められる
+  assert.equal((await pin(s, "200", { on: false })).status, 200);
+  assert.deepEqual(await pin(s, "204", { on: true }), { status: 200, json: { pins: ["201", "203", "205", "204"], pinMax: 4, handPins: [] } });
+});
+
+test("POST /api/topics/ch:<id>/pin: 冪等。同じ on: true を 2 回でも 1 つで順も変わらず、留めていない物・引けない物への on: false は 200", async (t) => {
+  const s = await setup(t, { pins: true });
+  await pin(s, "200", { on: true });
+  await pin(s, "201", { on: true });
+  assert.deepEqual(await pin(s, "200", { on: true }), { status: 200, json: { pins: ["200", "201"], pinMax: 4, handPins: [] } });
+  assert.deepEqual(s.topicPins.all(), ["200", "201"]);
+  assert.deepEqual(await pin(s, "203", { on: false }), { status: 200, json: { pins: ["200", "201"], pinMax: 4, handPins: [] } });
+  assert.deepEqual(await pin(s, "999", { on: false }), { status: 200, json: { pins: ["200", "201"], pinMax: 4, handPins: [] } });
+  assert.deepEqual(s.topicPins.all(), ["200", "201"]);
+});
+
+/** 進行中の話題を count 件足す（時刻は setup と同じ NOW なので、同じ時刻の並びは channel_id の昇順。"1000" からの ID は "200" より前に並ぶ） */
+function addActive(s: Awaited<ReturnType<typeof setup>>, count: number): string[] {
+  const ids = Array.from({ length: count }, (_, index) => String(1000 + index));
+  for (const channelId of ids) s.topicSessions.create({ channelId, guildId: GUILD, title: `足した話 ${channelId}`, categoryId: "c" });
+  return ids;
+}
+
+test("GET /api/topics: 留めた話題は件数の上限（進行中 25）の外でも pins と topics に入る。留めていない上限の外の話題は今までどおり無い", async (t) => {
+  const s = await setup(t, { pins: true });
+  assert.equal((await pin(s, "200", { on: true })).status, 200);
+  addActive(s, 30);
+  // "200" は進行中の 26 件目以降（一覧の走査の外）
+  const scanned = s.topicSessions.listByState(GUILD, "active", 25).map((item) => item.channelId);
+  assert.equal(scanned.length, 25);
+  assert.ok(!scanned.includes("200"));
+  assert.deepEqual(await pinsOf(s.server), { pins: ["200"], pinMax: 4 });
+  const result = await topics(s.server);
+  assert.equal(byId(result, "ch:200")?.state, "active");
+  // 留めていない 26 件目以降は出ない
+  for (const id of ["ch:1025", "ch:1029", "ch:201", "ch:204", "ch:205"]) assert.equal(byId(result, id), undefined, id);
+});
+
+test("POST /api/topics/ch:<id>/pin: 留めた 4 つが件数の上限の外に落ちても数に入り、5 つ目は 409 pin_limit", async (t) => {
+  const s = await setup(t, { pins: true });
+  for (const channelId of ["200", "201", "203", "205"]) {
+    assert.equal((await pin(s, channelId, { on: true })).status, 200, channelId);
+  }
+  addActive(s, 30);
+  assert.deepEqual(await pinsOf(s.server), { pins: ["200", "201", "203", "205"], pinMax: 4 });
+  assert.deepEqual(await pin(s, "1000", { on: true }), { status: 409, json: { error: "pin_limit", max: 4 } });
+  assert.deepEqual(s.topicPins.all(), ["200", "201", "203", "205"]);
+});
+
+test("POST /api/topics/ch:<id>/pin: 件数の上限の外の留めていない話題への on: true は今までどおり 404", async (t) => {
+  const s = await setup(t, { pins: true });
+  addActive(s, 30);
+  assert.deepEqual(await pin(s, "204", { on: true }), { status: 404, json: { error: "not_found" } });
+  assert.deepEqual(s.topicPins.all(), []);
+});
+
+test("POST /api/topics/ch:<id>/pin: 留め済みで完了した話題への on: true は 404 で pins に無く、行は残る。進行中に戻すと pins に戻る", async (t) => {
+  const s = await setup(t, { pins: true });
+  assert.equal((await pin(s, "200", { on: true })).status, 200);
+  s.topicSessions.close("200", "要約");
+  assert.deepEqual(await pin(s, "200", { on: true }), { status: 404, json: { error: "not_found" } });
+  assert.deepEqual(await pinsOf(s.server), { pins: [], pinMax: 4 });
+  assert.deepEqual(s.topicPins.all(), ["200"]);
+  s.topicSessions.setActive("200");
+  assert.deepEqual(await pinsOf(s.server), { pins: ["200"], pinMax: 4 });
+  assert.deepEqual(s.topicPins.all(), ["200"]);
+});
+
+test("POST /api/topics/ch:<id>/pin: #tasks・足した人格の入口・生きている Claude Code のチャンネルは留められる", async (t) => {
+  const s = await setup(t, { pins: true, cc: true });
+  assert.deepEqual(await pin(s, "101", { on: true }), { status: 200, json: { pins: ["101"], pinMax: 4, handPins: [] } });
+  assert.deepEqual(await pin(s, "102", { on: true }), { status: 200, json: { pins: ["101", "102"], pinMax: 4, handPins: [] } });
+  assert.deepEqual(await pin(s, "300", { on: true }), { status: 200, json: { pins: ["101", "102", "300"], pinMax: 4, handPins: [] } });
+  assert.deepEqual(await pinsOf(s.server), { pins: ["101", "102", "300"], pinMax: 4 });
+});
+
+test("GET /api/topics: ほかのサーバーのセッション・削除済み・走査の外の完了の話題を留めた行がストアに在っても、pins にも topics にも出ない", async (t) => {
+  const s = await setup(t, { pins: true });
+  s.topicSessions.create({ channelId: "206", guildId: GUILD, title: "消した話", categoryId: "c" });
+  s.topicSessions.markDeleted("206");
+  // 完了の走査（新しい順に 200 件）の外に落ちる完了の話題 "207"（同じ時刻の並びは channel_id の昇順）
+  s.topicSessions.create({ channelId: "207", guildId: GUILD, title: "前に終わった話", categoryId: "c" });
+  s.topicSessions.close("207", "要約");
+  for (let index = 0; index < 200; index++) {
+    const channelId = String(1000 + index);
+    s.topicSessions.create({ channelId, guildId: GUILD, title: `終わった話 ${channelId}`, categoryId: "c" });
+    s.topicSessions.close(channelId, "要約");
+  }
+  assert.ok(!s.topicSessions.listByState(GUILD, "done", 200).some((item) => item.channelId === "207"));
+  for (const channelId of ["400", "206", "207"]) s.topicPins.add(channelId);
+  assert.deepEqual(await pinsOf(s.server), { pins: [], pinMax: 4 });
+  for (const path of ["/api/topics", "/api/topics?done=general"]) {
+    const result = await topics(s.server, path);
+    for (const id of ["ch:400", "ch:206", "ch:207"]) assert.equal(byId(result, id), undefined, `${path} ${id}`);
+    // 完了の数も走査の 200 件のまま（留めた "207" を足さない）
+    assert.equal(result.groups.find((group) => group.key === "general")?.done, 200, path);
+  }
+  assert.deepEqual(s.topicPins.all(), ["400", "206", "207"]);
 });

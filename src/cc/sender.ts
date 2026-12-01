@@ -2,7 +2,7 @@
 // cc_sends に queued で積み、待ち行列（起動後は CC_SEND_RETRY_MS ごと。積んだときはすぐ）が古い順に 1 件ずつ試す（アプリ全体で同時に 1 つ）。
 // SDK のツール cc_send（CC7）は propose で Discord の確認待ち（awaiting_confirm）の行を作り、[送る]（confirm）で queued にする。
 // 試すたびに一覧（registry）の pid から送り先のペインを引き直し（祖先の関係で当たったものだけ。前面が claude かは見ず、not_claude は待つ（#284）。panes.ts の
-// findSendablePane）、probePaneState が idle（2 回）のときだけ load-buffer → paste-buffer -p -d → 0.5 秒後に pasteLanded → Enter → 2 秒後に確かめる。
+// findSendablePane。前面が claude かは名前か、claude の pid がペインの端末と同じ端末の前面の組に居るか（frontOf。#502）で probePaneState が見分ける）、probePaneState が idle（2 回）のときだけ load-buffer → paste-buffer -p -d → 0.5 秒後に pasteLanded → Enter → 2 秒後に確かめる。
 // 貼れたか確かめられなければ Enter を押さず unconfirmed（やり直さない）。複数行が 1 行目で送信されたように見えるのが別の送信で
 // CC_MULTILINE_DETECT_LIMIT 回続いたら cc_state.multiline_ok を false にして #system に 1 行、以後は改行を空白に置き換えて送る
 // （戻すのは npm run cc-dry-run -- --reset-multiline）。idle でなければ積んだまま待ち、SELF_AGENT_CC_SEND_WAIT_MIN 分で gave_up。
@@ -24,7 +24,7 @@ import { CC_PROMPT_MAX_CHARS, type CcSessionStore, headChars } from "../store/cc
 import { classifyScreen, pasteCleared, pasteLanded, pasteSubmittedEarly, probePaneState } from "../tmux/pane-state.ts";
 import type { Tmux } from "../tmux/tmux.ts";
 import type { CcHookEvent } from "./hook-server.ts";
-import { sessionOnStartedPane, type CcPaneResolver } from "./panes.ts";
+import { sessionOnStartedPane, type CcPaneResolver, type ForegroundReader } from "./panes.ts";
 import type { CcRegistry, CcTimers } from "./registry.ts";
 
 /** 送る本文の上限（コードポイント。§3.2。Web の composer は 2,000 字で止める） */
@@ -87,7 +87,10 @@ export const CC_MULTILINE_OFF_NOTICE =
 /** submit の結果。channelId は送り先のセッションの開いている Claude Code のチャンネル（あれば。返事はそこに出る） */
 export type CcSubmitResult =
   | { ok: true; send: CcSendRow; duplicate: boolean; channelId?: string }
-  | { ok: false; reason: "not_found" | "already_queued" | "queue_full" | "not_in_tmux" | "not_claude" | "no_server" | "tmux_failed" | "stopped" };
+  | {
+      ok: false;
+      reason: "not_found" | "already_queued" | "queue_full" | "not_in_tmux" | "not_claude" | "no_server" | "tmux_failed" | "stopped" | "taking_over";
+    };
 
 /** Claude Code のチャンネル（cc/channels.ts。CC11）に渡すもの。どれも投げても送信の処理は止めない */
 export type CcSenderChannels = {
@@ -108,15 +111,17 @@ export type CcCancelResult = "cancelled" | "not_found" | "stale";
 export type CcTargetFailure = "not_found" | "not_in_tmux" | "not_claude" | "no_server" | "tmux_failed" | "stopped";
 
 /** Discord の確認待ちの送信を作った結果（cc_send。CC7） */
-export type CcProposeResult = { ok: true; send: CcSendRow } | { ok: false; reason: CcTargetFailure | "already_queued" };
+export type CcProposeResult = { ok: true; send: CcSendRow } | { ok: false; reason: CcTargetFailure | "already_queued" | "taking_over" };
 
-/** [送る] の結果（queued にした・行が無い・確認待ちでない） */
-export type CcConfirmResult = "queued" | "not_found" | "stale";
+/** [送る] の結果（queued にした・行が無い・確認待ちでない・取り込みの途中（docs/plan/takeover.md §3.2。確認待ちのまま）） */
+export type CcConfirmResult = "queued" | "not_found" | "stale" | "taking_over";
 
 export type CcSenderDeps = {
   cfg: Pick<Config, "ccSendWaitMin" | "allowedGuildIds">;
   registry: Pick<CcRegistry, "snapshot">;
   panes: Pick<CcPaneResolver, "lookup">;
+  /** claude の pid がペインの端末と同じ端末の前面のプロセスの組に居るか（panes.ts の procForeground。#502）。分からなければ名前（pane_current_command）だけで見分ける */
+  frontOf: ForegroundReader;
   tmux: Pick<Tmux, "listPanes" | "listClients" | "capturePane" | "loadBuffer" | "pasteBuffer" | "deleteBuffer" | "sendEnter">;
   sends: Pick<
     CcSendStore,
@@ -146,6 +151,11 @@ export type CcSenderDeps = {
   onFinished?: (row: CcSendRow) => void;
   /** Claude Code のチャンネル（CC11。SELF_AGENT_CC=1 のときだけ）。無ければチャンネルには何もしない */
   channels?: CcSenderChannels;
+  /**
+   * そのセッションに running の取り込みがあるか（docs/plan/takeover.md §3.2。cc/takeover.ts の holds）。true なら submit・propose・confirm は
+   * taking_over で断り、待ち行列は届けずに queued のまま残す。無ければ見ない
+   */
+  holds?: (sessionId: string) => boolean;
   now: () => Date;
   /** 既定は timers/promises の setTimeout */
   sleep?: (ms: number) => Promise<void>;
@@ -245,6 +255,7 @@ export class CcSender {
     const checked = await this.checkTarget(input.sessionId);
     if (checked !== undefined) return { ok: false, reason: checked };
     // ここから行を作るまで await しない（同時に来た 2 つの要求でも二重に積まない）
+    if (this.deps.holds?.(input.sessionId) === true) return { ok: false, reason: "taking_over" };
     const same = sends.findRecentSame(input.sessionId, input.text, new Date(now().getTime() - CC_SEND_DUPLICATE_MS));
     if (same !== undefined) return { ok: true, send: same, duplicate: true };
     if (input.origin === "discord") {
@@ -303,6 +314,7 @@ export class CcSender {
     const checked = await this.checkTarget(input.sessionId);
     if (checked !== undefined) return { ok: false, reason: checked };
     // ここから行を作るまで await しない
+    if (this.deps.holds?.(input.sessionId) === true) return { ok: false, reason: "taking_over" };
     if (this.deps.sends.activeFor(input.sessionId) !== undefined) return { ok: false, reason: "already_queued" };
     const send = this.deps.sends.add({
       sessionId: input.sessionId,
@@ -314,9 +326,11 @@ export class CcSender {
     return { ok: true, send };
   }
 
-  /** [送る]: 確認待ちの送信を queued にする（待ち行列を回すのは呼び出し側の kick）。確認待ちでなければ stale */
+  /** [送る]: 確認待ちの送信を queued にする（待ち行列を回すのは呼び出し側の kick）。確認待ちでなければ stale、取り込みの途中なら taking_over（変えない） */
   confirm(id: number): CcConfirmResult {
-    if (this.deps.sends.get(id) === undefined) return "not_found";
+    const row = this.deps.sends.get(id);
+    if (row === undefined) return "not_found";
+    if (row.sessionId !== null && this.deps.holds?.(row.sessionId) === true) return "taking_over";
     if (!this.deps.sends.confirm(id)) return "stale";
     this.deps.log(`Claude Code: 送りました（#${id}、queued）`);
     return "queued";
@@ -462,6 +476,8 @@ export class CcSender {
     const { registry, panes, sends, tmux, now } = this.deps;
     const row = sends.get(id);
     if (row === undefined || row.state !== "queued") return;
+    // 取り込みの途中は届けない（queued のまま。docs/plan/takeover.md §3.2）
+    if (row.sessionId !== null && this.deps.holds?.(row.sessionId) === true) return;
     if (row.sessionId === null && row.paneId === null) {
       this.fail(id, "gone");
       return;
@@ -495,13 +511,24 @@ export class CcSender {
         return;
       }
       sends.bindSession(id, view.sessionId);
+      // 結びついたセッションが取り込みの途中なら届けない（queued のまま）
+      if (this.deps.holds?.(view.sessionId) === true) return;
     }
     const target = lookup.sendable({ pid: view.pid, tmux: view.tmux });
     if (!target.ok) {
       this.fail(id, target.reason);
       return;
     }
-    const probe = await probePaneState({ tmux, paneId: target.pane.paneId, now: () => now().getTime(), sleep: this.sleep });
+    const { frontOf } = this.deps;
+    const pid = view.pid;
+    const panePid = target.pane.panePid;
+    const probe = await probePaneState({
+      tmux,
+      paneId: target.pane.paneId,
+      now: () => now().getTime(),
+      sleep: this.sleep,
+      front: () => frontOf(pid, panePid),
+    });
     if (!probe.ok) {
       sends.noteAttempt(id, probe.reason);
       return;
@@ -510,7 +537,7 @@ export class CcSender {
       this.fail(id, probe.state);
       return;
     }
-    // not_claude（前面が claude でない）は、pid のたどりで claude が生きていると分かっているので作業中と同じく待つ（#284）。
+    // not_claude（名前が claude でなく、claude の pid も前面の組に居ない。#502）は、pid のたどりで claude が生きていると分かっているので作業中と同じく待つ（#284）。
     // 貼るのは idle（前面が claude で入力待ち）のときだけ
     if (probe.state !== "idle") {
       sends.noteAttempt(id, probe.state);

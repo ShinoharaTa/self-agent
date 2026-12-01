@@ -1,6 +1,6 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { CcPaneResolver } from "../src/cc/panes.ts";
+import { CcPaneResolver, type ForegroundReader } from "../src/cc/panes.ts";
 import type { CcSessionView, CcSnapshot } from "../src/cc/registry.ts";
 import {
   CC_ENTER_CHECK_DELAY_MS,
@@ -69,9 +69,9 @@ type Phase = "before" | "pasted" | "entered";
 
 /**
  * 本物の CcSender・CcPaneResolver・createTmux（偽の execFile）・一時 SQLite。claude（S1 の pid 500）の親 400 が %1 の pane_pid。
- * capture-pane は phase（貼る前・貼った後・Enter の後）ごとに screens の画面を返す
+ * capture-pane は phase（貼る前・貼った後・Enter の後）ごとに screens の画面を返す。frontOf は前面の組の見分け（#502。既定は分からない = undefined）
  */
-function setup(t: TestContext) {
+function setup(t: TestContext, options: { frontOf?: ForegroundReader } = {}) {
   const db = tempDb(t);
   const clock = { now: BASE };
   const now = (): Date => new Date(clock.now);
@@ -120,10 +120,13 @@ function setup(t: TestContext) {
   const settled: Array<[number, string]> = [];
   /** sleep の中で呼ぶもの（Enter の後の確かめの待ちの間に hook の事象を入れる） */
   const hooks: { onSleep?: (ms: number) => void } = {};
+  /** 取り込みの途中のセッション（holds。docs/plan/takeover.md §3.2） */
+  const held = new Set<string>();
   const sender = new CcSender({
     cfg: { ccSendWaitMin: 120, allowedGuildIds: ["g1", "g2"] },
     registry,
     panes,
+    frontOf: options.frontOf ?? (() => undefined),
     tmux,
     sends,
     sessions,
@@ -143,11 +146,12 @@ function setup(t: TestContext) {
       settled: (row) => void settled.push([row.id, row.state]),
       dialog: () => undefined,
     },
+    holds: (sessionId) => held.has(sessionId),
     log: (message) => logs.push(message),
   });
   /** 送り込みの操作（load・paste・Enter）だけ */
   const actions = () => commands.filter((args) => ["load-buffer", "paste-buffer", "send-keys"].includes(args[0]!)).map((args) => args[0]);
-  return { db, clock, sends, sessions, env, commands, inputs, snapshot, sender, notices, logs, sleeps, actions, finished, settled, hooks };
+  return { db, clock, sends, sessions, env, commands, inputs, snapshot, sender, notices, logs, sleeps, actions, finished, settled, hooks, held };
 }
 
 /** 貼った文字が入力欄に見える画面 */
@@ -295,6 +299,42 @@ test("前面が claude でないペイン（コマンド実行中）には積ん
   await sender.idle();
   assert.equal(sends.get(result.send.id)?.state, "delivered");
   assert.ok(actions().length > 0);
+});
+
+test("名前が bash のペインでも、claude の pid が前面の組に居れば（frontOf が true）入力待ちで貼って delivered（包みの bash の起動の形。#502）", async (t) => {
+  const asked: Array<[number, number]> = [];
+  const { env, sender, sends, actions, commands } = setup(t, {
+    frontOf: (pid, panePid) => {
+      asked.push([pid, panePid]);
+      return true;
+    },
+  });
+  env.panes = [paneLine("%1", 400, "bash"), paneLine("%2", 410)].join("\n");
+  env.screens.pasted = shown("包みの中へ");
+  const result = await sender.submit({ sessionId: S1, text: "包みの中へ", origin: "web" });
+  assert.ok(result.ok);
+  await sender.idle();
+  const row = sends.get(result.send.id)!;
+  assert.deepEqual([row.state, row.paneId], ["delivered", "%1"]);
+  assert.deepEqual(actions(), ["load-buffer", "paste-buffer", "send-keys"]);
+  assert.ok(commands.some((args) => args.join(" ") === "send-keys -t %1 Enter"));
+  // 読むのはそのセッション（S1）の claude の pid とそのペイン（%1）の pane_pid で、撮るたびに読む
+  assert.deepEqual(asked, [
+    [500, 400],
+    [500, 400],
+  ]);
+});
+
+test("名前が bash のペインで frontOf が false・無しなら、今までどおり積んで待つ（not_claude。#284・#502）", async (t) => {
+  for (const frontOf of [(): boolean => false, (): undefined => undefined, undefined]) {
+    const { env, sender, sends, actions } = setup(t, { frontOf });
+    env.panes = [paneLine("%1", 400, "bash"), paneLine("%2", 410)].join("\n");
+    const result = await sender.submit({ sessionId: S1, text: "後で", origin: "web" });
+    assert.ok(result.ok);
+    await sender.idle();
+    assert.deepEqual([sends.get(result.send.id)?.state, sends.get(result.send.id)?.lastPaneState], ["queued", "not_claude"]);
+    assert.deepEqual(actions(), []);
+  }
 });
 
 test("積んだ後に送り先が一覧から消えたら failed にして送らない（前面が claude でないだけなら待つ）", async (t) => {
@@ -610,4 +650,49 @@ test("onFinished: 届けたら delivered の行（返事の印は waiting）を�
   assert.ok(second.ok);
   await sender.idle();
   assert.deepEqual(finished.at(-1) && [finished.at(-1)!.id, finished.at(-1)!.state, finished.at(-1)!.replyState], [second.send.id, "unconfirmed", "waiting"]);
+});
+
+test("取り込みの途中（holds）: submit・propose・[送る] は taking_over で行を変えず、queued は届けずに残す", async (t) => {
+  const { sender, sends, held, actions } = setup(t);
+  const proposed = await sender.propose({ sessionId: S1, text: "確認待ち", channelId: "c1" });
+  assert.ok(proposed.ok);
+  held.add(S1);
+  assert.deepEqual(await sender.submit({ sessionId: S1, text: "送る", origin: "web" }), { ok: false, reason: "taking_over" });
+  assert.deepEqual(await sender.submit({ sessionId: S1, text: "発言", origin: "discord", channelId: "c1", messageId: "m1" }), {
+    ok: false,
+    reason: "taking_over",
+  });
+  assert.deepEqual(await sender.propose({ sessionId: S1, text: "別", channelId: "c1" }), { ok: false, reason: "taking_over" });
+  assert.equal(sender.confirm(proposed.send.id), "taking_over");
+  assert.equal(sends.get(proposed.send.id)?.state, "awaiting_confirm");
+  // 別のセッションは今までどおり
+  const other = await sender.submit({ sessionId: S2, text: "S2 へ", origin: "web" });
+  assert.ok(other.ok);
+  await sender.idle();
+  // 取り込みの前に積んだ queued は届けない（queued のまま）
+  held.delete(S1);
+  assert.equal(sender.confirm(proposed.send.id), "queued");
+  held.add(S1);
+  const before = actions().length;
+  await sender.kick();
+  assert.equal(sends.get(proposed.send.id)?.state, "queued");
+  assert.equal(actions().length, before);
+  held.delete(S1);
+  await sender.kick();
+  // 終わったら貼る
+  assert.notEqual(sends.get(proposed.send.id)?.state, "queued");
+  assert.ok(actions().length > before);
+});
+
+test("ペイン宛ての送信（起動の最初の指示）: 結びついたセッションが取り込みの途中なら届けずに queued のまま", async (t) => {
+  const { sender, sends, held, actions } = setup(t);
+  const row = sends.add({ sessionId: null, paneId: "%1", startDir: "/w/a", text: "最初の指示", origin: "start", state: "queued" });
+  held.add(S1);
+  await sender.kick();
+  const after = sends.get(row.id)!;
+  assert.deepEqual([after.state, after.sessionId], ["queued", S1]);
+  assert.deepEqual(actions(), []);
+  held.delete(S1);
+  await sender.kick();
+  assert.notEqual(sends.get(row.id)?.state, "queued");
 });

@@ -1,8 +1,9 @@
-/* 板・確認・知らせ（c-sheet.js。docs/plan/web-ui-components.md §6 の K2）。幅・地・枠・角・影・背景は base.css の dialog のまま（PC は中央） */
+/* 板・確認・知らせ（c-sheet.js。docs/plan/web-ui-components.md §6 の K2）。幅・地・角・影・背景は base.css の dialog のまま（PC は中央）。板は幕で区切るので枠を付けない（D3） */
 
 /* ===== Sheet ===== */
 .c-sheet {
   padding: 0;
+  border: 0;
   max-height: calc(100dvh - var(--space-8));
   overflow: hidden;
   color: var(--text);
@@ -101,7 +102,6 @@
     max-width: none;
     margin: auto 0 0;
     padding-bottom: env(safe-area-inset-bottom, 0px);
-    border-width: var(--border-width) 0 0;
     border-radius: var(--radius-lg) var(--radius-lg) 0 0;
     opacity: 1;
     transform: translateY(100%);
@@ -138,11 +138,12 @@
 }
 
 /* ===== Toast（PC は右下、スマホは見出しの高さの下） ===== */
+/* 右下は、1 行の入力欄の帯（上の余白 + --c-tap + 下の余白）の上に、--space-3 のすき間を空けて置く。帯に重ねると、知らせが出ている間［送る］を押せない */
 .c-toast {
   position: fixed;
   z-index: var(--z-toast);
   right: var(--space-4);
-  bottom: calc(var(--space-4) + env(safe-area-inset-bottom, 0px));
+  bottom: calc(var(--space-2) + var(--c-tap) + var(--space-3) + var(--space-3) + env(safe-area-inset-bottom, 0px));
   display: grid;
   gap: var(--space-2);
   width: calc(100% - var(--space-7));
@@ -185,6 +186,27 @@
   .c-toast-item {
     opacity: 0;
     transform: translateY(var(--space-2));
+  }
+}
+
+/* 消える途中（ui.js が data-leaving を付け、動きの後に外す）。入ってきた向きへ戻る。長さは出るときと同じ。止める動きは base.css の reduced-motion */
+.c-toast-item[data-leaving="true"] {
+  opacity: 0;
+  transform: translateY(var(--space-2));
+  pointer-events: none;
+}
+
+/* スマホは上に出るので、上から入って上へ消える */
+@media (max-width: 639px) {
+  @starting-style {
+    .c-toast-item {
+      opacity: 0;
+      transform: translateY(calc(-1 * var(--space-2)));
+    }
+  }
+
+  .c-toast-item[data-leaving="true"] {
+    transform: translateY(calc(-1 * var(--space-2)));
   }
 }
 

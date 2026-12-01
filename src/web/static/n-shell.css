@@ -1,0 +1,33 @@
+/* 新しい入口の組み立て（n-shell.js。docs/plan/web-ui-home.md §4.5 の N0b）: 上から 帯・面・下のタブ。押して入る画面は全部を覆う */
+/* 押して入る画面の出入りの動き（右へ送る）を柱の外に描かない（1024px 以上で柱の右に出て押せてしまうため） */
+.n-shell {
+  position: relative;
+  height: 100%;
+  overflow-x: clip;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  padding-top: var(--safe-t);
+}
+
+/* 帯が無い時も、面とタブの行を替えない */
+.n-shell > .n-band {
+  grid-row: 1;
+}
+
+.n-shell > .n-main {
+  grid-row: 2;
+  min-height: 0;
+}
+
+.n-shell > .n-tabs {
+  grid-row: 3;
+}
+
+/* 1024px 以上はスマホの形を真ん中に置く（3 本柱は後の段） */
+@media (min-width: 1024px) {
+  .n-shell {
+    max-width: var(--w-app);
+    margin: 0 auto;
+  }
+}

@@ -1,0 +1,320 @@
+/* 新しい入口の会話の面（n-conv.js。docs/plan/web-ui-home.md §4.6 の N1a-4）。数と色は n-tokens.css のトークンだけ。行の入り・面の切り替えの動きは付けない。
+   文の木（.n-md）を flex の子に置く所は、親に min-width: 0（コードの面が縮まずに箱を押し広げないよう） */
+/* 骨の列が中の字の幅で広がらない事は n-shell.css の grid-template-columns が持つ */
+.n-conv {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s5);
+  min-width: 0;
+}
+
+/* 上端の行（［前の会話を読む］と「読み込み中」）。替わっても高さが同じになるよう、当たりの高さを持つ */
+.n-conv-top {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--hit);
+}
+
+/* 頭（話題）: 1 行目 = 人格 · 場所 · 始めた日、2 行目 = 題 */
+.n-conv-intro {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  min-width: 0;
+}
+
+.n-conv-meta {
+  margin: 0;
+  font-size: var(--t-s);
+  color: var(--mute);
+}
+
+.n-conv-title {
+  margin: 0;
+  font-size: var(--t-xl);
+  font-weight: 700;
+  line-height: 1.4;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+
+/* 頭（右腕）: 四角い印・名前・1 文 */
+.n-conv-hand {
+  flex-direction: row;
+  align-items: center;
+  gap: var(--s3);
+}
+
+.n-conv-av {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: var(--sw);
+  height: var(--sw);
+  border-radius: var(--r0);
+  background: var(--ink);
+  color: var(--ground);
+  font-size: var(--t-s);
+  font-weight: 700;
+  line-height: 1;
+}
+
+.n-conv-hb {
+  min-width: 0;
+}
+
+.n-conv-name {
+  margin: 0;
+  font-size: var(--t-l);
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.n-conv-about {
+  margin: 0;
+  font-size: var(--t-s);
+  color: var(--mute);
+  line-height: 1.6;
+}
+
+/* 行の並び */
+.n-conv-rows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s5);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* 自分の行: 左寄せの面。本文は字のまま（改行を保ち、長い語は折る） */
+.n-conv-me {
+  align-self: flex-start;
+  max-width: 100%;
+  min-width: 0;
+  padding: var(--s2) var(--s4) var(--s3);
+  border-radius: var(--r2);
+  background: var(--surface-2);
+}
+
+.n-conv-who {
+  display: block;
+  font-size: var(--t-xs);
+  color: var(--mute);
+  line-height: 1.6;
+}
+
+/* 送っている最中の仮の行の印（「あなた」の後ろの字だけ。文は薄くしない） */
+.n-conv-state {
+  margin-left: var(--s2);
+  font-size: var(--t-xs);
+  color: var(--mute);
+}
+
+.n-conv-mt {
+  margin: 0;
+  font-size: var(--t-m);
+  line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* 返事: 面なし（字は n-md.css）。下に終わり方と札 */
+.n-conv-ai {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  min-width: 0;
+}
+
+/* 終わり方の 1 行（止まった印は字の前の小さい四角。--stop は印だけ） */
+.n-conv-end {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  margin: 0;
+  font-size: var(--t-s);
+  color: var(--mute);
+  line-height: 1.5;
+}
+
+.n-conv-mk {
+  flex: none;
+  width: var(--mark-w);
+  height: var(--mark-h);
+  background: var(--stop);
+}
+
+/* 手順（開閉は details が持つ）。当たりは --hit 以上 */
+.n-conv-sum {
+  min-height: var(--hit);
+  color: var(--mute);
+  font-size: var(--t-s);
+  cursor: pointer;
+}
+
+.n-conv-sum > .n-conv-end {
+  display: inline-flex;
+  min-height: var(--hit);
+  vertical-align: top;
+}
+
+/* 開いた手順の並び */
+.n-conv-steps > .n-conv-sl {
+  margin: 0;
+  padding-inline-start: var(--s5);
+  font-size: var(--t-s);
+  color: var(--mute);
+  overflow-wrap: anywhere;
+}
+
+/* 知らせ: 小さい字と時刻。1 行なら真ん中、改行を含めば左（.n-conv-nb）。下に札 */
+.n-conv-note {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  min-width: 0;
+  font-size: var(--t-xs);
+  color: var(--mute);
+  line-height: 1.6;
+  text-align: center;
+}
+
+.n-conv-nb {
+  text-align: start;
+}
+
+.n-conv-nt {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.n-conv-time {
+  margin-inline-start: var(--s2);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 区切り: 字そのまま（線は引かない） */
+.n-conv-cut {
+  font-size: var(--t-xs);
+  color: var(--mute);
+  text-align: center;
+}
+
+/* 札（ほかの話題へ）。知らせの下に置いても字は --ink（知らせの --mute を継がない） */
+.n-conv-refs {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.n-ref {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  width: 100%;
+  min-height: var(--h-ref);
+  padding: var(--s2) var(--s4);
+  border-radius: var(--r2);
+  background: var(--surface);
+  color: var(--ink);
+  text-align: start;
+  font-size: var(--t-m);
+  line-height: 1.45;
+  transition: background-color var(--d-fast), transform var(--d-fast) var(--eo);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .n-ref:hover {
+    background: var(--surface-2);
+  }
+}
+
+.n-ref:active {
+  transform: scale(.985);
+  background: var(--surface-2);
+}
+
+.n-ref-b {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.n-ref-t {
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.n-ref-m {
+  font-size: var(--t-s);
+  color: var(--mute);
+}
+
+.n-ref-go {
+  flex: none;
+  color: var(--mute);
+}
+
+/* 読み込み中・消えた話題・空 */
+.n-conv-msg {
+  margin: 0;
+  font-size: var(--t-m);
+  color: var(--mute);
+  text-align: center;
+}
+
+.n-conv-btn {
+  align-self: center;
+  min-height: var(--hit);
+  padding: 0 var(--s4);
+  border-radius: var(--r1);
+  background: var(--surface);
+  font-size: var(--t-m);
+  transition: background-color var(--d-fast), transform var(--d-fast) var(--eo);
+}
+
+.n-conv-btn:active {
+  transform: scale(.97);
+  background: var(--surface-2);
+}
+
+/* 上端のボタンの読み込み中: 押せそうに見えない字だけ（読み込み中・消えた話題の文と同じ色。焦点は保つ） */
+.n-conv-wait,
+.n-conv-wait:active {
+  transform: none;
+  background: none;
+  color: var(--mute);
+  cursor: default;
+}
+
+/* 「↓ 新しい返事」: 箱の下端の上に重ねて真ん中に（箱と一緒に送られない。--surface-3 の上の字は --ink だけ。影で下の行と分ける） */
+.n-conv-new {
+  position: absolute;
+  inset-inline: 0;
+  bottom: var(--s4);
+  width: fit-content;
+  min-height: var(--hit);
+  margin-inline: auto;
+  padding: 0 var(--s4);
+  border-radius: var(--r3);
+  background: var(--surface-3);
+  color: var(--ink);
+  font-size: var(--t-s);
+  box-shadow: var(--shadow);
+  transition: transform var(--d-fast) var(--eo);
+}
+
+.n-conv-new:active {
+  transform: scale(.97);
+}

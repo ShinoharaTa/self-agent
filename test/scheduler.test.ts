@@ -1,10 +1,11 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { setImmediate as flush } from "node:timers/promises";
-import type { MoveTarget } from "../src/app/channel-ops.ts";
+import { ChannelOpsQueue, type MoveTarget } from "../src/app/channel-ops.ts";
 import { deletePrompt } from "../src/app/commands/delete.ts";
 import { ccDeletePrompt } from "../src/cc/channels.ts";
 import { CcChannelStore } from "../src/store/cc-channels.ts";
+import { PersonaRouter } from "../src/app/personas.ts";
 import { createSystemNotifier } from "../src/app/system-notice.ts";
 import {
   DELETE_PROMPT_BATCH_LIMIT,
@@ -18,9 +19,12 @@ import {
   TICK_INTERVAL_MS,
 } from "../src/app/scheduler.ts";
 import type { OutgoingMessage } from "../src/discord/gateway.ts";
+import { LocalGateway } from "../src/discord/local-gateway.ts";
+import { LocalIdStore } from "../src/store/local-places.ts";
 import { createStores, tempDb } from "./helpers/db.ts";
 import { FakeGateway } from "./helpers/gateway.ts";
 import { RecordingChannelOps, RecordingQueue } from "./helpers/recording.ts";
+import { FakeRunner } from "./helpers/runner.ts";
 
 const NOW = new Date("2026-10-02T12:00:00.000Z");
 const HOUR_MS = 60 * 60 * 1000;
@@ -804,6 +808,201 @@ test("再同期: 対象は許可サーバーのうち /setup 済みのサーバ�
   // 問い合わせの失敗と、待ちに移した log
   assert.equal(env.logs.length, 2);
   assert.ok(env.logs[0]?.includes("Missing Access"), env.logs.join("\n"));
+});
+
+test("再同期（#530 の WP1）: ローカルの話題は親カテゴリの一覧に無くても状態・SDK セッション・seed を変えず、移動も入れない。Discord の話題は今と同じに扱う", async (t) => {
+  const env = setup(t);
+  layout(env);
+  // ローカルの話題（進行中・待ち・完了）。Discord の一覧にはどれも無い
+  const local = ["100000000000000000001", "100000000000000000002", "100000000000000000003"];
+  for (const channelId of local) {
+    env.topicSessions.create({ channelId, guildId: "guild-1", title: channelId, categoryId: "local", place: "local" });
+    env.sessions.set(channelId, `session-${channelId}`);
+    env.seeds.set(channelId, `seed-${channelId}`);
+  }
+  env.topicSessions.setWaiting(local[1]!);
+  env.topicSessions.close(local[2]!, "閉じたときの要約");
+  const before = local.map((channelId) => env.topicSessions.get(channelId));
+  // Discord の話題: 1 つは一覧に無い（削除済みにする）、6 つは親がずれている（移動は上限の 5 件まで）
+  env.createAt("topic-gone", NOW);
+  env.sessions.set("topic-gone", "session-gone");
+  env.seeds.set("topic-gone", "seed-gone");
+  const drifted = ["topic-1", "topic-2", "topic-3", "topic-4", "topic-5", "topic-6"];
+  for (const channelId of drifted) env.createAt(channelId, NOW);
+  env.gateway.parents = discord(drifted.map((channelId): [string, string | null] => [channelId, null]));
+
+  await env.scheduler.tick();
+
+  for (const [index, channelId] of local.entries()) {
+    assert.deepEqual(env.topicSessions.get(channelId), before[index], channelId);
+    assert.equal(env.sessions.get(channelId), `session-${channelId}`, channelId);
+    assert.equal(env.seeds.get(channelId), `seed-${channelId}`, channelId);
+  }
+  assert.equal(env.topicSessions.get("topic-gone")?.state, "deleted");
+  assert.equal(env.sessions.get("topic-gone"), undefined);
+  assert.equal(env.seeds.get("topic-gone"), undefined);
+  // ローカルの話題は上限の 5 件に数えない（Discord の話題の 5 件が入る）
+  assert.equal(RECONCILE_BATCH_LIMIT, 5);
+  assert.deepEqual(
+    env.channelOps.moves,
+    drifted.slice(0, RECONCILE_BATCH_LIMIT).map((channelId) => toState(channelId, "active")),
+  );
+  assert.deepEqual(env.sent(), []);
+  assert.equal(env.logs.length, 2);
+  for (const line of env.logs) assert.ok(!line.includes("topic-") && !line.includes("10000000"), line);
+});
+
+test("待ちへの移動（#530 の WP3）: 放置したローカルの話題は待ちになるが、本物の移動の列から Discord を呼ばず、知らせも既定の Bot に送らない。並べた Discord の話題は今と同じに移して知らせる", async (t) => {
+  const db = tempDb(t);
+  const clock = { now: ago(13 * HOUR_MS) };
+  const { topicSessions, guildSettings, sessions, seeds } = createStores(db, () => clock.now);
+  const gateway = new FakeGateway({
+    allow: ["listChannelParents", "isInGuild"],
+    record: ["sendMessage", "getParentId", "moveChannel", "channelExists", "countChannelsIn", "createCategory"],
+  });
+  guildSettings.setChannel("guild-1", "systemChannelId", "system-1");
+  for (const state of ["active", "waiting", "done"] as const) {
+    guildSettings.setStateCategory("guild-1", state, 1, `${state}-1`);
+    gateway.alive.add(`${state}-1`);
+    gateway.parents.set(`${state}-1`, null);
+  }
+  const local = "100000000000000000001";
+  topicSessions.create({ channelId: local, guildId: "guild-1", title: local, categoryId: "local", persona: "mika", place: "local" });
+  topicSessions.create({ channelId: "topic-1", guildId: "guild-1", title: "topic-1", categoryId: "active-1" });
+  gateway.parents.set("topic-1", "active-1");
+  clock.now = NOW;
+  const logs: string[] = [];
+  const log = (line: string): void => void logs.push(line);
+  const channelOps = new ChannelOpsQueue({ gateway, guildSettings, topicSessions, gapMs: 0, timers: { sleep: async () => {} }, log });
+  const personas = new PersonaRouter({
+    personas: [{ id: "default", name: "default", engine: "claude", runner: new FakeRunner([]), gateway, connected: () => true }],
+    guildSettings,
+    topicSessions,
+    localGateway: new LocalGateway(new LocalIdStore(db)),
+  });
+  const scheduler = new Scheduler({
+    cfg: { allowedGuildIds: ["guild-1"], idleHours: 12, deleteAfterDays: 30 },
+    topicSessions,
+    guildSettings,
+    sessions,
+    seeds,
+    channelOps,
+    gateway,
+    notify: createSystemNotifier({ guildSettings, gateway, log }),
+    personas,
+    inboxRotator: new RecordingRotator(),
+    pruneDevLogs: () => {},
+    pruneProjectTrash: async () => {},
+    pruneWorkDir: async () => {},
+    turnQueue: new RecordingQueue(2),
+    now: () => clock.now,
+    timers: new FakeTimers(),
+    log,
+  });
+
+  await scheduler.tick();
+  for (let i = 0; i < 10; i++) await flush();
+  await channelOps.idle();
+
+  assert.equal(topicSessions.get(local)?.state, "waiting");
+  assert.equal(topicSessions.get(local)?.categoryId, "local");
+  assert.equal(topicSessions.get("topic-1")?.state, "waiting");
+  const touchedLocal = gateway.calls.filter((call) => "channelId" in call && call.channelId === local);
+  assert.deepEqual(touchedLocal, []);
+  // Discord の話題は今と同じ（知らせ 1 回・移動 1 回）
+  assert.deepEqual(
+    gateway.callsOf("sendMessage").map((call) => ("channelId" in call ? call.channelId : null)),
+    ["topic-1"],
+  );
+  assert.deepEqual(gateway.moves(), [["topic-1", "waiting-1"]]);
+  assert.equal(topicSessions.get("topic-1")?.categoryId, "waiting-1");
+});
+
+test("待ちへの移動（#530 の WP4）: 放置したローカルの話題を待ちに移すと、その話題の履歴に知らせの notice が 1 行（persona は持ち主）。既定の Bot には何も行かない", async (t) => {
+  const db = tempDb(t);
+  const clock = { now: ago(13 * HOUR_MS) };
+  const { topicSessions, guildSettings, sessions, seeds, history } = createStores(db, () => clock.now);
+  const gateway = new FakeGateway({
+    allow: ["listChannelParents", "isInGuild"],
+    record: ["send", "sendMessage", "getParentId", "moveChannel", "channelExists", "countChannelsIn", "createCategory"],
+  });
+  guildSettings.setChannel("guild-1", "systemChannelId", "system-1");
+  for (const state of ["active", "waiting", "done"] as const) {
+    guildSettings.setStateCategory("guild-1", state, 1, `${state}-1`);
+    gateway.alive.add(`${state}-1`);
+    gateway.parents.set(`${state}-1`, null);
+  }
+  const local = "100000000000000000001";
+  topicSessions.create({ channelId: local, guildId: "guild-1", title: local, categoryId: "local", persona: "mika", place: "local" });
+  clock.now = NOW;
+  const logs: string[] = [];
+  const log = (line: string): void => void logs.push(line);
+  const channelOps = new ChannelOpsQueue({ gateway, guildSettings, topicSessions, gapMs: 0, timers: { sleep: async () => {} }, log });
+  const mika = new FakeGateway({ record: ["send", "sendMessage"] });
+  const personas = new PersonaRouter({
+    personas: [
+      { id: "default", name: "default", engine: "claude", runner: new FakeRunner([]), gateway, connected: () => true },
+      { id: "mika", name: "ミカ", engine: "claude", runner: new FakeRunner([]), gateway: mika, connected: () => true },
+    ],
+    guildSettings,
+    topicSessions,
+    localGateway: new LocalGateway(new LocalIdStore(db)),
+  });
+  const scheduler = new Scheduler({
+    cfg: { allowedGuildIds: ["guild-1"], idleHours: 12, deleteAfterDays: 30 },
+    topicSessions,
+    guildSettings,
+    sessions,
+    seeds,
+    channelOps,
+    gateway,
+    notify: createSystemNotifier({ guildSettings, gateway, log }),
+    personas,
+    inboxRotator: new RecordingRotator(),
+    pruneDevLogs: () => {},
+    pruneProjectTrash: async () => {},
+    pruneWorkDir: async () => {},
+    turnQueue: new RecordingQueue(2),
+    history,
+    now: () => clock.now,
+    timers: new FakeTimers(),
+    log,
+  });
+
+  await scheduler.tick();
+  for (let i = 0; i < 10; i++) await flush();
+  await channelOps.idle();
+
+  assert.equal(topicSessions.get(local)?.state, "waiting");
+  assert.deepEqual(
+    history.list(local, { limit: 10 }).map(({ guildId, kind, source, persona, text }) => ({ guildId, kind, source, persona, text })),
+    [{ guildId: "guild-1", kind: "notice", source: "system", persona: "mika", text: idleNotice(12, local).text }],
+  );
+  assert.deepEqual(gateway.calls, []);
+  assert.deepEqual(gateway.edits, []);
+  assert.deepEqual(mika.calls, []);
+});
+
+test("削除の確認（#530 の WP3）: 古いローカルの完了の話題が limit 件より多くても確認を出さず、その後ろの Discord の話題に 1 回出す", async (t) => {
+  const env = setup(t);
+  const local = Array.from({ length: DELETE_PROMPT_BATCH_LIMIT + 2 }, (_, index) => `1${String(index + 1).padStart(20, "0")}`);
+  for (const channelId of local) {
+    env.clock.now = ago(60 * DAY_MS);
+    env.topicSessions.create({ channelId, guildId: "guild-1", title: channelId, categoryId: "local", place: "local" });
+    env.topicSessions.close(channelId, "要約");
+  }
+  env.clock.now = NOW;
+  env.closeAt("topic-1", ago(40 * DAY_MS));
+
+  await env.scheduler.tick();
+
+  assert.deepEqual(env.sent(), [{ channelId: "system-1", message: deletePrompt(env.topicSessions.get("topic-1")!, 30) }]);
+  assert.equal(env.topicSessions.get("topic-1")?.deletePromptMessageId, "message-1");
+  for (const channelId of local) {
+    assert.equal(env.topicSessions.get(channelId)?.deletePromptMessageId, null, channelId);
+    assert.equal(env.topicSessions.get(channelId)?.state, "done", channelId);
+  }
+  assert.deepEqual(env.channelOps.moves, []);
 });
 
 test("再同期: 一覧を取っている間に作られたセッションは削除済みにせず、状態が変わったセッションは今の状態で判断する", async (t) => {

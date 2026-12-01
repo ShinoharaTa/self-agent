@@ -13,8 +13,10 @@ import {
   parseRule,
   wallClockToUtc,
 } from "../app/recurrence.ts";
+import type { PlaceRefs } from "../app/place-refs.ts";
 import { formatDate } from "../app/time.ts";
 import { verifiedProjectDir } from "./disk.ts";
+import type { HistoryOutcome } from "../store/history.ts";
 import {
   KB_BODY_MAX_LENGTH,
   KB_SEARCH_DEFAULT_LIMIT,
@@ -93,15 +95,16 @@ export type CcStartArgs = { project: string; title: string; text?: string; permi
 
 // ---- 右腕のツール（docs/plan/web-ui-v3.md §4 の M6。処理は src/app/right-hand.ts） ----
 
-/** session_open（project・text を足した形）の引数 */
-export type TopicOpenArgs = { title: string; context: string; project?: string; text?: string };
-/** session_open（project・text を足した形）の結果（そのまま JSON にしてモデルに返す） */
+/** session_open（project・text・model を足した形）の引数 */
+export type TopicOpenArgs = { title: string; context: string; project?: string; text?: string; model?: string };
+/** session_open（project・text・model を足した形）の結果（そのまま JSON にしてモデルに返す） */
 export type TopicOpenResult =
   | { result: "not_available"; message?: string }
   | { result: "not_set_up" }
   | { result: "existing"; channelId: string; message: string }
   | { result: "limit"; message: string }
-  | { result: "created"; channelId: string; place: string; turn: "started" | "none" | "failed"; note?: string };
+  | { result: "bad_model"; models: string[]; message: string }
+  | { result: "created"; channelId: string; place: string; turn: "started" | "none" | "failed"; note?: string; model?: string };
 /**
  * session_open の処理。Discord にチャンネルを作るので app 側（src/app/right-hand.ts）で実装して渡す。
  * context はこの run のチャンネル（#inbox・#<NAME> 以外なら not_available を返す）
@@ -116,18 +119,24 @@ export type TopicListRow = {
   title: string;
   /** "General"・プロジェクトの名前・"なし" */
   place: string;
-  state: "your_turn" | "running" | "waiting" | "idle";
+  state: "your_turn" | "stopped" | "running" | "queued" | "waiting" | "idle";
   /** your_turn のときの要約（1 行） */
   turn?: string;
   /** 最後の活動の時刻（cfg.timeZone の壁時計） */
   at: string;
+  /** 最後のターンの終わり方（history の outcome）。無ければ付けない */
+  ended?: HistoryOutcome;
+  /** 最後のターンのかかった時間（分。1 以上）。無ければ付けない */
+  took_min?: number;
+  /** エージェントが session_open で始めた話題（#inbox の右腕。足した人格の入口 #<NAME> からも同じ）のときだけ true */
+  by_right_hand?: true;
 };
 export type TopicListResult =
   | {
       result: "ok";
       注意: string;
       /** 切る前の数（/api/topics と同じ。your_turn は turns、running は群の running の和） */
-      counts: { your_turn: number; running: number; total: number };
+      counts: { your_turn: number; running: number; queued: number; stopped: number; total: number };
       topics: TopicListRow[];
       more: number;
       places: string[];
@@ -210,6 +219,8 @@ export type ReminderToolDeps = {
   log: (message: string) => void;
   /** in_past の判定と次の回の計算の今。省略すると今（テストで差し替える） */
   now?: () => Date;
+  /** run のチャンネルがローカル（Web だけ）か。ローカルの場所の notify の created に note を足す。無ければ足さない */
+  places?: Pick<PlaceRefs, "isLocal">;
 };
 
 /** cc_list の 1 件（docs/plan/claude-code-sessions.md §5.3。時刻は timeZone の YYYY-MM-DD HH:MM） */
@@ -279,6 +290,8 @@ export const REMINDER_LIMIT_MESSAGE =
 /** prompt の active が上限に達しているときの message */
 export const REMINDER_PROMPT_LIMIT_MESSAGE =
   `prompt は ${REMINDER_PROMPT_MAX_ACTIVE} 件までです。要らないものを reminder_cancel で止めてください`;
+/** ローカルの場所（Web だけ）で notify を作ったときの created の note */
+export const REMINDER_LOCAL_PLACE_NOTE = "この場所は Web だけなので、時刻になったら右腕の #tasks（無ければ #inbox）に知らせます";
 
 /** project_open をセッション以外（#inbox・#tasks）・context の無いターンで呼んだときの message */
 export const PROJECT_OPEN_NOT_AVAILABLE_MESSAGE =
@@ -326,6 +339,8 @@ export const SESSION_OPEN_TITLE_MAX_LENGTH = 100;
 export const SESSION_OPEN_CONTEXT_MAX_LENGTH = 400;
 /** session_open の text の文字数の上限（app/session-ops.ts の TOPIC_TEXT_MAX_LENGTH と同じ値。テストで同じことを確かめる） */
 export const SESSION_OPEN_TEXT_MAX_LENGTH = 1900;
+/** session_open の model の文字数の上限 */
+export const SESSION_OPEN_MODEL_MAX_LENGTH = 32;
 /** topic_move の place の文字数の上限 */
 export const TOPIC_PLACE_MAX_LENGTH = 64;
 /** topic_move の topic の文字数の上限 */
@@ -785,6 +800,15 @@ export function createReminderToolHandlers(
         nextAt,
       });
       log(`reminder_set: created（#${created.id}、${kind}）`);
+      // ローカルの場所の notify は #tasks・#inbox に出る（src/app/reminders.ts）。場所を引けなければ note を付けない（作った物は変えない）
+      let local = false;
+      if (kind === "notify" && deps.places !== undefined) {
+        try {
+          local = deps.places.isLocal(context.channelId);
+        } catch (error) {
+          log(`reminder_set: 場所を引けませんでした（#${created.id}）: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
       return textResult({
         result: "created",
         id: created.id,
@@ -793,6 +817,7 @@ export function createReminderToolHandlers(
         next: show(nextAt),
         repeat: repeatOf(rule),
         task,
+        ...(local ? { note: REMINDER_LOCAL_PLACE_NOTE } : {}),
       });
     },
     reminderList(): TextToolResult {
@@ -1140,6 +1165,13 @@ export function createTaskTools(
           .max(SESSION_OPEN_TEXT_MAX_LENGTH)
           .optional()
           .describe("担当への最初の依頼。オーナーの依頼をそのまま書く。これを渡すと、作ったチャンネルで担当が作業を始める。無ければ省略する"),
+        model: z
+          .string()
+          .trim()
+          .min(1)
+          .max(SESSION_OPEN_MODEL_MAX_LENGTH)
+          .optional()
+          .describe("使うモデルの名前（オーナーが名前で指定したときだけ、言われた名前のまま渡す）。使えない名前なら話題は作られず、使える名前の一覧が返るので、オーナーに伝えて選び直してもらう（自分で別の名前を選んで呼び直さない）。省略すると場所の既定のモデルで始まる"),
       },
       // Discord にチャンネルを作り終えるまで待つ（ターンのタイムアウト内に収まる前提）
       async (args) => topicHandlers.sessionOpen(args),

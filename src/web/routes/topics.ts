@@ -5,10 +5,14 @@
 // POST /api/topics/ch:<id>/place（M5）は話題の場所を変える（app/topic-move.ts の moveTopic。move の配線があるときだけ。202 ですぐ返し、結果はチャンネルに投稿する）
 // 右腕の場所を変える確認（M6e。app/topic-proposals.ts）は、proposals の配線があるとき、その話題の「あなたの番」（confirm）に付ける
 // POST /api/topics/moves/<id>/accept・/keep（M6g）は、その確認に Web から答える（Discord の [変える][このまま] と同じ accept・keep。proposals の配線があるときだけ）
+// POST /api/topics/ch:<id>/mode（H4b）はプロジェクトのセッションの許可のモードを変える（app/session-mode.ts の setSessionMode。mode の配線があるときだけ）
 // 既読（M7。docs/plan/web-ui-v3.md §3.3）: GET の応答に reads（{ [channelId]: lastReadId }）を足し、POST /api/topics/ch:<id>/read で進める（reads の配線があるときだけ。log は出さない）
+// ピン留め（#507）: GET の応答に pins（生きている留めた話題の channelId）と pinMax を足し、POST /api/topics/ch:<id>/pin で留める・外す（pins の配線があるときだけ。log は出さない）。留めた話題は件数の上限の外でも話題に入れる
+// 右腕（#inbox）も留められる（#514 の R5）。上限の外で、pins に入れず handPins（留めた右腕の channelId）で返す
 import { CC_CONFIRM_TTL_MS } from "../../app/commands/cc-confirm.ts";
 import { SESSION_LIST_LIMITS } from "../../app/commands/sessions.ts";
 import type { Handler } from "../../app/handler.ts";
+import { isLeadText } from "../../app/lead.ts";
 import type { OwnerPosts, PersonaRouter, PersonaRuntime } from "../../app/personas.ts";
 import { normalizeTopicTitle, type StartTopicDeps, type StartTopicPlace, startTopic } from "../../app/session-ops.ts";
 import {
@@ -34,6 +38,9 @@ import {
   parsePlace as parseMovePlace,
 } from "../../app/topic-move.ts";
 import type { TopicProposals } from "../../app/topic-proposals.ts";
+import { modeChangedReply, type SessionModeDeps, setSessionMode } from "../../app/session-mode.ts";
+import { resolveModelKey } from "../../agent/models.ts";
+import { isProjectPermissionMode } from "../../agent/runner.ts";
 import { cwdLabel, projectOf } from "../../cc/labels.ts";
 import { permissionExpiresAt } from "../../cc/permission-hold.ts";
 import { sinceOf, type CcRegistry, type CcSessionView } from "../../cc/registry.ts";
@@ -44,10 +51,11 @@ import type { CcPermissionRow, CcPermissionStore } from "../../store/cc-permissi
 import type { CcSendStore } from "../../store/cc-sends.ts";
 import type { CcStartStore } from "../../store/cc-starts.ts";
 import type { GuildSettingsStore } from "../../store/guild-settings.ts";
-import { type HistoryStore, recordHistory } from "../../store/history.ts";
+import { type HistoryStore, type LatestHistory, recordHistory } from "../../store/history.ts";
 import type { SdkSessionStore } from "../../store/sdk-sessions.ts";
+import { TOPIC_PIN_MAX, type TopicPinStore } from "../../store/topic-pins.ts";
 import type { TopicReadStore } from "../../store/topic-reads.ts";
-import type { TopicSessionStore } from "../../store/topic-sessions.ts";
+import type { TopicSession, TopicSessionStore } from "../../store/topic-sessions.ts";
 import type { Route, RouteResult } from "../server.ts";
 import { CC_PERMISSION_RECENT_MS, type HoldSeconds, questionJson } from "./cc.ts";
 import { channelLink, CLOSE_CONFIRM_NOTICE, type webChannelLookup } from "./channels.ts";
@@ -59,7 +67,8 @@ export type TopicRouteDeps = {
   topicSessions: Pick<TopicSessionStore, "get" | "listByState" | "getCloseDraft"> & Partial<Pick<TopicSessionStore, "projectDirOf">>;
   history: Pick<HistoryStore, "list" | "latestByChannel">;
   personas: Pick<PersonaRouter, "ownerOf"> & { all: readonly Pick<PersonaRuntime, "id" | "name">[] };
-  handler: Pick<Handler, "runningTurns">;
+  /** 実行中のターンと、順番待ちのチャンネル（queuedChannels が無ければ queued は全部 false） */
+  handler: Pick<Handler, "runningTurns"> & Partial<Pick<Handler, "queuedChannels">>;
   places: CcPlaces;
   home: string;
   /** projectOf に渡すワークスペースの root（配線で realpath したもの）。無ければ cfg.workspaceDir */
@@ -82,6 +91,11 @@ export type TopicRouteDeps = {
    */
   move?: MoveDeps & { ownerPosts: Pick<OwnerPosts, "send"> };
   /**
+   * POST /api/topics/ch:<id>/mode の配線（/mode と同じ実体）。無ければそのルートを足さない。
+   * post は変えたときの文をチャンネルへ持ち主の Bot で投稿する口（待たない。失敗は log だけ）
+   */
+  mode?: { deps: SessionModeDeps; post(channelId: string, text: string): Promise<void> };
+  /**
    * 右腕の場所を変える確認（app/topic-proposals.ts）。期限の中の確認を、その話題の「あなたの番」（confirm）に付ける。
    * POST /api/topics/moves/<id>/accept・/keep の配線（Discord のボタンと同じ実体）。無ければその 2 つのルートを足さない
    */
@@ -93,6 +107,11 @@ export type TopicRouteDeps = {
    * lookup は Web で開ける会話かの判定（main の webChannelOf。/turns・/messages と同じ引き方）
    */
   reads?: { store: Pick<TopicReadStore, "all" | "get" | "advance">; lookup: ReturnType<typeof webChannelLookup> };
+  /**
+   * ピン留め（#507。topic_pins）。渡したときだけ GET /api/topics の pins・pinMax・handPins に値を入れ、POST /api/topics/ch:<id>/pin を足す。
+   * 右腕も同じ表に留める（上限の外。#514 の R5）。lookup は reads と同じ判定。完了・削除の時に行は消さない（完了した話題の行は残り、pins に出ないだけ）
+   */
+  pins?: { store: Pick<TopicPinStore, "all" | "has" | "add" | "remove">; lookup: ReturnType<typeof webChannelLookup> };
   now?: () => Date;
 };
 
@@ -119,6 +138,14 @@ const CC_UNMOVABLE = { reason: "端末のセッションは場所を変えられ
 /** セッションの話題が場所を変えられない理由（move の配線があるときだけ） */
 const PERSONA_UNMOVABLE = { reason: "足した人格の話題は場所を変えられません" };
 const DONE_UNMOVABLE = { reason: "完了した話題は場所を変えられません" };
+/** 入口・Claude Code のセッションの種の順番待ち・止まった・右腕の印（どれも見ない） */
+const NO_PROGRESS = { queued: false, lastAgent: null, lastOwnerId: null, lastDividerId: null, byRightHand: false } as const;
+
+/** latestByChannel の行 → 種の lastAgent */
+function lastAgentOf(row: LatestHistory | undefined): TopicSeed["lastAgent"] {
+  const agent = row?.lastAgent ?? null;
+  return agent === null ? null : { id: agent.id, at: agent.at, outcome: agent.outcome, durationMs: agent.durationMs };
+}
 const MOVING_UNMOVABLE = { reason: "場所を変えています" };
 const CC_DISABLED_UNMOVABLE = { reason: moveRefusalText("cc_disabled") };
 const UNIFY_NOT_READY_UNMOVABLE = { reason: moveRefusalText("unify_not_ready") };
@@ -179,10 +206,23 @@ export function createTopicCollector(deps: TopicRouteDeps): (at: number, done: s
     return { kind: "confirm", summary: "閉じる前の確認", since: last.at, expiresAt: null };
   };
 
+  /**
+   * 右腕の last。最後の行が統括のまとめの notice（source system・isLeadText）なら lead: true を足す（#457 の L2。Web の未読に数える）。
+   * latest が notice のときだけ history.list を読む（closeConfirm と同じ読み方）
+   */
+  const handLast = (channelId: string, latest: TopicLast): TopicLast => {
+    if (latest === null || latest.kind !== "notice") return latest;
+    const last = history.list(channelId, { limit: 1 })[0];
+    if (last === undefined || last.kind !== "notice" || last.source !== "system" || !isLeadText(last.text)) return latest;
+    return { ...latest, lead: true };
+  };
+
   const collect = (at: number, done: string | null): TopicsInput => {
     const nowIso = new Date(at).toISOString();
     const guilds = cfg.allowedGuildIds.filter((id) => guildSettings.get(id) !== undefined);
     const runningIds = new Set(handler.runningTurns().map((turn) => turn.channelId));
+    // 発言を積んだが、まだ始まっていないターンの在るチャンネル（1 回だけ引く）
+    const queuedIds = new Set(handler.queuedChannels?.() ?? []);
     // 付け替えの途中のチャンネル（move の配線があるときだけ。1 回だけ引く）
     const movingIds = move?.moves.runningChannels();
     // 連携の設定が済んでいるか（連携があるときだけ。1 回だけ引く）
@@ -276,56 +316,83 @@ export function createTopicCollector(deps: TopicRouteDeps): (at: number, done: s
         running: active && view?.state === "running",
         turns,
         movable: CC_UNMOVABLE,
+        ...NO_PROGRESS,
       };
     };
 
     for (const guildId of guilds) {
       const settings = guildSettings.get(guildId)!;
       const latest = history.latestByChannel(guildId);
-      const lastOf = (channelId: string): TopicLast => latest.get(channelId) ?? null;
+      // last は id・at・kind だけ（lastAgent・lastOwnerId・lastDividerId はセッションの話題の種にだけ使う）
+      const lastOf = (channelId: string): TopicLast => {
+        const row = latest.get(channelId);
+        return row === undefined ? null : { id: row.id, at: row.at, kind: row.kind };
+      };
 
       // (1) セッション
+      // 1 件の話題の種を足す（#507。留めた話題は件数の上限の外でも、ここから話題に入れる）
+      const pushSession = (item: TopicSession): void => {
+        if (item.state === "deleted") return;
+        const channelId = item.channelId;
+        const found = topicSessions.projectDirOf?.(channelId);
+        const last = lastOf(channelId);
+        const turns: TopicTurn[] = [];
+        // done は turn を持たないので、待っているものを探さない
+        if (item.state !== "done") {
+          if (projectPermissions !== undefined) {
+            const row = projectPermissions.store.latestSdkFor(
+              channelId,
+              projectPermissions.sessions.get(channelId),
+              new Date(at - CC_PERMISSION_RECENT_MS),
+            );
+            if (row !== undefined && row.state === "pending") turns.push(permissionTurn(row, projectPermissions));
+          }
+          const confirm = closeConfirm(channelId, last);
+          if (confirm !== undefined) turns.push(confirm);
+        }
+        const persona = personaOf(channelId);
+        seeds.push({
+          id: `ch:${channelId}`,
+          title: item.title,
+          origin: found === undefined ? "session" : "project",
+          dir: found !== undefined && CC_PROJECT_PATTERN.test(found.projectDir) ? found.projectDir : null,
+          outside: false,
+          pinned: false,
+          persona,
+          sessionId: null,
+          cwdLabel: null,
+          state: item.state,
+          activityAt: last?.at ?? item.lastActivityAt,
+          last,
+          link: channelLink(guildId, channelId),
+          running: runningIds.has(channelId),
+          turns,
+          movable: sessionMovable(channelId, item.state, persona),
+          queued: queuedIds.has(channelId) && !runningIds.has(channelId),
+          lastAgent: lastAgentOf(latest.get(channelId)),
+          lastOwnerId: latest.get(channelId)?.lastOwnerId ?? null,
+          lastDividerId: latest.get(channelId)?.lastDividerId ?? null,
+          // session_open で始めた話題は origin inbox（#inbox の右腕。足した人格の入口 #<NAME> からも同じ）
+          byRightHand: item.origin === "inbox",
+        });
+        track(channelId, turns);
+      };
+      const listed = new Set<string>();
       for (const state of ["active", "waiting", "done"] as const) {
         const limit = state === "done" ? TOPICS_DONE_SCAN : SESSION_LIST_LIMITS[state];
         for (const item of topicSessions.listByState(guildId, state, limit)) {
-          if (item.state === "deleted") continue;
-          const channelId = item.channelId;
-          const found = topicSessions.projectDirOf?.(channelId);
-          const last = lastOf(channelId);
-          const turns: TopicTurn[] = [];
-          // done は turn を持たないので、待っているものを探さない
-          if (item.state !== "done") {
-            if (projectPermissions !== undefined) {
-              const row = projectPermissions.store.latestSdkFor(
-                channelId,
-                projectPermissions.sessions.get(channelId),
-                new Date(at - CC_PERMISSION_RECENT_MS),
-              );
-              if (row !== undefined && row.state === "pending") turns.push(permissionTurn(row, projectPermissions));
-            }
-            const confirm = closeConfirm(channelId, last);
-            if (confirm !== undefined) turns.push(confirm);
-          }
-          const persona = personaOf(channelId);
-          seeds.push({
-            id: `ch:${channelId}`,
-            title: item.title,
-            origin: found === undefined ? "session" : "project",
-            dir: found !== undefined && CC_PROJECT_PATTERN.test(found.projectDir) ? found.projectDir : null,
-            outside: false,
-            pinned: false,
-            persona,
-            sessionId: null,
-            cwdLabel: null,
-            state: item.state,
-            activityAt: last?.at ?? item.lastActivityAt,
-            last,
-            link: channelLink(guildId, channelId),
-            running: runningIds.has(channelId),
-            turns,
-            movable: sessionMovable(channelId, item.state, persona),
-          });
-          track(channelId, turns);
+          pushSession(item);
+          listed.add(item.channelId);
+        }
+      }
+      // 留めた話題は件数の上限の外でも話題に入れる（#507。進行中・待ちで、このサーバーのものだけ。完了は上の走査に在れば出るだけ）
+      if (deps.pins !== undefined) {
+        for (const channelId of deps.pins.store.all()) {
+          if (listed.has(channelId)) continue;
+          const item = topicSessions.get(channelId);
+          if (item === undefined || item.guildId !== guildId) continue;
+          if (item.state !== "active" && item.state !== "waiting") continue;
+          pushSession(item);
         }
       }
 
@@ -350,6 +417,7 @@ export function createTopicCollector(deps: TopicRouteDeps): (at: number, done: s
           running: runningIds.has(channelId),
           turns,
           movable: ENTRY_UNMOVABLE,
+          ...NO_PROGRESS,
         });
         track(channelId, turns);
       };
@@ -364,7 +432,7 @@ export function createTopicCollector(deps: TopicRouteDeps): (at: number, done: s
           id: `ch:${settings.inboxChannelId}`,
           guildId,
           title: "右腕",
-          last: lastOf(settings.inboxChannelId),
+          last: handLast(settings.inboxChannelId, lastOf(settings.inboxChannelId)),
           link: channelLink(guildId, settings.inboxChannelId),
           turns,
         });
@@ -451,11 +519,35 @@ function readsOfResult(result: TopicsResult, store: Pick<TopicReadStore, "all"> 
   return out;
 }
 
+/**
+ * 生きている留めた話題の channelId（all の順）。応答の話題に ch:<channelId> が在り、完了でない物だけ（右腕は入らない。handPinsOfResult）。
+ * all は TopicPinStore.all の値
+ */
+export function pinsOfResult(result: TopicsResult, all: string[]): string[] {
+  const states = new Map(result.topics.map((topic) => [topic.id, topic.state]));
+  return all.filter((channelId) => {
+    const state = states.get(`ch:${channelId}`);
+    return state !== undefined && state !== "done";
+  });
+}
+
+/** 留めた右腕の channelId（all の順）。応答の右腕に ch:<channelId> が在る物だけ（#514 の R5）。all は TopicPinStore.all の値 */
+export function handPinsOfResult(result: TopicsResult, all: string[]): string[] {
+  const hands = new Set(result.rightHands.map((hand) => hand.id));
+  return all.filter((channelId) => hands.has(`ch:${channelId}`));
+}
+
 export function topicRoutes(deps: TopicRouteDeps): Route[] {
-  const { cfg, guildSettings, places, move, proposals, reads } = deps;
+  const { cfg, guildSettings, places, move, mode, proposals, reads, pins } = deps;
   const now = deps.now ?? (() => new Date());
   const collect = deps.collect ?? createTopicCollector(deps);
   const readsOf = (result: TopicsResult): Record<string, number> => readsOfResult(result, reads?.store);
+  /** GET /api/topics と POST /pin の 200 の pins・pinMax・handPins。pins の配線が無ければ []・0・[] */
+  const pinsOf = (result: TopicsResult): { pins: string[]; pinMax: number; handPins: string[] } => {
+    if (pins === undefined) return { pins: [], pinMax: 0, handPins: [] };
+    const all = pins.store.all();
+    return { pins: pinsOfResult(result, all), pinMax: TOPIC_PIN_MAX, handPins: handPinsOfResult(result, all) };
+  };
 
   const routes: Route[] = [
     {
@@ -465,7 +557,7 @@ export function topicRoutes(deps: TopicRouteDeps): Route[] {
         const done = query.get("done");
         if (done !== null && !TOPIC_GROUP_PATTERN.test(done)) return BAD_REQUEST;
         const result = buildTopics(collect(now().getTime(), done));
-        return { status: 200, json: { ...result, reads: readsOf(result) } };
+        return { status: 200, json: { ...result, reads: readsOf(result), ...pinsOf(result) } };
       },
     },
   ];
@@ -482,6 +574,39 @@ export function topicRoutes(deps: TopicRouteDeps): Route[] {
         const latest = deps.history.list(channelId, { limit: 1 })[0];
         if (latest === undefined) return { status: 200, json: { lastReadId: reads.store.get(channelId) } };
         return { status: 200, json: { lastReadId: reads.store.advance(channelId, Math.min(lastId, latest.id)) } };
+      },
+    });
+  }
+  if (pins !== undefined) {
+    routes.push({
+      method: "POST",
+      pattern: /^\/api\/topics\/ch:(\d{1,25})\/pin$/,
+      handle: async ({ params, body }) => {
+        const channelId = params[0] ?? "";
+        const on: unknown = body?.on;
+        if (typeof on !== "boolean") return BAD_REQUEST;
+        // 外すのは、留めていなくても・引けない話題でも成功
+        if (!on) {
+          pins.store.remove(channelId);
+          return { status: 200, json: pinsOf(buildTopics(collect(now().getTime(), null))) };
+        }
+        if (pins.lookup(channelId) === undefined) return NOT_FOUND;
+        const result = buildTopics(collect(now().getTime(), null));
+        const id = `ch:${channelId}`;
+        // 右腕は上限を見ずに留める（pins に入らないので数えない）
+        if (result.rightHands.some((hand) => hand.id === id)) {
+          if (!pins.store.has(channelId)) pins.store.add(channelId);
+          return { status: 200, json: pinsOf(result) };
+        }
+        const topic = result.topics.find((item) => item.id === id);
+        if (topic === undefined || topic.state === "done") return NOT_FOUND;
+        if (!pins.store.has(channelId)) {
+          if (pinsOfResult(result, pins.store.all()).length >= TOPIC_PIN_MAX) {
+            return { status: 409, json: { error: "pin_limit", max: TOPIC_PIN_MAX } };
+          }
+          pins.store.add(channelId);
+        }
+        return { status: 200, json: pinsOf(result) };
       },
     });
   }
@@ -535,6 +660,37 @@ export function topicRoutes(deps: TopicRouteDeps): Route[] {
       },
     });
   }
+  if (mode !== undefined) {
+    routes.push({
+      method: "POST",
+      pattern: /^\/api\/topics\/ch:(\d{1,25})\/mode$/,
+      handle: async ({ params, body }) => {
+        const channelId = params[0] ?? "";
+        const value: unknown = body?.mode;
+        if (!isProjectPermissionMode(value)) return BAD_REQUEST;
+        const session = mode.deps.topicSessions.get(channelId);
+        if (session === undefined || !cfg.allowedGuildIds.includes(session.guildId)) return NOT_FOUND;
+        const { guildId } = session;
+        const outcome = setSessionMode({ guildId, channelId, mode: value, by: "web" }, mode.deps);
+        switch (outcome.result) {
+          case "not_session":
+            return NOT_FOUND;
+          case "closed":
+          case "not_project":
+          case "busy":
+            return { status: 409, json: { error: outcome.result } };
+          case "unchanged":
+            return { status: 200, json: { result: "unchanged", mode: value } };
+          case "changed":
+            mode.deps.log(`Web から許可のモードを変えました（guild=${guildId}）`);
+            void mode.post(channelId, modeChangedReply(value)).catch((error: unknown) => {
+              mode.deps.log(`許可のモードの変更を Discord に投稿できませんでした（${errorName(error)}）`);
+            });
+            return { status: 200, json: { result: "changed", mode: value } };
+        }
+      },
+    });
+  }
   if (proposals !== undefined) {
     /** 確認の行があり、その話題が許可したサーバーの物か（行が無い・話題が無い・許可の外は 404） */
     const known = (id: number): boolean => {
@@ -584,9 +740,24 @@ export function topicRoutes(deps: TopicRouteDeps): Route[] {
    */
   let recent: { key: string; at: number; response: Promise<RouteResult> } | undefined;
 
-  const begin = async (guildId: string, place: StartTopicPlace, title: string | undefined, text: string | undefined): Promise<RouteResult> => {
+  /** model はモデルの key（resolveModelKey で確かめた物。省略は場所の既定） */
+  const begin = async (
+    guildId: string,
+    place: StartTopicPlace,
+    title: string | undefined,
+    text: string | undefined,
+    model: string | undefined,
+  ): Promise<RouteResult> => {
     const result = await startTopic(
-      { guildId, place, by: "web", at: now(), ...(title === undefined ? {} : { title }), ...(text === undefined ? {} : { text }) },
+      {
+        guildId,
+        place,
+        by: "web",
+        at: now(),
+        ...(title === undefined ? {} : { title }),
+        ...(text === undefined ? {} : { text }),
+        ...(model === undefined ? {} : { model }),
+      },
       start,
     );
     switch (result.result) {
@@ -633,16 +804,21 @@ export function topicRoutes(deps: TopicRouteDeps): Route[] {
       if (title !== undefined && typeof title !== "string") return BAD_REQUEST;
       if (text !== undefined && typeof text !== "string") return BAD_REQUEST;
       if (requested !== undefined && (typeof requested !== "string" || !cfg.allowedGuildIds.includes(requested))) return BAD_REQUEST;
+      // モデルは一覧の key だけ（空文字も知らない key として断る）
+      const rawModel = body?.model;
+      if (rawModel !== undefined && typeof rawModel !== "string") return BAD_REQUEST;
+      const picked = rawModel === undefined ? undefined : resolveModelKey(rawModel);
+      if (rawModel !== undefined && picked === undefined) return { status: 400, json: { error: "invalid_model" } };
       // 要求に無ければ、許可したサーバーのうち /setup 済みの最初の 1 つ
       const guildId = requested ?? cfg.allowedGuildIds.find((id) => guildSettings.get(id) !== undefined);
       if (guildId === undefined) return { status: 409, json: { error: "not_set_up" } };
       // チャンネルを作るのは既定の人格の Bot
       if (!start.defaultConnected()) return { status: 503, json: { error: "bot_disconnected" } };
       const placeKey = place.kind === "general" ? GENERAL_GROUP : `p:${place.name}`;
-      const key = JSON.stringify([guildId, placeKey, normalizeTopicTitle(title ?? ""), (text ?? "").trim()]);
+      const key = JSON.stringify([guildId, placeKey, normalizeTopicTitle(title ?? ""), (text ?? "").trim(), picked?.key ?? ""]);
       const at = now().getTime();
       if (recent !== undefined && recent.key === key && at - recent.at < TOPIC_START_DUPLICATE_MS) return recent.response;
-      const entry = { key, at, response: begin(guildId, place, title, text) };
+      const entry = { key, at, response: begin(guildId, place, title, text, picked?.key) };
       recent = entry;
       const done = await entry.response.catch((error: unknown) => {
         if (recent === entry) recent = undefined;

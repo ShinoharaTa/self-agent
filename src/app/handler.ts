@@ -8,6 +8,7 @@ import type { MemoryStore } from "../store/memories.ts";
 import type { SdkSessionStore } from "../store/sdk-sessions.ts";
 import type { TopicSession, TopicSessionStore } from "../store/topic-sessions.ts";
 import type { UsageStore } from "../store/usage.ts";
+import type { TurnEndEvent } from "./lead.ts";
 import { acceptedChannel, type ChannelKind, type ResolveChannel } from "./access.ts";
 import { type AttachmentSource, attachmentNotes, attachmentReply, type PreparedImages } from "./attachments.ts";
 import type { ChannelOpsQueue } from "./channel-ops.ts";
@@ -52,6 +53,8 @@ export const RUNNING_STEPS_MAX = 30;
 export const WEB_ECHO_PREFIX = "（Web から）";
 /** 右腕（#inbox のエージェント）が始めた話題の最初の依頼を Discord に投稿するときの 1 行目（docs/plan/web-ui-v3.md §4） */
 export const RIGHT_HAND_ECHO_PREFIX = "（右腕から）";
+/** GitHub の通知の［対応］で始めた話題の最初の依頼を Discord に投稿するときの 1 行目（app/github-topics.ts） */
+export const GITHUB_ECHO_PREFIX = "（GitHub の通知から）";
 /** echo の後に停止を始めてターンにしなかったときの Web の会話の知らせ */
 export const WEB_STOPPING_NOTICE = "停止中のためターンにしませんでした";
 // 途中経過の表示は progress.ts（ジョブと共通）。これまでどおり handler からも使えるようにする
@@ -76,6 +79,8 @@ export type HandlerDeps = {
   runner: AgentRunner;
   /** プロジェクトのセッションの runner（SELF_AGENT_CC=1 のときだけ。turn.ts の TurnDeps.projectRunner） */
   projectRunner?: AgentRunner;
+  /** 取り込んだ会話の最初のターンの前置きなど（SELF_AGENT_CC=1 のときだけ。turn.ts の TurnDeps.takeover） */
+  takeover?: TurnDeps["takeover"];
   /**
    * チャンネルの持ち主の人格。発言は持ち主の Bot が受け取った分だけを受け付け、ターンは持ち主の人格の runner で動かす。
    * 無ければすべて既定の人格
@@ -113,6 +118,8 @@ export type HandlerDeps = {
   ownerConnected?: (channelId: string) => boolean;
   /** 停止を始めたか（shutdown.ts の stopping）。Web からの発言の echo の前とキューに入れる前に見る。省略は停止していない扱い */
   stopping?: () => boolean;
+  /** セッションのチャンネルのターンの終わり（統括のまとめ。lead.ts）。返事を返して history を書いた後に 1 回呼ぶ。省略すれば出さない */
+  onTurnEnd?: (event: TurnEndEvent) => void;
   log: (message: string) => void;
 };
 
@@ -162,7 +169,8 @@ export type Handler = {
    * その ID 付きで history の owner の行を書いてから、その投稿への返信としてターンを始める（返信までは待たない）。turnId は owner の行の id（history が無い・書けなければ 0）。
    * 停止を始めていれば、echo の前なら投稿せずに、echo の後ならキューに入れずに stopping。
    * サーバーの許可と /setup 済みの判定は呼び出し側（web/routes/channels.ts の webChannelLookup）が行う。
-   * via が right_hand（右腕が書いた最初の依頼）なら、投稿の 1 行目は「（右腕から）」で、本文の URL は WebFetch の許可に入れない
+   * via が right_hand（右腕が書いた最初の依頼）なら、投稿の 1 行目は「（右腕から）」で、本文の URL は WebFetch の許可に入れない。
+   * via が github（GitHub の通知の［対応］の最初の依頼）なら、投稿の 1 行目は「（GitHub の通知から）」で、本文の URL は WebFetch の許可に入れない
    */
   submitText(input: {
     guildId: string;
@@ -170,10 +178,12 @@ export type Handler = {
     content: string;
     at: Date;
     source: "web";
-    via?: "right_hand";
+    via?: "right_hand" | "github";
   }): Promise<SubmitTextResult>;
   /** 実行中のターン（発言・[続ける]。全部の種類のチャンネル） */
   runningTurns(): RunningTurn[];
+  /** 発言を積んだが、まだ始まっていない（同時実行の枠か、同じチャンネルの前のジョブを待っている）ターンの在るチャンネルの ID */
+  queuedChannels(): string[];
 };
 
 /** 1 ターンの依頼（オーナーの発言か [続ける]） */
@@ -195,6 +205,8 @@ type TurnRequest = {
   historyId?: number;
   /** WebFetch で取得できる URL。無ければ content に書かれた URL */
   allowedUrls?: readonly string[];
+  /** 右腕・GitHub の通知から送った依頼（submitText の via）。ターンの終わりの事象にだけ使い、DB・history には書かない */
+  via?: "right_hand" | "github";
 };
 
 function describeError(error: unknown): string {
@@ -258,6 +270,7 @@ export function createHandler(deps: HandlerDeps): Handler {
   const turnDeps: TurnDeps = {
     runner,
     ...(deps.projectRunner === undefined ? {} : { projectRunner: deps.projectRunner }),
+    ...(deps.takeover === undefined ? {} : { takeover: deps.takeover }),
     ...(personas === undefined ? {} : { personas }),
     sessions,
     seeds,
@@ -275,6 +288,13 @@ export function createHandler(deps: HandlerDeps): Handler {
    * 中断（controller）はセッションのチャンネルのターンだけ
    */
   const running = new Map<string, RunningEntry>();
+  /** 積んだが、まだ始まっていない発言のターンの数（key は channelId。0 になったら消す） */
+  const queued = new Map<string, number>();
+  const unqueue = (channelId: string): void => {
+    const count = (queued.get(channelId) ?? 0) - 1;
+    if (count > 0) queued.set(channelId, count);
+    else queued.delete(channelId);
+  };
   /**
    * 最後に振ったターンの番号（ターンごとに 1 ずつ増やす。セッションのチャンネルのターンは [中断] のボタンに入れる）。
    * 開始値は handler を作った時刻のミリ秒にし、再起動しても前の番号（残ったボタン）と重ならないようにする
@@ -419,6 +439,8 @@ export function createHandler(deps: HandlerDeps): Handler {
     const finished = result;
     // 返事の行は返信の後に書く（text は REVIVED_NOTE を付ける前の返信の本文）
     const recordReply = (text: string): void => {
+      const outcome = turnOutcome(finished);
+      const durationMs = finished.ok ? finished.durationMs : now().getTime() - startedAt;
       recordHistory(
         history,
         {
@@ -428,13 +450,29 @@ export function createHandler(deps: HandlerDeps): Handler {
           source: request.source,
           persona,
           text,
-          outcome: turnOutcome(finished),
+          outcome,
           steps,
           toolCalls: finished.toolCalls,
-          durationMs: finished.ok ? finished.durationMs : now().getTime() - startedAt,
+          durationMs,
         },
         log,
       );
+      // 統括のまとめは話題（セッションのチャンネル）のターンだけ。返信・history・ターンの結果は変えない
+      if (kind !== "session" || deps.onTurnEnd === undefined) return;
+      try {
+        deps.onTurnEnd({
+          guildId,
+          channelId,
+          durationMs,
+          outcome,
+          ...(request.via === undefined ? {} : { via: request.via }),
+          byRightHand: current?.origin === "inbox",
+          // Discord のオーナーの発言への返信で返した（上限の 1 通は返信にしない）
+          pinged: request.source === "discord" && request.replyToId !== undefined && outcome !== "max_turns",
+        });
+      } catch {
+        log("まとめの受け付けに失敗しました");
+      }
     };
 
     if (result.ok) {
@@ -532,9 +570,22 @@ export function createHandler(deps: HandlerDeps): Handler {
       );
     }
     // セッションのターンは同時実行の枠を 1 つ #inbox・#tasks 用に残す
-    await queue.run(request.channelId, () => handleTurn(request, channelName, revived), {
-      session: request.kind === "session",
-    });
+    // 枠を取って呼ばれたら順番待ちから外す（呼ばれずに終わった・投げたときは finally で外す）
+    queued.set(request.channelId, (queued.get(request.channelId) ?? 0) + 1);
+    let started = false;
+    try {
+      await queue.run(
+        request.channelId,
+        () => {
+          started = true;
+          unqueue(request.channelId);
+          return handleTurn(request, channelName, revived);
+        },
+        { session: request.kind === "session" },
+      );
+    } finally {
+      if (!started) unqueue(request.channelId);
+    }
   };
 
   return {
@@ -586,11 +637,13 @@ export function createHandler(deps: HandlerDeps): Handler {
       if (deps.ownerConnected !== undefined && !deps.ownerConnected(channelId)) return { result: "bot_disconnected" };
       if (deps.stopping?.() === true) return { result: "stopping" };
       // Discord の時系列に Web の発言を残す（返事はこの投稿への返信になる）。メンションは鳴らさない（sendMessage の既定）
+      const prefix = via === "right_hand" ? RIGHT_HAND_ECHO_PREFIX : via === "github" ? GITHUB_ECHO_PREFIX : WEB_ECHO_PREFIX;
+      const speaker = via === "right_hand" ? "右腕の" : via === "github" ? "GitHub の通知の" : "Web の";
       let messageId: string;
       try {
-        messageId = await gateway.sendMessage(channelId, { text: `${via === "right_hand" ? RIGHT_HAND_ECHO_PREFIX : WEB_ECHO_PREFIX}\n${content}` });
+        messageId = await gateway.sendMessage(channelId, { text: `${prefix}\n${content}` });
       } catch (error) {
-        log(`${via === "right_hand" ? "右腕の" : "Web の"}発言の投稿に失敗しました: ${describeError(error)}`);
+        log(`${speaker}発言の投稿に失敗しました: ${describeError(error)}`);
         return { result: "echo_failed" };
       }
       const turnId =
@@ -601,7 +654,7 @@ export function createHandler(deps: HandlerDeps): Handler {
         ) ?? 0;
       // echo の間に停止を始めていれば、ターンにしない（停止の待ちに入らないため）
       if (deps.stopping?.() === true) {
-        log(`停止中のため ${via === "right_hand" ? "右腕の" : "Web の"}投稿をターンにしませんでした`);
+        log(`停止中のため ${speaker}投稿をターンにしませんでした`);
         // owner の行が返事の無いまま残らないように知らせを足す
         recordHistory(
           history,
@@ -620,12 +673,14 @@ export function createHandler(deps: HandlerDeps): Handler {
         replyToId: messageId,
         source,
         historyId: turnId,
-        ...(via === "right_hand" ? { allowedUrls: [] } : {}),
+        ...(via === "right_hand" || via === "github" ? { allowedUrls: [] } : {}),
+        ...(via === undefined ? {} : { via }),
       }).catch((error: unknown) =>
         log(`ターンの処理中にエラーが発生しました: ${describeError(error)}`),
       );
       return { result: "accepted", turnId, messageId };
     },
+    queuedChannels: () => [...queued.keys()],
     runningTurns: () =>
       [...running.entries()].map(([channelId, turn]) => ({
         guildId: turn.guildId,

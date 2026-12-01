@@ -1,5 +1,7 @@
 # Web UI の磨き（UI-1〜UI-6・NAV・UI-7〜UI-12）: 今の画面と決まりの差と PR の段
 
+> 注記（2026-11-28。#528）: 今の殻の設計。新しい入口は `docs/plan/web-ui-home.md`（`docs/archive/` へ動かすのは入れ替えの後の Z）。残りの段の扱いは `docs/plan/web-ui-rebuild.md` §8。
+
 関連 issue: #225（決まりと画面）・#224（PWA）・#235（スマホの下タブ）・#248（スマホの第 2 回。fix #249・UI-7 #250・UI-8 #251）。決まりは `docs/design/WEB-UI-GUIDELINES.md`、PWA の節は `docs/plan/web-ui.md` §11。
 
 
@@ -165,7 +167,7 @@ NAV-1（タブとシート。#48・#49・#52・#53）→ NAV-2（全幅の一覧
 触る: `src/web/static.ts`、`index.html`、`src/web/static/`（manifest・SVG・PNG）、`scripts/make-icons.ts`、`package.json`（`make-icons`）、`test/`。
 1. `static.ts`: `STATIC_NAME` に `png|webmanifest`、`CONTENT_TYPES` に `png: "image/png"`・`webmanifest: "application/manifest+json; charset=utf-8"`。先頭のコメント・`staticFileFor` の JSDoc・`server.ts` の `/static/*` のコメントの拡張子の並びも合わせる。
 2. `scripts/make-icons.ts`: 図形の定義（角丸の正方形の地 `#11141c`、2 本の横線 `#eef0f5`、右下の点 `#6b9aff`）から `app-icon.svg`・`apple-touch-icon.png`（180）・`icon-192.png`・`icon-512.png`・`icon-512-maskable.png`（印は中央 80% の円の中）を `node:zlib` だけで書く（web-ui.md §11.5）。
-3. `manifest.webmanifest`（web-ui.md §11.1。`background_color` `#0b0d14`・`theme_color` `#11141c`）。
+3. `manifest.webmanifest`（web-ui.md §11.1。`background_color` `#0b0d14`（当時。今は `#05060a`。#463）・`theme_color` `#11141c`）。
 4. `index.html`: `rel="manifest"`・`rel="icon"`（`app-icon.svg`）・`apple-touch-icon`・`apple-mobile-web-app-capable`・`apple-mobile-web-app-status-bar-style`・`apple-mobile-web-app-title`。
 5. テスト: `/static/manifest.webmanifest`・`/static/icon-192.png` が認証なしで 200 と正しい Content-Type。`/static/x.json`・`/static/a/b.png`・`/static/.png` は 404。index.html の grep（manifest・theme-color 2 つ・apple-touch-icon・inline なし）。PNG の先頭 8 バイトと IHDR の幅・高さ。maskable の中央 80% の外側が地の色だけ。`make-icons` の出力が commit と一致。
 6. 受け入れ: web-ui.md §11.6。
@@ -419,3 +421,5 @@ WEB-UI-GUIDELINES.md §11 の 7 つ。オーナーに聞くことは無し。
 #### UI-12 標準 PWA の細部（#112）（済。#255。`black-translucent` にし、ライトのときはホーム画面から開いたときだけステータスバーの裏の帯を `--primary` の暗い色に。docs/plan/web-ui.md §11.2）
 
 `index.html` の `apple-mobile-web-app-status-bar-style` を判断に合わせて変える（1 行）。
+
+> 注（M8。#381）: M2〜M8 の間は入口が 2 つあった（`/` の古い殻と `/static/v3.html` の新しい殻）。M8 から `/` は新しい殻（docs/plan/web-ui-v3.md）で、この節（スマホの第 2 回）は古い殻（`/static/classic.html`）の決まり。古い殻を消す M8b でこの節を閉じる。
