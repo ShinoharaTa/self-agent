@@ -1035,7 +1035,8 @@ export class SdkAgentRunner implements AgentRunner {
         toolCalls: tools.count(),
         ...failedUsage(),
         ...rejected(),
-        ...(rateLimit === undefined ? {} : { rateLimit }),
+        // 手順の上限（error_max_turns）は利用枠の上限と読まない（docs/plan/rate-limit-retry.md §4.1）
+        ...(rateLimit === undefined || result.subtype === "error_max_turns" ? {} : { rateLimit }),
       };
     }
     // 出力の合計は result メッセージの usage（メインループだけ・このターンの分）。数でなければ入れない
