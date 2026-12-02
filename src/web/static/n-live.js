@@ -124,11 +124,15 @@ export function tailView({ id, chan, turns, running, topics, at, now, stopping, 
   const rows = listOf(turns, "turns");
   const last = rows.length > 0 ? rows[rows.length - 1] : null;
   const stopped = !!last && typeof last === "object" && last.kind === "agent" && chan === "session" && run === null && !(continued instanceof Set && continued.has(last.id));
-  const kind = stopped && last.outcome === "max_turns" ? "cont" : stopped && last.outcome === "failed" ? "resend" : null;
+  // 失敗のうち送り直せるのは、サーバーの失敗の返事（FAILURE_REPLY）の行だけ（プロジェクトのセッションを動かせない等の失敗は 409 not_failed になる）
+  const kind = stopped && last.outcome === "max_turns" ? "cont" : stopped && last.outcome === "failed" && last.text === RESENDABLE_TEXT ? "resend" : null;
   const cont = kind !== null ? { key: last.id, busy: continuing instanceof Set && continuing.has(id), kind } : null;
   if (run === null && wait === null && cont === null) return null;
   return { run: run === null ? null : runRow(run, at, now, stopping), wait, cont };
 }
+
+/** 送り直せる失敗の返事の字（サーバーの FAILURE_REPLY。利用枠の上限で止まった時も同じ字） */
+export const RESENDABLE_TEXT = "処理に失敗しました。時間をおいてもう一度送ってください。";
 
 /** 止めている最中の印を、実行中のターンが消えた・別のターンになった会話から外した新しい Map（替わらなければ同じ物） */
 export function pruneStopping(stopping, running) {
@@ -152,5 +156,5 @@ function noteOf(err, other, codes) {
 export const stopNote = (err) => noteOf(err, "止められませんでした。", { stale: "この操作は古くなっています" });
 /** ［続ける］が通らなかった時の字（今の画面と同じ: 実行中は「実行中のターンがあります」） */
 export const contNote = (err) => noteOf(err, "続けられませんでした。", { running: "実行中のターンがあります", stale: "この操作は古くなっています" });
-/** ［もう一度送る］が通らなかった時の字（実行中は［続ける］と同じ。最後が失敗でなくなった・口が無い（404）は「この操作は古くなっています」） */
-export const resendNote = (err) => noteOf(err, "送り直せませんでした。", { running: "実行中のターンがあります", not_failed: "この操作は古くなっています" });
+/** ［もう一度送る］が通らなかった時の字（実行中は［続ける］と同じ。送り直せない（再起動の後・区切りの後など）は「この返事は送り直せません」、口が無い（404）は「この操作は古くなっています」） */
+export const resendNote = (err) => noteOf(err, "送り直せませんでした。", { running: "実行中のターンがあります", not_failed: "この返事は送り直せません" });
