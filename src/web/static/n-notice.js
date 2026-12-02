@@ -101,7 +101,7 @@ function leadRow(e, zone, now) {
 
 /**
  * 通知のタブの描く物の表。notices・github・topics・seen はデータ層の同じ名前の物（null はまだ読めていない。github はデータ層の { notifications, handoff } か null）、
- * githubOn は GitHub の通知が有効か（無効なら github を見ない）、seenAt は見た通知の時刻（ISO か null）、zone は表示のタイムゾーン、now は今の時刻、
+ * githubOn は GitHub の通知が有効か（true・false。未定は null。true でなければ github を見ない）、seenAt は見た通知の時刻（ISO か null）、zone は表示のタイムゾーン、now は今の時刻、
  * pending はデータ層の押している間の印（"gh:<id>"）、msg は押した行の 1 行（{ key, kind: "ok"・"err", text, open: 開く先の channelId か null } か null）。
  * 行の msg は { kind, text, open } か null（押した行が一覧に無ければ出さない）。count は見ていない数（下のタブの数）、newest は並んだ物の一番新しい時刻（ISO か null。見た印に使う）。
  * 同じ入力には同じ出力で、入力を書き換えない
@@ -123,8 +123,8 @@ export function noticesView({ notices, github, githubOn, topics, seen, seenAt, z
   return {
     state: tab.ready ? "ready" : "wait",
     count: tab.unseen,
-    // GitHub が有効でまだ読めていない間は、見た印を決めない（後から来た通知を見た事にしない）
-    settled: tab.ready && (githubOn !== true || gh !== null),
+    // GitHub が無効と分かっているか、有効で読めた時だけ見た印を決める（未定・まだ読めていない間に決めると、後から来た古い通知を数える）
+    settled: tab.ready && (githubOn === false || (githubOn === true && gh !== null)),
     newest,
     rows,
   };
