@@ -37,7 +37,7 @@
 // 真ん中のタスク・通知は「‹ 会話」か Esc で会話のタブへ戻る（タブと同じく履歴を置き換える）。Ctrl+K（Mac は ⌘K）は左の柱の探す欄へ
 import { answerNote, cardKeys, cardsView, closeNote, emptyDraft, moveNote, permitNote, pickLabel, pickOther, questionPicks } from "./n-ask.js";
 import { BAND_HOLD_MS, bandOf } from "./n-band.js";
-import { OLDER_PX, PINCH_RECHECK_MS, PINCH_SLACK, canMarkRead, handChannel, keepTop, lastRowId, nearEnd, newBelow, viewFit } from "./n-calc.js";
+import { OLDER_PX, PINCH_RECHECK_MS, PINCH_SLACK, canMarkRead, findMod, handChannel, keepTop, lastRowId, nearEnd, newBelow, viewFit } from "./n-calc.js";
 import { contNote, liveTitle, liveView, pruneStopping, runOf, stopNote, tailView } from "./n-live.js";
 import { NOTICES_SEEN_KEY, actNote, actResult, nextSeen, noticesView } from "./n-notice.js";
 import { MODE_ROWS, SUMMARY_MAX_MS, lastRealId, modeNote, modeText, opNote, opsView, summaryLive, waitText } from "./n-op.js";
@@ -62,13 +62,13 @@ export const LIVE_TICK_MS = 1000;
 
 /**
  * env = { store, draw(props), nav: { hash, mark, push, replace, back, toOld, reopen }, keep: { get, set }, clock: { now, set, clear },
- * page: { visible, paint(attrs), holdFocus, backFocus, focusPush, focusTitle, talkBox, talkTo(top), touch, draft(text), grow(text), refocus(to), inInput, view, fit(f), pin, wide, focusFind } }（keep は投げない。読めなければ null。talkBox は会話の箱の { scrollTop, clientHeight, scrollHeight } か null、talkTo は "end" か数。
+ * page: { visible, paint(attrs), holdFocus, backFocus, focusPush, focusTitle, talkBox, talkTo(top), touch, draft(text), grow(text), refocus(to), inInput, view, fit(f), pin, wide, mac, focusFind } }（keep は投げない。読めなければ null。talkBox は会話の箱の { scrollTop, clientHeight, scrollHeight } か null、talkTo は "end" か数。
  * touch はタッチが主の端末か、draft は入力欄の字と伸びの写しを書く・grow は写しだけ書く（どちらも入力欄が無ければ何もしない）。
  * refocus は焦点が失われている時だけ、"input" なら入力欄（無ければ題）・ほかは題へ送る。inInput は今 焦点が入力欄に在るか。
  * view は見えている所の { height, width, top, scale }（無ければ null）、fit は viewFit の答えを根に書く（null なら全部 外す）、pin はずらされたページを上へ戻す。
  * focusSel(sel, lost) は下のタブの面の中で sel に当たる最初の要素へ焦点を送る（無ければ何もしない。lost が真なら焦点が失われている時だけ））。focusPushSel(sel, lost) は押して入る画面の中で同じ事をする（取り込みの確かめの［やめる］・「この話題」）。
- * wide は 1024px 以上か（測るだけ。§4.6 の N6a）、focusFind は左の柱の探す欄へ焦点を送る（無ければ何もしない）。
- * 返す口は start・on・routeChanged・keyDown(key, composing, mod)・kept(key)・shown・schemeChanged・resized・viewport・widened（n-app.js がイベントにつなぐ）
+ * wide は 1024px 以上か（測るだけ。§4.6 の N6a）、mac は Mac か（探す欄のキーが ⌘K。無ければ偽）、focusFind は左の柱の探す欄へ焦点を送る（無ければ何もしない）。
+ * 返す口は start・on・routeChanged・keyDown(key, composing, mods)・kept(key)・shown・schemeChanged・resized・viewport・widened（n-app.js がイベントにつなぐ）
  */
 export function createApp(env) {
   const { store, nav, keep, clock, page } = env;
@@ -1741,11 +1741,11 @@ export function createApp(env) {
 
   /**
    * キーを押した。Esc で `⋯` の一覧を閉じた・押して入る画面を閉じに行った・1024px 以上で真ん中のタスク・通知から会話へ戻ったら true（一覧が先。つなぎ直しの面が出ている間は聞かない。裏の経路が押して入る画面のままでも、黙って戻らない）。
-   * composing は変換中か（変換を取り消す Esc で画面を閉じない）。mod は Ctrl か ⌘ を押しているか: 1024px 以上で押して入る画面が無い時の K は左の柱の探す欄へ焦点を送って true（§4.6 の N6a）
+   * composing は変換中か（変換を取り消す Esc で画面を閉じない）。mods は押している修飾 { ctrl, meta, shift, alt }。探す欄の修飾（n-calc.js の findMod。page.mac() なら ⌘ だけ・ほかは Ctrl だけ・Shift と Alt は無し）で 1024px 以上で押して入る画面が無い時の K は左の柱の探す欄へ焦点を送って true（§4.6 の N6a）
    */
-  function keyDown(key, composing, mod) {
+  function keyDown(key, composing, mods) {
     if (composing === true || store.get().conn === "auth") return false;
-    if (mod === true && (key === "k" || key === "K")) {
+    if ((key === "k" || key === "K") && findMod(mods, typeof page.mac === "function" && page.mac() === true)) {
       if (!S.wide || pushed() || S.next !== null) return false;
       if (S.menu !== null) {
         S.menu = null;

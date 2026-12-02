@@ -12,6 +12,8 @@ const box = document.getElementById("n-root");
 let focusBack = null;
 /** 3 本柱の幅（§4.6 の N6a。n-shell.css の n-shell-wide はこの答えで付く） */
 const wideQuery = matchMedia("(min-width: 1024px)");
+/** Mac か（探す欄へのキーが ⌘K か Ctrl+K かは配線が決める。userAgentData が在ればその platform、無ければ navigator.platform） */
+const mac = /mac|iphone|ipad|ipod/i.test((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "");
 
 const store = createStore({
   http: (path, init) => fetch(path, init),
@@ -159,6 +161,8 @@ const app = createApp({
     },
     /** 1024px 以上か（測るだけ） */
     wide: () => wideQuery.matches,
+    /** Mac か（測るだけ） */
+    mac: () => mac,
     /** 左の柱の探す欄へ焦点を送り、字を選ぶ（無ければ何もしない。Ctrl+K） */
     focusFind() {
       const q = document.querySelector(".n-col-l .n-tp-q");
@@ -200,7 +204,7 @@ if (app.start()) {
   addEventListener("popstate", app.routeChanged);
   addEventListener("hashchange", app.routeChanged);
   addEventListener("keydown", (event) => {
-    if (app.keyDown(event.key, event.isComposing || event.keyCode === 229, event.ctrlKey || event.metaKey)) event.preventDefault();
+    if (app.keyDown(event.key, event.isComposing || event.keyCode === 229, { ctrl: event.ctrlKey, meta: event.metaKey, shift: event.shiftKey, alt: event.altKey })) event.preventDefault();
   });
   addEventListener("storage", (event) => app.kept(event.key));
   addEventListener("resize", app.resized);
