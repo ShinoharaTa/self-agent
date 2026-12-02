@@ -24,6 +24,7 @@
 // 話題（§4.6 の N2a）: 一覧はいつも読む。探す字はこの画面の間だけ持つ（タブを離れても残す）。済みは群ごとに 1 つだけ開き、開いた群を ?done= で読む（今の画面と同じく、会話を開いて戻っても開いたまま）。
 // 話題のタブの間は running も読む（右腕の札の作業中の印。今の画面の handRowModel と同じ）。
 // 「ほかのプロジェクト」の開閉は今の画面と同じ鍵で覚える。行は会話のタブで開いて履歴に積む（札と同じ）
+// あなたの番（§4.6 の N3a）: 一覧（topics）と既読から、番のカードと返事が来ている話題を描く（読む物は増やさない）。下のタブの数は番の数。［開く］は会話を開く口と同じ
 import { answerNote, cardKeys, cardsView, closeNote, emptyDraft, moveNote, permitNote, pickLabel, pickOther, questionPicks } from "./n-ask.js";
 import { BAND_HOLD_MS, bandOf } from "./n-band.js";
 import { OLDER_PX, PINCH_RECHECK_MS, PINCH_SLACK, canMarkRead, handChannel, keepTop, lastRowId, nearEnd, newBelow, viewFit } from "./n-calc.js";
@@ -36,6 +37,7 @@ import { talkView } from "./n-talk.js";
 import { DONE_MORE, DONE_SHOWN, RESULT_MS, doneText, placeOf, skipText, stopText, taskNote, tasksView } from "./n-task.js";
 import { zoned } from "./n-time.js";
 import { OTHERS_KEY, topicsView } from "./n-topic.js";
+import { turnView } from "./n-turn.js";
 
 /** 出の動きの終わり（animationend）が来ない時の保険（ms） */
 export const PUSH_LEAVE_MS = 400;
@@ -610,6 +612,7 @@ export function createApp(env) {
     if (!noticesBase) S.noteMsg = null;
     const notices = noticesOf(st, noticesBase);
     const topicsBase = baseOf(S.next || S.route, S.under).tab === "topics";
+    const turn = turnView({ topics: st.topics, seen: st.seen, zone: st.status && typeof st.status.timeZone === "string" ? st.status.timeZone : null, now: clock.now() });
     env.draw({
       route: S.route,
       base: baseOf(S.next || S.route, S.under),
@@ -617,11 +620,12 @@ export function createApp(env) {
       band: bandOf({ conn: st.conn, status: st.status, offlineMs }),
       gate: st.conn === "auth",
       pref: S.pref,
-      badges: { tasks: { count: tasks.count }, notices: { count: notices.count } },
+      badges: { turn: { count: turn.count }, tasks: { count: tasks.count }, notices: { count: notices.count } },
       talk: shown,
       tasks: tasksBase ? tasks : null,
       notices: noticesBase ? notices : null,
       topics: topicsBase ? topicsOf(st) : null,
+      turn: baseOf(S.next || S.route, S.under).tab === "turn" ? turn : null,
       typing: S.typing,
       on,
     });

@@ -229,6 +229,7 @@ const NEXT_SHOTS: readonly string[] = [
   "phone-dark-next-running", "phone-light-next-queued", "phone-dark-next-stopping", "phone-dark-next-stopped", "phone-dark-next-continue",
   "phone-dark-next-tasks", "phone-dark-next-tasks-result", "phone-dark-next-tasks-ask", "phone-dark-next-tasks-zero", "phone-light-next-tasks-kaki",
   "phone-dark-next-notices-badge", "phone-dark-next-notices", "phone-dark-next-notices-act", "phone-dark-next-notices-zero", "phone-light-next-notices",
+  "phone-dark-next-turn", "phone-dark-next-turn-replies", "phone-dark-next-turn-zero", "phone-dark-next-turn-none", "phone-light-next-turn",
   "phone-dark-next-topics", "phone-dark-next-topics-find", "phone-dark-next-topics-done", "phone-light-next-topics",
   // 会話の中のカード（§4.6 の N1d）: 種類ごとに明暗 1 組
   ...(["dark", "light"] as const).flatMap((theme) => ["permission", "question", "close", "move", "stop"].map((kind) => `phone-${theme}-next-card-${kind}`)),
@@ -7338,13 +7339,11 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
             if (now.history !== before) problems.push(`タブ ${i + 1}: 履歴が ${before} → ${now.history}`);
             if (now.title !== title) problems.push(`タブ ${i + 1}: 面の題が ${String(now.title)}`);
             problems.push(...tabProblems(now, i + 1, `タブ ${i + 1}`));
-            // 準備中の面（［設定］と今までの画面へのリンク）はあなたの番のタブだけに残る（話題は話題の面。§4.6 の N2a。タスクはタスクの面。N4a。通知は通知の面。N4b）
+            // 準備中の面（［設定］と今までの画面へのリンク）はどのタブにも残らない（話題は話題の面。§4.6 の N2a。あなたの番はあなたの番の面。N3a。タスクはタスクの面。N4a。通知は通知の面。N4b）
             const link = await page.evaluate(() => document.querySelector(".n-main .n-soon-link")?.getAttribute("href") ?? null);
-            const FACE: Record<string, string> = { "#/topics": ".n-main .n-tp", "#/tasks": ".n-main .n-tasks", "#/notices": ".n-main .n-notes" };
-            const face = FACE[hash];
-            if (face !== undefined) {
-              if (link !== null || (await page.locator(face).count()) !== 1) problems.push(`タブ ${i + 1}: ${title}の面が無い（準備中の面のリンク ${String(link)}）`);
-            } else if (link !== "/") problems.push(`タブ ${i + 1}: 今までの画面へのリンクが ${String(link)}`);
+            const FACE: Record<string, string> = { "#/topics": ".n-main .n-tp", "#/turn": ".n-main .n-turns", "#/tasks": ".n-main .n-tasks", "#/notices": ".n-main .n-notes" };
+            const face = FACE[hash] ?? ".n-main .n-soon";
+            if (link !== null || (await page.locator(face).count()) !== 1) problems.push(`タブ ${i + 1}: ${title}の面が無い（準備中の面のリンク ${String(link)}）`);
           }
           // 古い経路は、同じ hash を付けて / へ（/ は空の html に差し替え、今の殻を起こさない）
           const legacy = base + "/";
@@ -7657,12 +7656,12 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
 
         await step("next-look", ["phone-dark-next-look"], async () => {
           const from = logLines.length;
-          // ［設定］は準備中の面（会話のほかのタブ）に在る。来た元のタブへ帰るのは話題のタブで見る
-          await open(page, "#/turn");
+          // ［設定］は話題のタブの足元に在る（§4.6 の N3a で準備中の面は無くなった）
+          await open(page, "#/topics");
           const problems: string[] = [];
           const start = await lookOf(page);
           // 家で［設定］を押す: 履歴が 1 つ増え、dialog が 1 つ、戻るに焦点
-          await page.locator(".n-soon-btn").click();
+          await page.locator("button.n-tp-go").click();
           await settled(page);
           const opened = await lookOf(page);
           if (opened.hash !== "#/look") problems.push(`設定: hash が ${opened.hash}`);
@@ -7675,10 +7674,10 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
           await settled(page);
           const closed = await lookOf(page);
           if (closed.hash !== start.hash) problems.push(`Esc: hash が ${closed.hash}（${start.hash} のはず）`);
-          if (closed.focus !== "n-soon-btn") problems.push(`Esc: 焦点が ${String(closed.focus)}（［設定］のはず）`);
-          problems.push(...tabProblems(closed, 2, "Esc の後"));
+          if (closed.focus !== "n-tp-go") problems.push(`Esc: 焦点が ${String(closed.focus)}（［設定］のはず）`);
+          problems.push(...tabProblems(closed, 1, "Esc の後"));
           // もう 1 回開いて撮る
-          await page.locator(".n-soon-btn").click();
+          await page.locator("button.n-tp-go").click();
           await settled(page);
           if (problems.length === 0) await shot(page, "phone-dark-next-look");
           // 若竹を選ぶ: 根の属性・localStorage・theme-color。読み直しても同じ
@@ -8624,6 +8623,157 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
       }
     }
 
+    // あなたの番のタブ（§4.6 の N3a）: 一覧の応答を作り物に差し替える（ほかの欄は本物のまま）。番は 右腕・許可・質問・判断待ち・締めの確認・付け替えの提案・上限・失敗・cc: の 9 つ、
+    // 返事が来ている話題は 3 つ（最後の行を見ていない返事に）。0 件（返事だけ）と、どちらも無い面、明るい藍。数とカードの数が同じ・［開く］で会話へ・cc: は今の殻へのリンク・当たり・横にはみ出さない
+    const turnAt = (min: number): string => new Date(Date.now() - min * 60000).toISOString();
+    /** 番と返事を作り物にし（mode: all は番と返事、replies は返事だけ、none はどちらも無し）、返す関数で外す */
+    async function fakeTurns(page: Page, mode: "all" | "replies" | "none"): Promise<() => Promise<void>> {
+      const match = (url: URL): boolean => url.pathname === "/api/topics";
+      const handler = async (route: Route): Promise<void> => {
+        const response = await route.fetch();
+        const json = (await response.json()) as Record<string, any>;
+        const topics: Array<Record<string, any>> = Array.isArray(json.topics) ? json.topics : [];
+        const open = topics.filter((t) => typeof t.id === "string" && t.id.startsWith("ch:") && t.state !== "done" && t.pinned !== true && t.mark !== "running");
+        const turns = mode === "all" ? open.slice(0, 7) : [];
+        const replies = mode === "none" ? [] : open.slice(7, 10);
+        const KINDS = [
+          { kind: "permission", summary: "Bash: npm test -- receipts", since: turnAt(3) },
+          { kind: "question", summary: "見出しはいくつにしますか", since: turnAt(12) },
+          { kind: "waiting", summary: "どちらの書き方に揃えるか決めてほしい", since: turnAt(40) },
+          { kind: "confirm", summary: "閉じる前の確認", since: turnAt(65) },
+          { kind: "confirm", summary: "場所を blog-site に変える確認", since: turnAt(90) },
+          { kind: "max_turns", summary: "手順の上限で止まりました", since: turnAt(180) },
+          { kind: "failed", summary: "止まりました", since: turnAt(60 * 26) },
+        ];
+        const next = topics.map((t) => {
+          const i = turns.indexOf(t);
+          if (i >= 0) return { ...t, mark: "turn", turn: { expiresAt: null, ...KINDS[i] } };
+          const r = replies.indexOf(t);
+          if (r >= 0) return { ...t, mark: null, turn: null, activityAt: turnAt(5 + r * 50), last: { id: 990100 + r, at: turnAt(5 + r * 50), kind: "agent" } };
+          // ほかの話題は番も未読の返事も無しに
+          return { ...t, ...(t.mark === "turn" ? { mark: null } : {}), turn: null, last: t.last && t.last.kind === "agent" ? { ...t.last, kind: "user" } : t.last };
+        });
+        const hands: Array<Record<string, any>> = Array.isArray(json.rightHands) ? json.rightHands : [];
+        const handTurn = mode === "all" && hands.length > 0;
+        const rightHands = hands.map((h, i) => ({ ...h, turn: handTurn && i === 0 ? { kind: "waiting", summary: "どの話題から片付けるか決めてほしい", since: turnAt(1), expiresAt: null } : null }));
+        const cc = mode === "all"
+          ? [{ id: "cc:shots-session", title: "端末の作業", group: "other", place: { dir: null }, origin: "cc", pinned: false, persona: null, sessionId: "shots-session", cwdLabel: "~/tmp", mark: "turn", turn: { kind: "confirm", summary: "Claude Code に送る確認", since: turnAt(8), expiresAt: null }, state: "active", activityAt: turnAt(8), last: null, movable: { reason: "x" }, link: null, queued: false, stopped: false, ended: null, tookMs: null, byRightHand: false }]
+          : [];
+        const turnIds = [...(handTurn ? [hands[0].id] : []), ...turns.map((t) => t.id), ...cc.map((t) => t.id)];
+        await route.fulfill({ response, json: { ...json, topics: [...next, ...cc], rightHands, turnIds, turns: turnIds.length } });
+      };
+      await page.route(match, handler);
+      return () => page.unroute(match, handler);
+    }
+    /** あなたの番の面の今（数・カード・開く口・返事の行・数の印・当たり・箱の幅） */
+    const turnOf = (page: Page) =>
+      page.evaluate(() => {
+        const body = document.querySelector(".n-main .n-view-body");
+        const hits = [...document.querySelectorAll(".n-main .n-turn-open, .n-main .n-reply")].map((e) => e.getBoundingClientRect()).map((r) => ({ width: r.width, height: r.height }));
+        return {
+          hero: document.querySelector(".n-turn-n")?.textContent ?? null,
+          cards: [...document.querySelectorAll(".n-turn")].map((e) => e.getAttribute("data-k") ?? ""),
+          strong: [...document.querySelectorAll(".n-turn-strong")].map((e) => e.getAttribute("data-k") ?? ""),
+          stops: document.querySelectorAll(".n-turn-stop").length,
+          links: [...document.querySelectorAll("a.n-turn-open")].map((e) => e.getAttribute("href") ?? ""),
+          replies: [...document.querySelectorAll(".n-reply")].map((e) => (e.querySelector(".n-reply-t")?.textContent ?? "").trim()),
+          msgs: [...document.querySelectorAll(".n-main .n-tasks-msg")].map((e) => (e.textContent ?? "").trim()),
+          badge: document.querySelectorAll(".n-tab")[2]?.getAttribute("aria-label") ?? null,
+          tabText: (document.querySelectorAll(".n-tab")[2]?.textContent ?? "").trim(),
+          hits,
+          body: body ? { scrollWidth: body.scrollWidth, clientWidth: body.clientWidth } : null,
+        };
+      });
+    type TurnNow = Awaited<ReturnType<typeof turnOf>>;
+    const turnProblems = (n: TurnNow, where: string): string[] => [
+      ...(n.body === null || n.body.scrollWidth > n.body.clientWidth ? [`d ${where}: あなたの番の箱が横にはみ出す（${JSON.stringify(n.body)}）`] : []),
+      ...n.hits.filter((r) => r.height < HIT_MIN.phone || r.width < HIT_MIN.phone).map((r) => `${where}: 当たりが ${Math.round(r.width)}×${Math.round(r.height)}`),
+    ];
+    const turnNames = ["phone-dark-next-turn", "phone-dark-next-turn-replies", "phone-dark-next-turn-zero", "phone-dark-next-turn-none"];
+    if (turnNames.some(wanted)) {
+      const label = "next-phone-dark-turn";
+      const { ctx, page } = await contextFor("phone", "dark", label);
+      try {
+        await step("next-turn", turnNames, async () => {
+          const from = logLines.length;
+          const problems: string[] = [];
+          let off = await fakeTurns(page, "all");
+          try {
+            await open(page, "#/turn");
+            const n = await turnOf(page);
+            const look = await lookOf(page);
+            problems.push(...tabProblems(look, 2, "番"), ...turnProblems(n, "番"));
+            if (look.title !== "あなたの番") problems.push(`番: 面の題が ${String(look.title)}`);
+            if (n.cards.length !== 9 || n.hero !== "9") problems.push(`番: カード ${n.cards.length}・数 ${String(n.hero)}（9 のはず）`);
+            if (n.badge !== "あなたの番 9 件") problems.push(`番: 下のタブが ${String(n.badge)}（あなたの番 9 件のはず）`);
+            if (n.strong.length !== 1 || n.strong[0] !== n.cards[0]) problems.push(`番: 強いカードが ${n.strong.join(",")}（一番上の 1 枚のはず）`);
+            if (n.stops !== 2) problems.push(`番: 止まった印が ${n.stops}（2 のはず）`);
+            if (n.links.join(",") !== "/#/cc/shots-session") problems.push(`番: 今の殻へのリンクが ${n.links.join(",") || "無し"}`);
+            if (n.replies.length !== 3) problems.push(`番: 返事の行が ${n.replies.length}（3 のはず）`);
+            await blurAll(page);
+            if (problems.length === 0) await shot(page, "phone-dark-next-turn");
+            // 下の「返事が来ている」の節まで送る
+            await page.locator(".n-replies").scrollIntoViewIfNeeded();
+            await settled(page);
+            if (problems.length === 0) await shot(page, "phone-dark-next-turn-replies");
+            // ［開く］で、その会話へ（履歴に積む）
+            const before = (await lookOf(page)).history;
+            const first = n.cards[1] ?? "";
+            const id = first.replace("turn:ch:", "");
+            await page.locator(`[data-k="${first}"] .n-turn-open`).click();
+            await settled(page);
+            const opened = await lookOf(page);
+            if (opened.hash !== "#/ch/" + id) problems.push(`開く: hash が ${opened.hash}（#/ch/${id} のはず）`);
+            if (opened.history !== before + 1) problems.push(`開く: 履歴が ${before} → ${opened.history}（1 つ積むはず）`);
+            // 0 件（返事だけ）: 数もカードも無く、返事の節が主役。タブの名前は「次にやる事」
+            await off();
+            off = await fakeTurns(page, "replies");
+            await open(page, "#/turn");
+            const z = await turnOf(page);
+            problems.push(...turnProblems(z, "0 件"));
+            if (z.cards.length !== 0 || z.hero !== null || z.replies.length !== 3 || z.msgs.join("・") !== "番は片付きました。") problems.push(`0 件: カード ${z.cards.length}・数 ${String(z.hero)}・返事 ${z.replies.length}・文 ${z.msgs.join("・")}`);
+            if (z.badge !== null || z.tabText !== "次にやる事") problems.push(`0 件: 下のタブが ${String(z.badge)}・${z.tabText}`);
+            if (problems.length === 0) await shot(page, "phone-dark-next-turn-zero");
+            // どちらも無い
+            await off();
+            off = await fakeTurns(page, "none");
+            await open(page, "#/turn");
+            const e = await turnOf(page);
+            problems.push(...turnProblems(e, "無し"));
+            if (e.cards.length !== 0 || e.replies.length !== 0 || e.msgs.join("・") !== "番は片付きました。新しい返事もありません。") problems.push(`無し: カード ${e.cards.length}・返事 ${e.replies.length}・文 ${e.msgs.join("・")}`);
+            if (problems.length === 0) await shot(page, "phone-dark-next-turn-none");
+          } finally {
+            await off();
+          }
+          finish(label, from, problems);
+        });
+      } finally {
+        await ctx.close();
+      }
+    }
+    if (wanted("phone-light-next-turn")) {
+      const label = "next-phone-light-turn";
+      const { ctx, page } = await contextFor("phone", "light", label);
+      try {
+        await step("next-turn-light", ["phone-light-next-turn"], async () => {
+          const from = logLines.length;
+          const problems: string[] = [];
+          const off = await fakeTurns(page, "all");
+          try {
+            await open(page, "#/turn");
+            const look = await lookOf(page);
+            problems.push(...metaProblems(look, "light"), ...tabProblems(look, 2, "明るい"), ...turnProblems(await turnOf(page), "明るい"));
+            if (problems.length === 0) await shot(page, "phone-light-next-turn");
+          } finally {
+            await off();
+          }
+          finish(label, from, problems);
+        });
+      } finally {
+        await ctx.close();
+      }
+    }
+
     // 会話の中のカード（§4.6 の N1d）: 許可（T.perm。ルールを足して［いつも許可］も出す）・質問（T.q）・締めの確認と付け替えの提案（T.open の channel に足す）・止まったターン（T.open の最後に返事を足す。暗は失敗・明は手順の上限。カードは出さない）。
     // 暗の組だけ、押すと今の口へ POST が 1 回出る（許可・質問は requestHash 付き）・返るまで押せない・受け付けたら消える、を見る（POST は page.route で受け、作り物のサーバーに届かせない）
     /** 会話の行の応答の JSON を足し替える（最初の読みも after= の読みも。edit が返した物で答える） */
@@ -9083,9 +9233,9 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
           // 幅 1280 で設定を開く（［設定］は話題のタブ）: 押して入る画面は柱の中（動きが終わった後に測る。動きの途中も外に描かれない事は overflow-x の計算値で見る）
           await page.setViewportSize({ width: 1280, height: VIEWPORTS.pc.viewport.height });
           await settled(page);
-          await page.locator(".n-tab").nth(2).click();
+          await page.locator(".n-tab").nth(1).click();
           await settled(page);
-          await page.locator(".n-soon-btn").click();
+          await page.locator("button.n-tp-go").click();
           await settled(page);
           const inside = await page.evaluate(() => {
             const shell = document.querySelector(".n-shell");
