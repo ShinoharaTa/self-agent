@@ -1,5 +1,5 @@
-// Web から送る・実行中のターン・[中断]・[続ける]（docs/plan/web-ui.md §5.2）。送った発言は handler の submitText で、Discord の発言と同じ経路で 1 ターン入る。
-// [中断]・[続ける] は Discord のボタン（turn-controls.ts）と同じ handler の関数を呼ぶ。log に本文・チャンネル ID は出さない。
+// Web から送る・実行中のターン・[中断]・[続ける]・[もう一度送る]（docs/plan/web-ui.md §5.2。[もう一度送る] は #622）。送った発言は handler の submitText で、Discord の発言と同じ経路で 1 ターン入る。
+// [中断]・[続ける]・[もう一度送る] は Discord のボタン（turn-controls.ts）と同じ handler の関数を呼ぶ。log に本文・チャンネル ID は出さない。
 // Claude Code のチャンネル（kind cc。docs/plan/claude-code-channels.md §5.2。CC14）への送信はターンにせず、/api/cc/sessions/<id>/send と同じ経路で
 // そのセッションに積む（cc/channels.ts の submitWeb）。SDK のターンが無いので /abort・/continue は 404
 import type { Handler } from "../../app/handler.ts";
@@ -15,7 +15,7 @@ export const WEB_MESSAGE_MAX_LENGTH = 1900;
 export const WEB_DUPLICATE_WINDOW_MS = 5000;
 
 export type TurnRouteDeps = Pick<ChannelRouteDeps, "cfg" | "guildSettings" | "topicSessions" | "resolveChannel"> & {
-  handler: Pick<Handler, "submitText" | "runningTurns" | "abortTurn" | "continueTurn">;
+  handler: Pick<Handler, "submitText" | "runningTurns" | "abortTurn" | "continueTurn" | "resendTurn">;
   /** Claude Code のチャンネル（SELF_AGENT_CC が動くときだけ。無ければ cc のチャンネルは受け付けない） */
   cc?: { store: Pick<CcChannelStore, "get">; channels: Pick<CcChannels, "submitWeb">; registry?: { touch(): void } };
   now: () => Date;
@@ -129,6 +129,19 @@ export function turnRoutes(deps: TurnRouteDeps): Route[] {
         if (handler.runningTurns().some((turn) => turn.channelId === channelId)) return { status: 409, json: { error: "running" } };
         // 返信まで待たない（Discord の [続ける] と同じ handler の関数）
         void handler.continueTurn(found.guildId, channelId, now());
+        return { status: 202, json: { accepted: true } };
+      },
+    },
+    {
+      method: "POST",
+      pattern: /^\/api\/channels\/(\d{1,25})\/resend$/,
+      handle: async ({ params }) => {
+        const channelId = params[0] ?? "";
+        const found = lookup(channelId);
+        if (found === undefined || found.kind !== "session") return NOT_FOUND;
+        // 返信まで待たない（Discord の [もう一度送る] と同じ handler の関数）。最後のターンが失敗でなければ 409 not_failed
+        const resent = handler.resendTurn(found.guildId, channelId, now());
+        if (resent.result !== "accepted") return { status: 409, json: { error: resent.result } };
         return { status: 202, json: { accepted: true } };
       },
     },

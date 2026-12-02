@@ -5,19 +5,26 @@ import {
   abortTurnButton,
   continueTurnButton,
   createTurnControlsComponent,
+  FAILURE_REPLY,
   MAX_TURNS_REPLY,
+  resendTurnButton,
   STALE_TURN_REPLY,
 } from "../src/app/commands/turn-controls.ts";
-import { MAX_TURNS_REPLY as HANDLER_MAX_TURNS_REPLY } from "../src/app/handler.ts";
+import { FAILURE_REPLY as HANDLER_FAILURE_REPLY, MAX_TURNS_REPLY as HANDLER_MAX_TURNS_REPLY } from "../src/app/handler.ts";
 import type { Interaction } from "../src/discord/gateway.ts";
 import { FakeResponder, type ResponderCall } from "./helpers/responder.ts";
 
 const NOW = new Date("2026-10-02T00:12:00Z");
 
-/** 中断と [続ける] の呼び出しを記録する。running のチャンネルの、その番号のターンだけ中断できる */
-function setup(channels: Record<string, ChannelKind> = {}, running: Record<string, number> = {}) {
+/** 中断と [続ける]・[もう一度送る] の呼び出しを記録する。running のチャンネルの、その番号のターンだけ中断できる。resend はそのチャンネルの resendTurn の結果 */
+function setup(
+  channels: Record<string, ChannelKind> = {},
+  running: Record<string, number> = {},
+  resend: Record<string, "accepted" | "running" | "not_failed"> = {},
+) {
   const aborted: Array<{ channelId: string; turnSeq: number }> = [];
   const continued: Array<{ guildId: string; channelId: string; at: Date }> = [];
+  const resent: Array<{ guildId: string; channelId: string; at: Date }> = [];
   const logs: string[] = [];
   const component = createTurnControlsComponent({
     resolveChannel: (_guildId, channelId) => channels[channelId] ?? null,
@@ -30,6 +37,11 @@ function setup(channels: Record<string, ChannelKind> = {}, running: Record<strin
       continueTurn: async (guildId, channelId, at) => {
         continued.push({ guildId, channelId, at });
       },
+      resendTurn: (guildId, channelId, at) => {
+        const result = resend[channelId] ?? "not_failed";
+        if (result !== "accepted") return { result };
+        return { result, done: Promise.resolve().then(() => void resent.push({ guildId, channelId, at })) };
+      },
     },
     log: (line) => logs.push(line),
   });
@@ -38,7 +50,7 @@ function setup(channels: Record<string, ChannelKind> = {}, running: Record<strin
     await component.handle(interaction, responder);
     return responder.calls;
   };
-  return { component, aborted, continued, logs, press };
+  return { component, aborted, continued, resent, logs, press };
 }
 
 /** ボタンが押されたチャンネル（interaction.channelId）は custom_id のチャンネルと別にしておく */
@@ -49,8 +61,10 @@ function button(customId: string): Extract<Interaction, { kind: "button" }> {
 test("turn のボタン: [中断] は turn:abort:<channelId>:<turnSeq>（danger）、[続ける] は turn:continue:<channelId>", () => {
   assert.deepEqual(abortTurnButton("topic-1", 3), { customId: "turn:abort:topic-1:3", label: "中断", style: "danger" });
   assert.deepEqual(continueTurnButton("topic-1"), { customId: "turn:continue:topic-1", label: "続ける" });
-  // handler の MAX_TURNS_REPLY と同じもの
+  assert.deepEqual(resendTurnButton("topic-1"), { customId: "turn:resend:topic-1", label: "もう一度送る" });
+  // handler の MAX_TURNS_REPLY・FAILURE_REPLY と同じもの
   assert.equal(HANDLER_MAX_TURNS_REPLY, MAX_TURNS_REPLY);
+  assert.equal(HANDLER_FAILURE_REPLY, FAILURE_REPLY);
 });
 
 test("[中断]: custom_id のチャンネルの、その番号のターンを中断して deferUpdate する。実行中でない・番号が違う・番号が無ければ本人にだけ古いと返す", async () => {
@@ -84,6 +98,23 @@ test("[続ける]: 受け付けるセッションならボタンを外してか�
   assert.deepEqual(await env.press(button("turn:continue:topic-9")), stale);
   assert.equal(env.continued.length, 1);
   // ターンを入れたときだけ log に出す。チャンネル ID は出さない
+  assert.equal(env.logs.length, 1);
+  assert.ok(!env.logs[0]!.includes("topic-1"), env.logs[0]);
+});
+
+test("[もう一度送る]: 受け付けたらボタンを外して失敗の文に戻し、送り直しの返信まで待つ。実行中・最後が失敗でないときは本人にだけ古いと返す", async () => {
+  const env = setup({}, {}, { "topic-1": "accepted", "topic-2": "running", "topic-3": "not_failed" });
+
+  assert.deepEqual(await env.press(button("turn:resend:topic-1")), [
+    { method: "update", message: { text: FAILURE_REPLY, components: [] } },
+  ]);
+  assert.deepEqual(env.resent, [{ guildId: "guild-1", channelId: "topic-1", at: NOW }]);
+
+  const stale = [{ method: "reply", message: { text: STALE_TURN_REPLY, ephemeral: true } }];
+  assert.deepEqual(await env.press(button("turn:resend:topic-2")), stale);
+  assert.deepEqual(await env.press(button("turn:resend:topic-3")), stale);
+  assert.equal(env.resent.length, 1);
+  // 送り直したときだけ log に出す。チャンネル ID は出さない
   assert.equal(env.logs.length, 1);
   assert.ok(!env.logs[0]!.includes("topic-1"), env.logs[0]);
 });
