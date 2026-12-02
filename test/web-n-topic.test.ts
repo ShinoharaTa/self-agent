@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
 import { fakeEnv, flush, shellOf } from "./helpers/n-env.ts";
 import { expand, find, textOf, type El, type Tree } from "./helpers/vnode.ts";
 
@@ -80,14 +81,20 @@ test("n-topic: 右腕 → 入口 → 待機（未読が先・新しい順・WAIT
   // 番・作業中・順番待ち・cc: は待機に入らない。未読の ch:6 が先
   assert.equal(WAIT_MAX, 5);
   assert.deepEqual(keys(v.waiting), ["ch:6", "ch:7", "ch:5", "ch:8", "ch:9"]);
-  assert.deepEqual(v.groups.map((g: Obj) => [g.key, keys(g.rows), g.done && g.done.count]), [
-    ["p:kakeibo", ["ch:1", "ch:2", "ch:3", "ch:4"], 3],
-    ["general", ["ch:10", "ch:11"], 60],
-    ["other", ["cc:ab-1"], null],
+  // 行が待機に移った群（blog）も出す（今の画面と同じく、出さない群は作らない）
+  assert.deepEqual(v.groups.map((g: Obj) => [g.key, keys(g.rows), g.done && g.done.count, g.empty]), [
+    ["p:kakeibo", ["ch:1", "ch:2", "ch:3", "ch:4"], 3, false],
+    ["p:blog", [], null, false],
+    ["general", ["ch:10", "ch:11"], 60, false],
+    ["other", ["cc:ab-1"], null, false],
   ]);
-  // blog は待機に移って行も済みも無いので出さない。開いている話題の無いプロジェクトは済みの在る物だけ畳む
-  assert.deepEqual(v.others && { label: v.others.label, open: v.others.open, groups: v.others.groups.map((g: Obj) => g.key) }, { label: "ほかのプロジェクト（1）", open: false, groups: ["p:old"] });
+  // 開いている話題の無いプロジェクトは、済みが無くても全部畳み（数も全部）、畳んだ最初の群の位置（blog の後）に置く。畳んだ群は行を持たない
+  assert.deepEqual(v.others && { label: v.others.label, open: v.others.open, groups: v.others.groups.map((g: Obj) => [g.key, g.rows.length, g.empty]) }, { label: "ほかのプロジェクト（2）", open: false, groups: [["p:old", 0, false], ["p:empty", 0, false]] });
+  assert.equal(v.othersAt, 2);
   assert.equal(topicsView({ ...viewInput(), others: true }).others.open, true);
+  // 話題も済みも無い群（プロジェクトでない）は「話題なし」で出す
+  const bare = view({ topics: data({ groups: [...GROUPS, group("general2", "空の場所", "general", 0)] }) });
+  assert.deepEqual(bare.groups.at(-1) && [bare.groups.at(-1).key, bare.groups.at(-1).empty], ["general2", true]);
 });
 
 /** view と同じ入力 */
@@ -97,7 +104,7 @@ test("n-topic: 行の印と添え字（番・止まった番・作業中・順�
   const v = view({ current: "3" });
   const all = [...v.doors, ...v.waiting, ...v.groups.flatMap((g: Obj) => g.rows)];
   const row = (key: string): Obj => all.find((r) => r.key === key);
-  assert.deepEqual(row("ch:1"), { key: "ch:1", id: "1", href: null, title: "領収書の取り込み", mark: "turn", sub: "あなたの番 · 許可", unread: false, pin: false, hand: false, current: false });
+  assert.deepEqual(row("ch:1"), { key: "ch:1", id: "1", href: null, title: "領収書の取り込み", mark: "turn", sub: "あなたの番 · 許可", unread: false, done: false, pin: false, hand: false, current: false });
   assert.deepEqual([row("ch:2").mark, row("ch:2").sub], ["stop", "あなたの番 · 上限で停止"]);
   assert.deepEqual([row("ch:3").mark, row("ch:3").sub, row("ch:3").current], ["run", "動いている", true]);
   assert.deepEqual([row("ch:4").mark, row("ch:4").sub], ["queued", "順番待ち"]);
@@ -178,7 +185,7 @@ test("n-topic: 済みは開いた群だけ、その群を ?done= で読んだ一
 });
 
 test("n-topic: 読めていない間は wait。入力を書き換えない", () => {
-  assert.deepEqual(topicsView({ topics: null, q: "a" }), { state: "wait", q: "a", filtering: false, note: "", hand: null, doors: [], waiting: [], groups: [], others: null, hits: 0 });
+  assert.deepEqual(topicsView({ topics: null, q: "a" }), { state: "wait", q: "a", filtering: false, note: "", hand: null, doors: [], waiting: [], groups: [], others: null, othersAt: 0, hits: 0 });
   const input = data();
   const before = JSON.stringify(input);
   const a = topicsView({ ...viewInput(), topics: input });
@@ -235,12 +242,12 @@ test("n-topics: 探す欄・右腕・入口・待機・群・済み・ほか を
   // 印のクラス
   assert.deepEqual(find(t, "n-tp-mk").map((m) => m.props.class).slice(6, 10), ["n-tp-mk n-tp-mk-turn", "n-tp-mk n-tp-mk-stop", "n-tp-mk n-tp-mk-run", "n-tp-mk n-tp-mk-queued"]);
   // 見出し: 待機・群の名前
-  assert.deepEqual(find(t, "n-tp-h").map(textOf), ["待機次にやる事を選ぶ", "kakeibo", "General", "ほかの場所"]);
-  // 済みとほかのプロジェクトの開け閉め
+  assert.deepEqual(find(t, "n-tp-h").map(textOf), ["待機次にやる事を選ぶ", "kakeibo", "blog", "General", "ほかの場所", "ほか"]);
+  // 済みとほかのプロジェクトの開け閉め（ほかのプロジェクトは畳んだ最初の群の位置 = blog の後）
   const folds = find(t, "n-tp-fold");
-  assert.deepEqual(folds.map((f) => [textOf(f), f.props["aria-expanded"]]), [["済み3", "false"], ["済み60", "false"], ["ほかのプロジェクト（1）", "false"]]);
+  assert.deepEqual(folds.map((f) => [textOf(f), f.props["aria-expanded"]]), [["済み3", "false"], ["ほかのプロジェクト（2）", "false"], ["済み60", "false"]]);
   press(folds[0]);
-  press(folds[2]);
+  press(folds[1]);
   // 足元の「ほか」: ［設定］と今の画面への行き先（会話ログは dev の時だけ）
   const more = find(t, "n-tp-go");
   assert.deepEqual(more.map((m) => [m.type, m.props.href ?? null, textOf(m)]), [
@@ -391,7 +398,7 @@ test("n-run: 行を押すと会話のタブで開いて履歴に積み、戻る�
   assert.deepEqual(t.nav.pushes.at(-1), { mark: null, hash: `#/ch/${HAND}` });
 });
 
-test("n-run: 済みを開くと ?done= ですぐ読み、もう 1 回で閉じる。タブを離れると閉じる", async () => {
+test("n-run: 済みを開くと ?done= ですぐ読み、もう 1 回で閉じる。会話を開いて戻っても・タブを離れても開いたまま（今の画面と同じ）", async () => {
   const t = boot("#/topics");
   await flush();
   t.last().on.topicDone("p:kakeibo");
@@ -406,9 +413,17 @@ test("n-run: 済みを開くと ?done= ですぐ読み、もう 1 回で閉じ�
   await flush();
   t.last().on.tab("tasks");
   t.last().on.tab("topics");
-  assert.equal(t.last().topics.groups[0].done.open, false);
+  assert.equal(t.last().topics.groups[0].done.open, true);
+  // 済みの行を開いて戻る
+  t.last().on.open("20");
+  await flush();
+  t.nav.back();
+  t.app.routeChanged();
+  await flush();
+  assert.equal(t.last().base.tab, "topics");
+  assert.deepEqual([t.last().topics.groups[0].done.open, keys(t.last().topics.groups[0].done.rows)], [true, ["ch:20", "ch:21"]]);
   t.last().on.topicDone("");
-  assert.equal(t.last().topics.groups[0].done.open, false);
+  assert.equal(t.last().topics.groups[0].done.open, true);
 });
 
 test("n-run: 「ほかのプロジェクト」の開閉を今の画面と同じ鍵で覚え、探している間は変えない", async () => {
@@ -425,4 +440,43 @@ test("n-run: 「ほかのプロジェクト」の開閉を今の画面と同じ�
   t.last().on.topicFind("");
   t.last().on.topicOthers();
   assert.equal(t.keep.map.get(OTHERS_KEY), "1");
+});
+
+test("n-topic: 済みでも未読なら未読の印（題は薄くしない）。右腕の札は実行中のターンが在れば作業中", () => {
+  const unreadDone = topic("ch:20", { title: "RSS の修正", state: "done", last: { id: 9, at: "", kind: "agent" } });
+  const v = view({ topics: data({ topics: [...TOPICS, unreadDone, DONE[1]] }), open: "p:kakeibo", done: "p:kakeibo" });
+  const rows = v.groups[0].done.rows;
+  assert.deepEqual(rows.map((r: Obj) => [r.key, r.mark, r.unread, r.done]), [["ch:20", "unread", true, true], ["ch:21", "done", false, true]]);
+  const t = expand(Topics({ view: v }));
+  assert.deepEqual(find(find(t, "n-tp-dn")[0], "n-tp-row").map((r) => r.props.class), ["n-tp-row n-tp-unread", "n-tp-row n-tp-done"]);
+  // 右腕: 番 > 作業中 > 未読
+  const run = [{ channelId: HAND }];
+  assert.deepEqual([view({ running: run }).hand.mark, view({ running: run }).hand.sub], ["run", "動いている"]);
+  const turn = view({ running: run, topics: data({ rightHands: [{ id: `ch:${HAND}`, title: "右腕", turn: { kind: "permission" }, last: null }] }) });
+  assert.equal(turn.hand.mark, "turn");
+  assert.equal(view({ running: [{ channelId: "other" }, null] }).hand.mark, "idle");
+  assert.equal(find(find(expand(Topics({ view: view({ running: run }) })), "n-tp-hand"), "n-tp-mk")[0]?.props.class, "n-tp-mk n-tp-mk-run");
+});
+
+test("n-run: 話題のタブの間は running も読み、右腕の札に作業中の印", async () => {
+  const t = boot("#/tasks");
+  await flush();
+  const before = t.http.gets("/api/running");
+  t.http.routes.set("/api/running", { status: 200, body: { turns: [{ channelId: HAND, turnSeq: 1, steps: [], toolCalls: 0 }] } });
+  t.last().on.tab("topics");
+  await flush();
+  assert.ok(t.http.gets("/api/running") > before);
+  assert.equal(t.last().topics.hand.mark, "run");
+});
+
+test("web n-route: 古い画面への道は OLD_SHELL と oldHref だけから組み、ほかの n-*.js に直書きしない", async () => {
+  const { OLD_SHELL, oldHref } = (await load("n-route.js")) as { OLD_SHELL: string; oldHref(hash: unknown): string };
+  assert.equal(OLD_SHELL, "/");
+  assert.equal(oldHref("#/memories"), "/#/memories");
+  assert.equal(oldHref(undefined), "/");
+  const dir = new URL("../src/web/static/", import.meta.url);
+  for (const name of readdirSync(dir).filter((n) => /^n-.*\.js$/.test(n) && n !== "n-route.js")) {
+    const js = readFileSync(new URL(name, dir), "utf8").replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, "");
+    assert.doesNotMatch(js, /["'`]\/#|href="\/"|location\.(?:replace|assign)\("\//, name);
+  }
 });

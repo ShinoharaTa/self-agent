@@ -175,14 +175,12 @@
   height: var(--tp-mk);
   border: var(--live-bd-q) solid var(--mute);
   border-radius: 50%;
-  opacity: .6;
 }
 
 .n-tp-mk-turn,
 .n-tp-mk-stop,
 .n-tp-mk-unread {
   border: 0;
-  opacity: 1;
 }
 
 .n-tp-mk-turn {
@@ -201,16 +199,15 @@
   width: var(--live-mk);
   height: var(--live-mk);
   border: var(--live-bd) solid var(--live);
-  opacity: 1;
 }
 
 .n-tp-mk-queued {
   border-style: dashed;
-  opacity: 1;
 }
 
+/* 済みは点線の輪（待機の輪と見分ける。薄くせず、暗い組でも輪が見える濃さのまま） */
 .n-tp-mk-done {
-  opacity: .4;
+  border-style: dotted;
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -308,30 +305,26 @@
   margin-top: var(--s2);
 }
 
-/* 足元の「ほか」 */
+/* 足元の「ほか」（頭の下に 3 列の格子。1 つだけ次の行に落ちる並びにしない） */
 .n-tp-more {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--s0);
   margin-top: var(--s5);
-  padding-top: var(--s2);
+  padding-top: var(--s3);
   box-shadow: var(--rule-top);
-  font-size: var(--t-s);
-  color: var(--mute);
 }
 
-.n-tp-more-h {
-  padding: 0 var(--s2);
-  font-size: var(--t-xs);
+.n-tp-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--s0);
 }
 
 .n-tp-go {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   min-width: var(--hit);
   min-height: var(--hit);
-  padding: 0 var(--s2);
+  padding: 0 var(--s3);
+  white-space: nowrap;
   border-radius: var(--r1);
   color: var(--mute);
   font-size: var(--t-s);

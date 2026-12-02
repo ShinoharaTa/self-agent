@@ -10,6 +10,12 @@ const PLAIN_TABS = MAIN.filter((tab) => tab !== "talk");
 /** id を持たない押して入る画面 */
 const PLAIN_PUSHES = ["new", "look"];
 
+/** 今の殻（古い画面）の入口。新しい入口から古い画面へ送る道は、どれもここから組む（入れ替え S で "/static/v3.html" に替える） */
+export const OLD_SHELL = "/";
+
+/** 古い画面のその hash へ送る道（hash は "#/..." か空。空なら入口だけ） */
+export const oldHref = (hash) => OLD_SHELL + (typeof hash === "string" ? hash : "");
+
 /** 押して入る画面の題 */
 export const PUSH_TITLE = Object.freeze({ new: "話題を始める", look: "設定", place: "場所を替える" });
 

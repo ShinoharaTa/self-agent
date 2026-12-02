@@ -4,6 +4,7 @@
 // 話題を始める（N2b）は探す欄の下、`⋯`（N2c）・取り込み（N2d）は次の段で足す（押せない物は置かない）
 import { html } from "./c-lib.js";
 import { Icon } from "./n-icon.js";
+import { OLD_SHELL, oldHref } from "./n-route.js";
 import { DONE_MAX } from "./n-topic.js";
 import { View } from "./n-view.js";
 
@@ -23,15 +24,16 @@ const MARK = {
 const CHEV = { closed: { class: "n-tp-chev" }, open: { class: "n-tp-chev n-tp-chev-open" } };
 /** 足元の「ほか」の行き先（今の画面へ。会話ログは dev モードの時だけ） */
 const OLD = [
-  { href: "/#/memories", label: "記憶" },
-  { href: "/#/knowledge", label: "ナレッジ" },
-  { href: "/#/usage", label: "使用量" },
-  { href: "/#/status", label: "状態" },
+  { href: oldHref("#/memories"), label: "記憶" },
+  { href: oldHref("#/knowledge"), label: "ナレッジ" },
+  { href: oldHref("#/usage"), label: "使用量" },
+  { href: oldHref("#/status"), label: "状態" },
 ];
-const DEVLOG = { href: "/#/devlog", label: "会話ログ" };
+const DEVLOG = { href: oldHref("#/devlog"), label: "会話ログ" };
 
 const markOf = (mark) => (Object.hasOwn(MARK, mark) ? MARK[mark] : MARK.idle).class;
-const rowClass = (r) => (r.mark === "done" ? ROW.done : r.unread ? ROW.unread : ROW.plain).class;
+// 未読の済みは未読の形（太字）。読んだ済みは題を薄く
+const rowClass = (r) => (r.unread ? ROW.unread : r.done === true ? ROW.done : ROW.plain).class;
 
 /** 行の中身（印・題・添え字・右の印） */
 function rowInner(r) {
@@ -89,7 +91,7 @@ function foldHead(label, count, open, forced, onToggle) {
 function group(g, call) {
   const d = g.done;
   return html`<section key=${g.key} class="n-tp-sec" aria-label=${g.name}>
-    <h2 class="n-tp-h">${g.name}</h2>
+    <h2 class="n-tp-h">${g.name}${g.empty ? html`<span>話題なし</span>` : null}</h2>
     ${g.rows.length > 0 ? rows(g.rows, call) : null}
     ${d
       ? html`<div class="n-tp-dn">
@@ -104,14 +106,16 @@ function group(g, call) {
   </section>`;
 }
 
-/** 足元の「ほか」: ［設定］（この入口の明るさと色）と、今の画面の行き先 */
+/** 足元の「ほか」: 頭の下に 3 列の格子で ［設定］（この入口の明るさと色）と、今の画面の行き先（最後は今までの画面の入口） */
 function more(dev, call) {
   const old = dev === true ? [...OLD, DEVLOG] : OLD;
   return html`<nav class="n-tp-more" aria-label="ほか">
-    <span class="n-tp-more-h">ほか</span>
-    <button type="button" class="n-tp-go" onClick=${() => call("look")}>設定</button>
-    ${old.map((o) => html`<a key=${o.href} class="n-tp-go" href=${o.href}>${o.label}</a>`)}
-    <a class="n-tp-go" href="/">今までの画面</a>
+    <h2 class="n-tp-h">ほか</h2>
+    <div class="n-tp-grid">
+      <button type="button" class="n-tp-go" onClick=${() => call("look")}>設定</button>
+      ${old.map((o) => html`<a key=${o.href} class="n-tp-go" href=${o.href}>${o.label}</a>`)}
+      <a class="n-tp-go" href=${OLD_SHELL}>今までの画面</a>
+    </div>
   </nav>`;
 }
 
@@ -136,6 +140,8 @@ export function Topics({ view, on }) {
     return html`<${View} title="話題" drop=${find}><div class="n-tp"><p class="n-tp-msg" aria-busy="true">読み込み中</p>${more(v.dev, call)}</div><//>`;
   }
   const o = v.others;
+  // 畳みは今の画面と同じ位置（畳んだ最初の群の所）
+  const at = Number.isInteger(v.othersAt) ? v.othersAt : v.groups.length;
   return html`<${View} title="話題" drop=${find}>
     <div class="n-tp">
       <p class="n-tp-note" role="status">${v.note}</p>
@@ -144,13 +150,14 @@ export function Topics({ view, on }) {
       ${v.waiting.length > 0
         ? html`<section class="n-tp-sec" aria-label="待機"><h2 class="n-tp-h"><b class="n-tp-hb">待機</b><span>次にやる事を選ぶ</span></h2>${rows(v.waiting, call)}</section>`
         : null}
-      ${v.groups.map((g) => group(g, call))}
+      ${v.groups.slice(0, at).map((g) => group(g, call))}
       ${o
-        ? html`<div class="n-tp-sec n-tp-others">
+        ? html`<div key="others" class="n-tp-sec n-tp-others">
             ${foldHead(o.label, null, o.open, o.forced, () => call("others"))}
             ${o.open ? o.groups.map((g) => group(g, call)) : null}
           </div>`
         : null}
+      ${v.groups.slice(at).map((g) => group(g, call))}
       ${more(v.dev, call)}
     </div>
   <//>`;

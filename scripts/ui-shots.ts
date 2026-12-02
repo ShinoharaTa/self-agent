@@ -8967,11 +8967,11 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
             const look = await lookOf(page);
             problems.push(...tabProblems(look, 1, "話題"), ...topicsProblems(t, "話題"));
             if (look.title !== "話題") problems.push(`話題: 面の題が ${String(look.title)}`);
-            const heads = ["待機次にやる事を選ぶ", "kakeibo-app", "blog", "General", "ほかの場所"];
+            const heads = ["待機次にやる事を選ぶ", "kakeibo-app", "blog", "home-server", "General", "ほかの場所", "ほか"];
             if (t.heads.join("・") !== heads.join("・")) problems.push(`話題: 見出しが ${t.heads.join("・")}（${heads.join("・")} のはず）`);
             const rows = ["ch:700013", "ch:700008", "ch:700007", "ch:700006", "ch:700009", "ch:700010", `ch:${T.g3}`, "ch:700002", "ch:700003", "ch:700004", "ch:700005", "ch:700011", "ch:700012", "cc:tp-1"];
             if (t.rows.join(",") !== rows.join(",")) problems.push(`話題: 行が ${t.rows.join(",")}（${rows.join(",")} のはず）`);
-            const folds = ["済み3:false", "済み12:false", "ほかのプロジェクト（1）:false"];
+            const folds = ["済み3:false", "ほかのプロジェクト（1）:false", "済み12:false"];
             if (t.folds.join("・") !== folds.join("・")) problems.push(`話題: 畳みが ${t.folds.join("・")}`);
             if (t.hand === null || !t.hand.startsWith("右右腕")) problems.push(`話題: 右腕の札が ${String(t.hand)}`);
             const more = ["設定=button", "記憶=/#/memories", "ナレッジ=/#/knowledge", "使用量=/#/usage", "状態=/#/status"];
@@ -8996,7 +8996,7 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
             await settled(page);
             const found = await topicsNow(page);
             problems.push(...topicsProblems(found, "探す"));
-            if (found.heads.join("・") !== "kakeibo-app" || found.rows.length !== 4 || found.hand !== null) problems.push(`探す: 見出し ${found.heads.join("・")}・行 ${found.rows.length}・右腕 ${String(found.hand)}`);
+            if (found.heads.join("・") !== "kakeibo-app・ほか" || found.rows.length !== 4 || found.hand !== null) problems.push(`探す: 見出し ${found.heads.join("・")}・行 ${found.rows.length}・右腕 ${String(found.hand)}`);
             if (problems.length === 0) await shot(page, "phone-dark-next-topics-find");
             await page.locator(".n-tp-q").fill("");
             await settled(page);
