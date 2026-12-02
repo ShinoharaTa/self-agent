@@ -519,6 +519,7 @@ export function createHandler(deps: HandlerDeps): Handler {
     // その会話の依頼が上限でなく終わったら、待っていた自動のやり直しを取り消し、返信の先頭で知らせる（§4.5。やり直しのターンは行を取ってから始める）
     const cancelled = request.retry === undefined && outcome !== "rate_limited" && deps.limitRetries?.remove(channelId) === true;
     if (cancelled) {
+      retryUrls.delete(channelId);
       log(`発言があったため利用枠待ちの依頼の自動のやり直しを取り消しました（guild=${guildId}）`);
       recordHistory(history, { guildId, channelId, kind: "notice", source: request.source, persona, text: LIMIT_RETRY_CANCELLED_LINE }, log);
     }
@@ -819,6 +820,7 @@ export function createHandler(deps: HandlerDeps): Handler {
       // 失敗の返事の後に区切り（/renew・/close・場所の付け替え）や別の行が来ていれば、古い依頼は送り直さない（知らせの行は見ない）
       if (failed.conversation !== conversationOf(channelId) || !isLatestRow(channelId, failed.rowId)) return { result: "not_failed" };
       // 送り直したら、利用枠待ちの自動のやり直しは取り消す（§4.5。知らせは出さない）
+      retryUrls.delete(channelId);
       if (deps.limitRetries?.remove(channelId) === true) log(`[もう一度送る] で利用枠待ちの依頼の自動のやり直しを取り消しました（guild=${guildId}）`);
       // owner の行は submit で書き直す（Web の発言の行の id は持ち越さない）
       const { historyId: _, retry: _retry, ...rest } = failed.request;
@@ -861,6 +863,7 @@ export function createHandler(deps: HandlerDeps): Handler {
     dropLimitRetry: (guildId, channelId) => {
       const row = deps.limitRetries?.get(channelId);
       if (row === undefined || row.guildId !== guildId) return false;
+      retryUrls.delete(channelId);
       return deps.limitRetries?.remove(channelId) === true;
     },
     abortTurn: (channelId, turnSeq) => {

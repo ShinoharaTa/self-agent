@@ -599,3 +599,17 @@ test("持ち主の Bot がまだ繋がっていなければ放たない（行は
   await env.tick();
   assert.equal(env.runner.inputs.length, 2);
 });
+
+test("WebFetch の許可: 取り消した後に止まった依頼の和集合に、取り消す前の URL は混ざらない", async (t) => {
+  const reset = new Date(NOW.getTime() + HOUR);
+  const env = setup(t, [limited(reset), ok("やめました"), limited(reset), limited(reset), ok("見ました")]);
+  await env.handler.handleMessage(message("inbox-1", "https://old.example/a を見て"));
+  // 発言が上限でなく終わって取り消し
+  await env.handler.handleMessage(message("inbox-1", "やっぱりいい", "message-2"));
+  assert.deepEqual(env.limitRetries.all(), []);
+  await env.handler.handleMessage(message("inbox-1", "https://new.example/b を見て", "message-3"));
+  await env.handler.handleMessage(message("inbox-1", "https://new.example/c も", "message-4"));
+  env.clock.now = new Date(reset.getTime() + 2 * MINUTE);
+  await env.tick();
+  assert.deepEqual(env.runner.inputs.at(-1)!.allowedUrls, ["https://new.example/b", "https://new.example/c"]);
+});
