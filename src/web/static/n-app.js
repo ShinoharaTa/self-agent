@@ -127,6 +127,11 @@ const app = createApp({
       title.setAttribute("tabindex", "-1");
       title.focus();
     },
+    /** 下のタブの面の中で sel に当たる最初の要素へ焦点を送る（無ければ何もしない。行き先は配線が決める） */
+    focusSel(sel) {
+      const el = document.querySelector(".n-main " + sel);
+      if (el) el.focus();
+    },
     /** 今 焦点が入力欄に在るか（測るだけ） */
     inInput() {
       const el = document.activeElement;

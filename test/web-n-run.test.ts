@@ -62,9 +62,9 @@ test("n-run: 起動すると 1 回描き、status を読む", async () => {
   await t.clock.advance(POLL.STATUS);
   assert.equal(t.http.gets("/api/status"), 2);
   assert.equal(t.last().band, "Discord につながっていません");
-  // 読むのは status と一覧だけ（空の経路は、一覧が届いて右腕が決まるまで会話を読まない）
+  // 読むのは status と一覧と、下のタブの数のための開いているタスクと日付だけ（空の経路は、一覧が届いて右腕が決まるまで会話を読まない。§4.6 の N4a）
   assert.deepEqual(t.http.calls.slice(0, 2).map((c) => `${c.method} ${c.path}`), ["GET /api/status", "GET /api/topics"]);
-  assert.deepEqual([...new Set(t.http.calls.map((c) => `${c.method} ${c.path.split("?")[0]}`))].sort(), ["GET /api/status", "GET /api/topics"]);
+  assert.deepEqual([...new Set(t.http.calls.map((c) => `${c.method} ${c.path.split("?")[0]}`))].sort(), ["GET /api/status", "GET /api/tasks", "GET /api/topics", "GET /api/usage"]);
 });
 
 test("n-run: 表に無い経路は今の入口へ送り、描かない", async () => {
@@ -483,10 +483,10 @@ test("n-run: 購読者（描き直し）が投げても読み直しは止まら�
   assert.equal(t.http.gets("/api/status"), 3);
 });
 
-test("n-run: 画面の語が無く、読むのは 帯・計算・設定・経路・送る・会話の面の形・時刻 の 7 つだけ", () => {
+test("n-run: 画面の語が無く、読むのは 帯・計算・設定・経路・送る・会話の面の形・タスクの面の形・時刻 の 8 つだけ", () => {
   const src = read("n-run.js");
   const js = stripJsComments(src);
-  assert.deepEqual([...js.matchAll(/\bfrom\s*(["'])([^"']+)\1/g)].map((m) => m[2]), ["./n-band.js", "./n-calc.js", "./n-pref.js", "./n-route.js", "./n-send.js", "./n-talk.js", "./n-time.js"]);
+  assert.deepEqual([...js.matchAll(/\bfrom\s*(["'])([^"']+)\1/g)].map((m) => m[2]), ["./n-band.js", "./n-calc.js", "./n-pref.js", "./n-route.js", "./n-send.js", "./n-talk.js", "./n-task.js", "./n-time.js"]);
   assert.doesNotMatch(js, /\bimport\s*\(/);
   assert.doesNotMatch(js, /\b(document|window|globalThis|location|history|localStorage|sessionStorage|navigator|matchMedia|fetch|setTimeout|setInterval|requestAnimationFrame|Date)\b/);
   // 頭の階層は コメント・import・export・const・function だけ（読み込んだだけで何も起きない）

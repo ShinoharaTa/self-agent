@@ -1,0 +1,212 @@
+/* 新しい入口のタスクのタブ（n-tasks.js。docs/plan/web-ui-home.md §4.6 の N4a）。形は案 D の一覧（面の上の札・節の頭と数・印）。数と色は n-tokens.css のトークンだけ */
+.n-tasks {
+  display: flex;
+  flex-direction: column;
+}
+
+.n-tasks-sec + .n-tasks-sec,
+.n-tasks-msg + .n-tasks-sec {
+  margin-top: var(--s5);
+}
+
+.n-tasks-h {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s2);
+  margin: 0 0 var(--s2);
+  font-size: var(--t-s);
+  font-weight: 700;
+}
+
+.n-tasks-n {
+  color: var(--mute);
+  font-weight: 400;
+}
+
+.n-tasks-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.n-tasks-msg {
+  margin: 0;
+  font-size: var(--t-m);
+  color: var(--mute);
+}
+
+/* 失敗の 1 行（字は --ink。前の丸だけ --stop） */
+.n-tasks-note {
+  margin: 0 0 var(--s4);
+  font-size: var(--t-s);
+}
+
+.n-tasks-note::before,
+.n-task-over::before {
+  content: "";
+  display: inline-block;
+  width: var(--s2);
+  height: var(--s2);
+  margin-right: var(--s2);
+  border-radius: 50%;
+  background: var(--stop);
+}
+
+/* タスクの行: 左に印、右に題と期限 */
+.n-task,
+.n-rem {
+  display: flex;
+  gap: var(--s3);
+  padding: var(--s3) var(--s4);
+  border-radius: var(--r2);
+  background: var(--surface);
+}
+
+.n-task {
+  align-items: flex-start;
+}
+
+.n-task-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s0);
+}
+
+.n-task-tx {
+  font-size: var(--t-m);
+  overflow-wrap: anywhere;
+}
+
+.n-task-done .n-task-tx {
+  color: var(--mute);
+  text-decoration: line-through;
+}
+
+.n-task-due {
+  font-size: var(--t-xs);
+  color: var(--mute);
+  font-variant-numeric: tabular-nums;
+}
+
+.n-task-over {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+/* 印の当たりは --hit。見える四角は中の小さい方（行の上下の余白に食い込ませて、行を高くしない） */
+.n-task-chk {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: var(--hit);
+  height: var(--hit);
+  margin: calc(var(--s3) * -1) 0 calc(var(--s3) * -1) calc(var(--s3) * -1);
+}
+
+.n-task-box {
+  display: grid;
+  place-items: center;
+  width: var(--i-m);
+  height: var(--i-m);
+  border-radius: var(--r0);
+  box-shadow: inset 0 0 0 var(--s0) var(--mute);
+  transition: background-color var(--d-mid), box-shadow var(--d-mid), transform var(--d-fast) var(--eo);
+}
+
+.n-task-box .n-ic {
+  opacity: 0;
+  transition: opacity var(--d-fast);
+}
+
+.n-task-chk:active .n-task-box {
+  transform: scale(.9);
+}
+
+.n-task-chk[aria-checked="true"] .n-task-box {
+  background: var(--ink);
+  box-shadow: none;
+  color: var(--ground);
+}
+
+.n-task-chk[aria-checked="true"] .n-ic {
+  opacity: 1;
+}
+
+.n-task-chk:disabled,
+.n-rem-btn:disabled {
+  cursor: default;
+  opacity: .5;
+}
+
+/* リマインドの行: 上から 繰り返し・題・次の時刻・操作 */
+.n-rem {
+  flex-direction: column;
+  gap: var(--s0);
+}
+
+.n-rem-when {
+  font-size: var(--t-xs);
+  color: var(--mute);
+}
+
+.n-rem-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+  margin-top: var(--s2);
+}
+
+.n-rem-btn {
+  min-height: var(--hit);
+  padding: 0 var(--s4);
+  border-radius: var(--r1);
+  background: var(--surface-2);
+  font-size: var(--t-s);
+  transition: background-color var(--d-fast), transform var(--d-fast) var(--eo);
+}
+
+.n-rem-btn:active {
+  transform: scale(.97);
+  background: var(--surface-3);
+}
+
+/* ［止める］（戻せない）は静かに */
+.n-rem-stop {
+  background: none;
+  color: var(--mute);
+}
+
+/* 確かめの［止める］は塗り */
+.n-rem-yes,
+.n-rem-yes:active {
+  background: var(--ink);
+  color: var(--ground);
+}
+
+.n-rem-ask {
+  margin-top: var(--s2);
+}
+
+.n-rem-q {
+  margin: 0;
+  font-size: var(--t-s);
+}
+
+.n-rem-ask .n-rem-acts {
+  margin-top: var(--s1);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .n-rem-btn:hover:not(:disabled) {
+    background: var(--surface-3);
+  }
+
+  .n-rem-yes:hover:not(:disabled) {
+    background: var(--ink);
+  }
+}

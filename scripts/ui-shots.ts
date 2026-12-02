@@ -226,6 +226,7 @@ const NEXT_SHOTS: readonly string[] = [
   "phone-dark-next-talk-text", "phone-dark-next-look", "phone-light-next-look-kaki", "phone-dark-next-band", "pc-dark-next-home",
   "phone-dark-next-talk-top", "phone-dark-next-talk-new",
   "phone-dark-next-compose", "phone-dark-next-sending", "phone-light-next-send-fail",
+  "phone-dark-next-tasks", "phone-dark-next-tasks-ask", "phone-dark-next-tasks-zero", "phone-light-next-tasks-kaki",
 ];
 
 /** 押せる物の当たりの下限（px。指の端末 44・PC 36。docs/plan/web-ui-components.md §9 の K2） */
@@ -7331,9 +7332,11 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
             if (now.history !== before) problems.push(`タブ ${i + 1}: 履歴が ${before} → ${now.history}`);
             if (now.title !== title) problems.push(`タブ ${i + 1}: 面の題が ${String(now.title)}`);
             problems.push(...tabProblems(now, i + 1, `タブ ${i + 1}`));
-            // 準備中の面（［設定］と今までの画面へのリンク）は会話のほかのタブに残る
+            // 準備中の面（［設定］と今までの画面へのリンク）は会話とタスクのほかのタブに残る（タスクはタスクの面。§4.6 の N4a）
             const link = await page.evaluate(() => document.querySelector(".n-main .n-soon-link")?.getAttribute("href") ?? null);
-            if (link !== "/") problems.push(`タブ ${i + 1}: 今までの画面へのリンクが ${String(link)}`);
+            if (hash === "#/tasks") {
+              if (link !== null || (await page.locator(".n-main .n-tasks").count()) !== 1) problems.push(`タブ ${i + 1}: タスクの面が無い（準備中の面のリンク ${String(link)}）`);
+            } else if (link !== "/") problems.push(`タブ ${i + 1}: 今までの画面へのリンクが ${String(link)}`);
           }
           // 古い経路は、同じ hash を付けて / へ（/ は空の html に差し替え、今の殻を起こさない）
           const legacy = base + "/";
@@ -8042,6 +8045,163 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
           // わざと起こした失敗（503 の要求とその console.error）の 2 行だけを外す。数が違えば残して知らせる
           const dropped = paths[0] === undefined ? 0 : dropSendFail(label, from, paths[0]);
           if (dropped !== 2) problems.push(`送れなかった: 失敗の行が ${dropped} 行（2 行のはず）`);
+          finish(label, from, problems);
+        });
+      } finally {
+        await ctx.close();
+      }
+    }
+
+    // タスクのタブ（§4.6 の N4a）: 一覧の応答は作り物に差し替え、書く操作は 200 を返して fixture を変えない。
+    // 各節あり（期限切れ・今日・そのあと・完了・リマインド）と 0 件、止める前の確かめ、明るい柿。押すと今の口へ POST・数は期限切れ + 今日・当たり・横にはみ出さない
+    const TASK_DAY = "2026-11-29";
+    const TASK_LIST = [
+      { id: 801, title: "保険の書類を出す", due: "2026-11-25", status: "open", completedAt: null, remind: null },
+      { id: 802, title: "ゴミ袋を買っておく", due: TASK_DAY, status: "open", completedAt: null, remind: null },
+      { id: 803, title: "年賀状の住所録を見直す。去年の分から引っ越した人を直して、ラベルの印刷までやる", due: "2026-12-10", status: "open", completedAt: null, remind: null },
+      { id: 804, title: "自転車のタイヤに空気を入れる", due: null, status: "open", completedAt: null, remind: null },
+    ];
+    const TASK_DONE = [{ id: 805, title: "歯医者の予約", due: null, status: "done", completedAt: "2026-11-28T01:00:00.000Z", remind: null }];
+    const TASK_REMS = [
+      { id: 811, kind: "notify", text: "朝の薬を飲む", rule: "daily 09:00", ruleText: "毎日 9:00", nextAt: "2026-11-30T00:00:00.000Z", channelName: "#inbox" },
+      { id: 812, kind: "notify", text: "ゴミの分別表を冷蔵庫に貼る", rule: null, ruleText: null, nextAt: "2026-11-30T01:00:00.000Z", channelName: "#inbox" },
+      { id: 813, kind: "prompt", text: "週の予定をまとめて、空いている時間を教えて", rule: "weekly mon 09:00", ruleText: "毎週月曜 9:00", nextAt: "2026-11-30T00:00:00.000Z", channelName: "#tasks" },
+    ];
+    /** タスクの一覧・リマインド・日付を作り物にし（empty なら 0 件）、書く操作の POST の道を posts に積んで 200 を返す。返す関数で外す */
+    async function fakeTasks(page: Page, empty: boolean, posts: string[]): Promise<() => Promise<void>> {
+      const match = (url: URL): boolean => /^\/api\/(tasks|reminders)(\/|$)/.test(url.pathname) || url.pathname === "/api/usage";
+      const handler = async (route: Route): Promise<void> => {
+        const req = route.request();
+        const url = new URL(req.url());
+        if (req.method() === "POST") {
+          posts.push(url.pathname);
+          await route.fulfill({ status: 200, contentType: "application/json", body: "{}" });
+          return;
+        }
+        if (url.pathname === "/api/usage") {
+          // 日付だけ差し替える（ほかの欄は本物のまま）
+          const response = await route.fetch();
+          const json = (await response.json()) as Record<string, unknown>;
+          await route.fulfill({ response, json: { ...json, date: TASK_DAY } });
+          return;
+        }
+        const done = url.searchParams.get("status") === "done";
+        const json = url.pathname === "/api/reminders" ? { reminders: empty ? [] : TASK_REMS } : { tasks: empty ? [] : done ? TASK_DONE : TASK_LIST, counts: {} };
+        await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(json) });
+      };
+      await page.route(match, handler);
+      return () => page.unroute(match, handler);
+    }
+    /** タスクの面の今（節の頭・行の数・数の印・当たり・箱の幅・焦点の字） */
+    const tasksOf = (page: Page) =>
+      page.evaluate(() => {
+        const body = document.querySelector(".n-main .n-view-body");
+        const hits = [...document.querySelectorAll(".n-main .n-task-chk, .n-main .n-rem-btn")].map((e) => e.getBoundingClientRect()).map((r) => ({ width: r.width, height: r.height }));
+        return {
+          heads: [...document.querySelectorAll(".n-tasks-h")].map((e) => (e.textContent ?? "").trim()),
+          msgs: [...document.querySelectorAll(".n-tasks-msg")].map((e) => (e.textContent ?? "").trim()),
+          tasks: document.querySelectorAll(".n-task").length,
+          rems: document.querySelectorAll(".n-rem").length,
+          badge: document.querySelectorAll(".n-tab")[3]?.getAttribute("aria-label") ?? null,
+          hits,
+          body: body ? { scrollWidth: body.scrollWidth, clientWidth: body.clientWidth } : null,
+          focus: document.activeElement?.textContent?.trim() ?? null,
+        };
+      });
+    type TasksNow = Awaited<ReturnType<typeof tasksOf>>;
+    const tasksProblems = (t: TasksNow, where: string): string[] => [
+      ...(t.body === null || t.body.scrollWidth > t.body.clientWidth ? [`d ${where}: タスクの箱が横にはみ出す（${JSON.stringify(t.body)}）`] : []),
+      ...t.hits.filter((r) => r.height < HIT_MIN.phone || r.width < HIT_MIN.phone).map((r) => `${where}: 当たりが ${Math.round(r.width)}×${Math.round(r.height)}`),
+    ];
+    const tasksNames = ["phone-dark-next-tasks", "phone-dark-next-tasks-ask", "phone-dark-next-tasks-zero"];
+    if (tasksNames.some(wanted)) {
+      const label = "next-phone-dark-tasks";
+      const { ctx, page } = await contextFor("phone", "dark", label);
+      try {
+        await step("next-tasks", tasksNames, async () => {
+          const from = logLines.length;
+          const problems: string[] = [];
+          const posts: string[] = [];
+          let off = await fakeTasks(page, false, posts);
+          try {
+            await open(page, "#/tasks");
+            const t = await tasksOf(page);
+            const look = await lookOf(page);
+            problems.push(...tabProblems(look, 3, "タスク"), ...tasksProblems(t, "タスク"));
+            const heads = ["期限切れ1", "今日1", "そのあと2", "完了1", "リマインド"];
+            if (t.heads.join("・") !== heads.join("・")) problems.push(`タスク: 節の頭が ${t.heads.join("・")}（${heads.join("・")} のはず）`);
+            if (t.tasks !== 5 || t.rems !== 3) problems.push(`タスク: 行が タスク ${t.tasks}・リマインド ${t.rems}（5・3 のはず）`);
+            if (t.badge !== "タスク 2 件") problems.push(`タスク: 下のタブの数が ${String(t.badge)}（タスク 2 件のはず）`);
+            await blurAll(page);
+            if (problems.length === 0) await shot(page, "phone-dark-next-tasks");
+            // 押すと今の口へ: 完了 → 戻す → 飛ばす → 止める（確かめの［やめる］で戻り、もう 1 度押して［止める］）
+            await page.locator(".n-task-chk").first().click();
+            await settled(page);
+            await page.locator(".n-task-done .n-task-chk").click();
+            await settled(page);
+            await page.locator(".n-rem-btn", { hasText: "飛ばす" }).first().click();
+            await settled(page);
+            const stop = page.locator('[data-k="rem:812"] .n-rem-stop');
+            await stop.click();
+            await settled(page);
+            const asked = await tasksOf(page);
+            if (asked.focus !== "やめる") problems.push(`確かめ: 焦点が ${String(asked.focus)}（［やめる］のはず）`);
+            await page.keyboard.press("Enter");
+            await settled(page);
+            const kept = await tasksOf(page);
+            if ((await page.locator(".n-rem-ask").count()) !== 0) problems.push("確かめ: ［やめる］で消えない");
+            if (kept.focus !== "止める") problems.push(`確かめ: ［やめる］の後の焦点が ${String(kept.focus)}（［止める］のはず）`);
+            await stop.click();
+            await settled(page);
+            await page.locator(".n-rem-ask").scrollIntoViewIfNeeded();
+            problems.push(...tasksProblems(await tasksOf(page), "確かめ"));
+            await blurAll(page);
+            if (problems.length === 0) await shot(page, "phone-dark-next-tasks-ask");
+            await page.locator(".n-rem-yes").click();
+            await settled(page);
+            const want = ["/api/tasks/801/complete", "/api/tasks/805/reopen", "/api/reminders/811/skip", "/api/reminders/812/cancel"];
+            if (posts.join(" ") !== want.join(" ")) problems.push(`POST が ${posts.join(" ") || "無し"}（${want.join(" ")} のはず）`);
+            // 0 件
+            await off();
+            off = await fakeTasks(page, true, posts);
+            await open(page, "#/tasks");
+            const z = await tasksOf(page);
+            problems.push(...tasksProblems(z, "0 件"));
+            const msgs = ["やる事は残っていません。", "動いているリマインドはありません。"];
+            if (z.msgs.join("・") !== msgs.join("・") || z.heads.join("・") !== "リマインド") problems.push(`0 件: 文が ${z.msgs.join("・")}・節の頭が ${z.heads.join("・")}`);
+            if (z.badge !== null) problems.push(`0 件: 下のタブの数が ${String(z.badge)}（数なしのはず）`);
+            if (problems.length === 0) await shot(page, "phone-dark-next-tasks-zero");
+          } finally {
+            await off();
+          }
+          finish(label, from, problems);
+        });
+      } finally {
+        await ctx.close();
+      }
+    }
+    if (wanted("phone-light-next-tasks-kaki")) {
+      const label = "next-phone-light-tasks-kaki";
+      const { ctx, page } = await contextFor("phone", "light", label);
+      await ctx.addInitScript(() => {
+        try {
+          localStorage.setItem("self-agent-web:color", "kaki");
+        } catch {}
+      });
+      try {
+        await step("next-tasks-kaki", ["phone-light-next-tasks-kaki"], async () => {
+          const from = logLines.length;
+          const problems: string[] = [];
+          const off = await fakeTasks(page, false, []);
+          try {
+            await open(page, "#/tasks");
+            const look = await lookOf(page);
+            problems.push(...metaProblems(look, "light"), ...tabProblems(look, 3, "明るい柿"), ...tasksProblems(await tasksOf(page), "明るい柿"));
+            if (look.color !== "kaki") problems.push(`明るい柿: data-color が ${String(look.color)}`);
+            if (problems.length === 0) await shot(page, "phone-light-next-tasks-kaki");
+          } finally {
+            await off();
+          }
           finish(label, from, problems);
         });
       } finally {
