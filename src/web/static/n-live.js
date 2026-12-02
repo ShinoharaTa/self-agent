@@ -26,6 +26,11 @@ function runsOf(running) {
   return out;
 }
 
+/** 実行中のターンの会話の id（受け取った順。同じ会話は 1 つ） */
+export function runIds(running) {
+  return runsOf(running).map((r) => r.channelId);
+}
+
 /** その会話の実行中のターン（無ければ null） */
 export function runOf(running, channelId) {
   return runsOf(running).find((r) => r.channelId === channelId) || null;
@@ -158,3 +163,55 @@ export const stopNote = (err) => noteOf(err, "止められませんでした。"
 export const contNote = (err) => noteOf(err, "続けられませんでした。", { running: "実行中のターンがあります", stale: "この操作は古くなっています" });
 /** ［もう一度送る］が通らなかった時の字（実行中は［続ける］と同じ。送り直せない（再起動の後・区切りの後など）は「この返事は送り直せません」、口が無い（404）は「この操作は古くなっています」） */
 export const resendNote = (err) => noteOf(err, "送り直せませんでした。", { running: "実行中のターンがあります", not_failed: "この返事は送り直せません" });
+
+// ===== 右の柱の「動いている」の札（§4.6 の N6b。1024px 以上だけ） =====
+// 形は案 D の PC の右の柱: 札ごとに 題・直近 3 行・いま · 経過・［止める］・小さい入力欄。札の下に順番待ちの行。行の字は案 D の logLines と同じ削り方（知らせの行は入れない）
+
+/** 札に出す直近の行の数 */
+export const CARD_LINES = 3;
+
+/** 札の 1 行の字: コードの段は「（コード）」、<#番号> は「題」（引けなければ消す）、印の字（` * # >）を外し、改行を空白に */
+export function cardLine(text, names) {
+  const n = names instanceof Map ? names : new Map();
+  return str(text)
+    .replace(/```[\s\S]*?(```|$)/g, "（コード）")
+    .replace(/<#([1-9]\d*)>/g, (all, id) => (n.has(id) ? "「" + n.get(id) + "」" : ""))
+    .replace(/[`*#>]/g, "")
+    .replace(/\s*\n+\s*/g, " ")
+    .trim();
+}
+
+/** その会話の直近の行（自分・返事。送っている最中の文も自分の行で後ろに。字の無い行は飛ばす）。読めていなければ空 */
+function cardLines(t, sends, names) {
+  const rows = [];
+  if (!t || typeof t !== "object" || t.loaded !== true || t.missing === true) return rows;
+  for (const turn of listOf(t, "turns")) {
+    if (!turn || typeof turn !== "object" || (turn.kind !== "owner" && turn.kind !== "agent")) continue;
+    const text = cardLine(turn.text, names);
+    if (text !== "") rows.push({ key: String(turn.id), me: turn.kind === "owner", text });
+  }
+  for (const s of Array.isArray(sends) ? sends : []) {
+    if (!s || typeof s !== "object" || s.state !== "sending" || typeof s.text !== "string") continue;
+    const text = cardLine(s.text, names);
+    if (text !== "") rows.push({ key: "s:" + String(s.key), me: true, text });
+  }
+  return rows.slice(-CARD_LINES);
+}
+
+/**
+ * 右の柱の札の形（livesView）。running・topics・at・now・stopping は liveView と同じ、turns と sends はデータ層の turns・sends（会話の id → 物）。
+ * { run, wait, cards, waits }。cards は動いている会話ごと（受け取った順）に { id, title, lines, now, elapsed, stop }（lines は { key, me, text }。読めていない会話は空）、
+ * waits は順番待ちの会話ごと（一覧の順）に { id, title }。入力欄の形は呼ぶ側が足す（n-send.js の composeView）
+ */
+export function livesView({ running, topics, turns, sends, at, now, stopping }) {
+  const runs = runsOf(running);
+  const names = new Map([...entries(topics)].filter(([, e]) => str(e.title) !== "").map(([id, e]) => [id, e.title]));
+  const tt = turns && typeof turns === "object" ? turns : {};
+  const ss = sends && typeof sends === "object" ? sends : {};
+  const cards = runs.map((r) => {
+    const row = runRow(r, at, now, stopping);
+    return { id: r.channelId, title: liveTitle(topics, r.channelId), lines: cardLines(tt[r.channelId], ss[r.channelId], names), now: row.now, elapsed: row.elapsed, stop: row.stop };
+  });
+  const waits = queuedIds(topics, runs).map((id) => ({ id, title: liveTitle(topics, id) }));
+  return { run: cards.length, wait: waits.length, cards, waits };
+}

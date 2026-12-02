@@ -1179,3 +1179,24 @@ test("Shell: wide（1024px 以上。§4.6 の N6a）は 左 = 話題と足元の
   // wide でない時は今までどおり（柱は無い）
   assert.deepEqual(find(shellOf({}).tree, "n-col"), []);
 });
+
+test("Shell: wide の右の柱は、あなたの番の面の下（同じ縦に送る箱の中）に動いている札（§4.6 の N6b）。札の口は liveStop・liveInput・liveSend・liveKey と open", () => {
+  const calls: string[] = [];
+  const on = Object.fromEntries(["open", "liveStop", "liveInput", "liveSend"].map((k) => [k, (...args: unknown[]) => calls.push([k, ...args].join(" "))]));
+  const form = { kind: "input", id: "7", label: "庭の水やり に送る", placeholder: "この話題に送る", hint: "send", gate: "ok", title: null, count: null, note: null };
+  const lives = { run: 1, wait: 0, cards: [{ id: "7", title: "庭の水やり", lines: [], now: "考えています", elapsed: "0:03", stop: { busy: false }, form }], waits: [] };
+  const turn = { state: "ready", cards: [], replies: [], count: 0 };
+  const root = one(shellOf({ wide: true, turn, lives, on }).tree as unknown);
+  const right = find(root, "n-col-r")[0] as El;
+  assert.equal(right.props["aria-label"], "あなたの番と動いている話題");
+  const inner = find(right, "n-view-in")[0] as El;
+  assert.deepEqual(inner.children.map((c) => (typeof c === "string" ? c : classOf(c)[0])), ["n-turns", "n-lv"]);
+  press(find(right, "n-lv-t")[0]);
+  press(find(right, "n-live-stop")[0]);
+  (find(right, "n-lv-ta")[0]?.props.onInput as (e: unknown) => void)({ currentTarget: { value: "あ" } });
+  press(find(right, "n-lv-send")[0]);
+  assert.deepEqual(calls, ["open 7", "liveStop 7", "liveInput 7 あ", "liveSend 7"]);
+  // 真ん中の会話（スマホの形も）には札を出さない
+  assert.deepEqual(find(find(root, "n-main")[0] as El, "n-lv"), []);
+  assert.deepEqual(find(shellOf({ turn, lives, route: tab("turn"), base: tab("turn"), on }).tree, "n-lv"), []);
+});
