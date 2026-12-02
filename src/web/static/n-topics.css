@@ -1,0 +1,356 @@
+/* 新しい入口の話題のタブ（n-topics.js。docs/plan/web-ui-home.md §4.6 の N2a）。形は案 D の一覧（探す欄・右腕の札・節の頭・印と 2 段の行・足元の「ほか」）。数と色は n-tokens.css のトークンだけ */
+
+/* 探す欄（頭の下。一覧と一緒に送られない） */
+.n-tp-find {
+  flex: none;
+  padding: var(--s3) var(--gr) var(--s2) var(--gl);
+}
+
+.n-tp-search {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  max-width: var(--w-read);
+  min-height: var(--hit);
+  margin: 0 auto;
+  padding: 0 var(--s3);
+  border-radius: var(--r1);
+  background: var(--surface);
+  color: var(--mute);
+}
+
+.n-tp-search:focus-within {
+  box-shadow: 0 0 0 var(--s0) var(--accent);
+}
+
+.n-tp-q {
+  flex: 1;
+  min-width: 0;
+  min-height: var(--hit);
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--ink);
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.n-tp-q::placeholder {
+  color: var(--mute);
+}
+
+.n-tp {
+  display: flex;
+  flex-direction: column;
+}
+
+/* 一覧の上の注意（無い時は場所を取らない） */
+.n-tp-note {
+  margin: 0 0 var(--s3);
+  font-size: var(--t-s);
+  color: var(--mute);
+}
+
+.n-tp-note:empty {
+  display: none;
+}
+
+.n-tp-msg {
+  margin: 0;
+  padding: var(--s2) var(--s3);
+  font-size: var(--t-s);
+  color: var(--mute);
+}
+
+.n-tp-sec {
+  margin-top: var(--s4);
+}
+
+.n-tp-h {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s2);
+  margin: 0;
+  padding: 0 var(--s3) var(--s1);
+  font-size: var(--t-xs);
+  font-weight: 400;
+  color: var(--mute);
+}
+
+.n-tp-hb {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.n-tp-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* 行: 印 | 題 / 添え字 | 右の印 */
+.n-tp-row,
+.n-tp-hand {
+  display: grid;
+  grid-template-columns: var(--live-mk) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--s3);
+  width: 100%;
+  min-height: var(--hit);
+  padding: var(--s2) var(--s3);
+  border-radius: var(--r2);
+  text-align: start;
+  color: var(--ink);
+  text-decoration: none;
+  transition: background-color var(--d-fast), transform var(--d-fast) var(--eo);
+}
+
+.n-tp-row:active,
+.n-tp-hand:active {
+  transform: scale(.985);
+  background: var(--surface-2);
+}
+
+.n-tp-row[aria-current="true"] {
+  background: var(--surface);
+}
+
+.n-tp-b {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.n-tp-t,
+.n-tp-s {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.n-tp-t {
+  font-size: var(--t-m);
+  line-height: 1.4;
+}
+
+.n-tp-s {
+  font-size: var(--t-xs);
+  line-height: 1.5;
+  color: var(--mute);
+}
+
+.n-tp-unread .n-tp-t,
+.n-tp-row[aria-current="true"] .n-tp-t {
+  font-weight: 700;
+}
+
+.n-tp-done .n-tp-t {
+  color: var(--mute);
+}
+
+.n-tp-a {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  color: var(--mute);
+}
+
+.n-tp-by {
+  padding: 0 var(--s2);
+  border-radius: var(--r0);
+  background: var(--surface-2);
+  font-size: var(--t-xs);
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+.n-tp-pin {
+  display: flex;
+}
+
+/* 印: 番 = 強い色の点・止まった番 = --stop の点・動いている = 明滅する輪・順番待ち = 点線の輪・未読 = 字の色の点・待機 = 薄い輪・済み = もっと薄い輪 */
+.n-tp-mk {
+  justify-self: center;
+  width: var(--tp-mk);
+  height: var(--tp-mk);
+  border: var(--live-bd-q) solid var(--mute);
+  border-radius: 50%;
+  opacity: .6;
+}
+
+.n-tp-mk-turn,
+.n-tp-mk-stop,
+.n-tp-mk-unread {
+  border: 0;
+  opacity: 1;
+}
+
+.n-tp-mk-turn {
+  background: var(--accent);
+}
+
+.n-tp-mk-stop {
+  background: var(--stop);
+}
+
+.n-tp-mk-unread {
+  background: var(--ink);
+}
+
+.n-tp-mk-run {
+  width: var(--live-mk);
+  height: var(--live-mk);
+  border: var(--live-bd) solid var(--live);
+  opacity: 1;
+}
+
+.n-tp-mk-queued {
+  border-style: dashed;
+  opacity: 1;
+}
+
+.n-tp-mk-done {
+  opacity: .4;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .n-tp-mk-run {
+    animation: n-tp-pulse var(--live-pulse) ease-in-out infinite;
+  }
+}
+
+@keyframes n-tp-pulse {
+  50% {
+    opacity: .35;
+  }
+}
+
+/* 右腕の行: 面の上の札。左に「右」の丸 */
+.n-tp-hand {
+  grid-template-columns: var(--tp-av) minmax(0, 1fr) auto;
+  padding: var(--s3);
+  background: var(--surface);
+}
+
+.n-tp-hand .n-tp-t {
+  font-weight: 700;
+}
+
+.n-tp-hand-none {
+  cursor: default;
+}
+
+.n-tp-hand-none .n-tp-s {
+  white-space: normal;
+}
+
+.n-tp-av {
+  display: grid;
+  place-items: center;
+  width: var(--tp-av);
+  height: var(--tp-av);
+  border-radius: var(--r0);
+  background: var(--ink);
+  color: var(--ground);
+  font-size: var(--t-s);
+  font-weight: 700;
+}
+
+/* 入口の会話は右腕の札のすぐ下 */
+.n-tp-doors {
+  margin-top: var(--s2);
+}
+
+/* 群の足元の済み */
+.n-tp-dn {
+  margin-top: var(--s1);
+}
+
+/* 開け閉めの見出し（済み・ほかのプロジェクト） */
+.n-tp-fold {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  width: 100%;
+  min-height: var(--hit);
+  padding: 0 var(--s3);
+  border-radius: var(--r1);
+  font-size: var(--t-s);
+  color: var(--mute);
+  text-align: start;
+  transition: background-color var(--d-fast);
+}
+
+.n-tp-fold:active {
+  background: var(--surface-2);
+}
+
+.n-tp-fold[aria-disabled="true"] {
+  cursor: default;
+}
+
+.n-tp-n {
+  font-size: var(--t-s);
+}
+
+.n-tp-chev {
+  display: flex;
+  margin-left: auto;
+  transition: transform var(--d-mid) var(--eo);
+}
+
+.n-tp-chev-open {
+  transform: scaleY(-1);
+}
+
+/* ほかのプロジェクトの中の群は少し下げる */
+.n-tp-others .n-tp-sec {
+  margin-top: var(--s2);
+}
+
+/* 足元の「ほか」 */
+.n-tp-more {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s0);
+  margin-top: var(--s5);
+  padding-top: var(--s2);
+  box-shadow: var(--rule-top);
+  font-size: var(--t-s);
+  color: var(--mute);
+}
+
+.n-tp-more-h {
+  padding: 0 var(--s2);
+  font-size: var(--t-xs);
+}
+
+.n-tp-go {
+  display: inline-flex;
+  align-items: center;
+  min-width: var(--hit);
+  min-height: var(--hit);
+  padding: 0 var(--s2);
+  border-radius: var(--r1);
+  color: var(--mute);
+  font-size: var(--t-s);
+  text-decoration: none;
+  transition: background-color var(--d-fast);
+}
+
+.n-tp-go:active {
+  background: var(--surface-2);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .n-tp-row:hover,
+  .n-tp-fold:hover,
+  .n-tp-go:hover {
+    background: var(--surface-2);
+  }
+
+  .n-tp-hand:not(.n-tp-hand-none):hover {
+    background: var(--surface-2);
+  }
+}
