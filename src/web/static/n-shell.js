@@ -1,5 +1,5 @@
 // 新しい入口の組み立て（docs/plan/web-ui-home.md §4.5 の N0b）: 帯 → 下のタブの面 → 下のタブ → 押して入る画面。組むだけで、状態は入口（n-app.js）が持つ。
-// 会話のタブは会話の面（Conv。§4.6 の N1a-4）、ほかの 4 つのタブの中身は仮の面（Soon）。各域の段が 1 つずつ置き換える。押して入る画面が出ている間、裏の面とタブは inert（焦点が行かない）
+// 会話のタブは会話の面（Conv。§4.6 の N1a-4）、タスクのタブはタスクの面（Tasks。§4.6 の N4a）、ほかの 3 つのタブの中身は仮の面（Soon）。各域の段が 1 つずつ置き換える。押して入る画面が出ている間、裏の面とタブは inert（焦点が行かない）
 import { html } from "./c-lib.js";
 import { Band } from "./n-band.js";
 import { Conv } from "./n-conv.js";
@@ -8,6 +8,7 @@ import { Look } from "./n-look.js";
 import { PUSH_TITLE } from "./n-route.js";
 import { Soon } from "./n-soon.js";
 import { Tabs } from "./n-tabs.js";
+import { Tasks } from "./n-tasks.js";
 import { Push, View } from "./n-view.js";
 
 /** タブの面の題（あなたの番は、0 件でタブの名前が「次にやる事」でも同じ題） */
@@ -18,12 +19,13 @@ const ROOT = { plain: { class: "n-shell" }, typing: { class: "n-shell n-shell-ty
 
 /**
  * route は今の経路、base はその下に在るタブの経路（n-route.js の baseOf）、leaving は押して入る画面の出の最中、band は帯の字か null、
- * gate が真ならつなぎ直しの面だけ、pref = { theme, color }、badges はタブの印（N0b は null）、talk は会話の面の形（n-talk.js の talkView に配線が below・compose・live・tail を足した物。会話のタブの時だけ使う）。
+ * gate が真ならつなぎ直しの面だけ、pref = { theme, color }、badges はタブの印（n-tabs.js。無ければ null）、talk は会話の面の形（n-talk.js の talkView に配線が below・compose・live・tail を足した物。会話のタブの時だけ使う）、
+ * tasks はタスクの面の形（n-task.js の tasksView。タスクのタブの時だけ使う）。
  * typing が真なら打っている間（§4.6 の N1b-3。タッチが主の端末で入力欄に焦点が在る間）で、下のタブを描かない。
- * on = { tab(id), look(), back(), gone(), theme(id), color(id), reopen(), open(id), hand(), older(), end(), scroll(box), input(id, text), send(id), key(id, k) → boolean, focus(), blur(),
- * live(), goLive(id), stop(id), cont(id) }（最後の 4 つは §4.6 の N1c）
+ * on = { tab(id), look(), back(), gone(), theme(id), color(id), reopen(), open(id), hand(), older(), end(), scroll(box), input(id, text), send(id), key(id, k) → boolean,
+ * live(), goLive(id), stop(id), cont(id)（§4.6 の N1c）, taskDone(id), taskReopen(id), remSkip(id), remAsk(id), remKeep(), remStop(id)（§4.6 の N4a） }
  */
-export function Shell({ route, base, leaving, band, gate, pref, badges, talk, typing, on }) {
+export function Shell({ route, base, leaving, band, gate, pref, badges, talk, tasks, typing, on }) {
   const h = on || {};
   const call = (name, ...args) => {
     if (typeof h[name] === "function") h[name](...args);
@@ -49,6 +51,15 @@ export function Shell({ route, base, leaving, band, gate, pref, badges, talk, ty
     stop: (id) => call("stop", id),
     cont: (id) => call("cont", id),
   };
+  // タスクの面の口
+  const tasksOn = {
+    done: (id) => call("taskDone", id),
+    reopen: (id) => call("taskReopen", id),
+    skip: (id) => call("remSkip", id),
+    ask: (id) => call("remAsk", id),
+    keep: () => call("remKeep"),
+    stop: (id) => call("remStop", id),
+  };
   const hide = typing === true;
   const body = pushed && route.name === "look"
     ? html`<${Look} theme=${p.theme} color=${p.color} onTheme=${(id) => call("theme", id)} onColor=${(id) => call("color", id)} />`
@@ -58,6 +69,8 @@ export function Shell({ route, base, leaving, band, gate, pref, badges, talk, ty
     <main class="n-main" inert=${pushed}>
       ${tab === "talk"
         ? html`<${Conv} view=${talk} on=${talkOn} />`
+        : tab === "tasks"
+        ? html`<${Tasks} view=${tasks} on=${tasksOn} />`
         : html`<${View} title=${TAB_TITLE[tab]}><${Soon} onLook=${() => call("look")} /><//>`}
     </main>
     ${hide ? null : html`<${Tabs} current=${tab} badges=${badges} onTab=${(id) => call("tab", id)} inert=${pushed} />`}
