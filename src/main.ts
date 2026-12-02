@@ -145,6 +145,7 @@ import { githubRoutes } from "./web/routes/github.ts";
 import { knowledgeRoutes } from "./web/routes/knowledge.ts";
 import { memoryRoutes } from "./web/routes/memories.ts";
 import { noticeRoutes } from "./web/routes/notices.ts";
+import { modelRoutes } from "./web/routes/models.ts";
 import { projectRoutes } from "./web/routes/projects.ts";
 import { reminderRoutes } from "./web/routes/reminders.ts";
 import { sessionRoutes } from "./web/routes/sessions.ts";
@@ -1576,6 +1577,8 @@ if (config.web && config.webPort !== undefined && config.webAllowedLogin !== und
         // 新しいセッションのプロジェクトの選択肢（SELF_AGENT_CC によらない）
         workspace: ccPlacesOf(config, homedir()),
       }),
+      // 話題を始めるときに選べるモデルの一覧と場所の既定（読むだけ。#451 の PR-3）
+      ...modelRoutes({ cfg: config, placeSettings }),
       // セッションの操作は Discord のコマンドと同じ session-ops.ts を通す。チャンネルを作るのは既定の人格の Bot（/new と同じキュー）、
       // /close の確認と /renew の結果は持ち主の Bot で Discord にも投稿する
       ...sessionRoutes({

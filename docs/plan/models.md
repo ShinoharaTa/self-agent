@@ -153,6 +153,7 @@ PR-2 で決めた細目:
 - **PR-2 の前に直す（会話の途中でモデルが変わらないように）**: (a) 軽いモードの /renew の要約のターン（`src/app/session-renew.ts`。context を渡さない）は済（`RunInput.model`） (b) 軽いモードの、場所を変える要点のターン（`src/app/topic-move.ts`。同じ）は済（`RunInput.model`） (c) 人格つきの話題は、runner が `context.model` を人格のモデルより先に使うので、`sessions.model` を付けない事を入口で守る（`/new` の併用を断る・`/renew model:` も断る） (d) 取り込みは端末の会話を resume するので、場所の既定を付けると最初のターンから別のモデルになりうる（受け入れ済み。今も全体の既定で同じ）。プロジェクトのセッションの /renew と要点のターンは PR-1 で入れた
 
 ### PR-3: Web（始める板・見出し）
+- サーバー側の `GET /api/models` は済（`web/routes/models.ts`。形は `docs/plan/web-ui-v3.md` §5.3）。画面の板・見出し・`GET /api/topics` の `model`・`modelLabel` はまだ（新しい入口 #528 の N2b で）。
 - 触る: `src/web/static/shell.js`（板の選択。場所を変えたら初期値も追う）、`c-shell.js`・見本（見出しの label）、`GET /api/topics` の行に `model`・`modelLabel`、`GET /api/models`（一覧と場所の既定）。
 - 受け入れ: 板で選んだ key が body に入る／見出しに label／スマホは「…」の板。
 - 注意: 「場所の既定のまま」のときは body に `model` の欄を送らない（`null`・空文字は 400）。**ui-shots の前後の画を PR に付ける**。
