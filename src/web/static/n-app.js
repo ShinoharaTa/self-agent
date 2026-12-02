@@ -127,8 +127,10 @@ const app = createApp({
       title.setAttribute("tabindex", "-1");
       title.focus();
     },
-    /** 下のタブの面の中で sel に当たる最初の要素へ焦点を送る（無ければ何もしない。行き先は配線が決める） */
-    focusSel(sel) {
+    /** 下のタブの面の中で sel に当たる最初の要素へ焦点を送る（無ければ何もしない。lost が真なら焦点が失われている時だけ。行き先は配線が決める） */
+    focusSel(sel, lost) {
+      const now = document.activeElement;
+      if (lost === true && now && now !== document.body && now.isConnected) return;
       const el = document.querySelector(".n-main " + sel);
       if (el) el.focus();
     },

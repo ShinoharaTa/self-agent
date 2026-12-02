@@ -226,7 +226,7 @@ const NEXT_SHOTS: readonly string[] = [
   "phone-dark-next-talk-text", "phone-dark-next-look", "phone-light-next-look-kaki", "phone-dark-next-band", "pc-dark-next-home",
   "phone-dark-next-talk-top", "phone-dark-next-talk-new",
   "phone-dark-next-compose", "phone-dark-next-sending", "phone-light-next-send-fail",
-  "phone-dark-next-tasks", "phone-dark-next-tasks-ask", "phone-dark-next-tasks-zero", "phone-light-next-tasks-kaki",
+  "phone-dark-next-tasks", "phone-dark-next-tasks-result", "phone-dark-next-tasks-ask", "phone-dark-next-tasks-zero", "phone-light-next-tasks-kaki",
 ];
 
 /** 押せる物の当たりの下限（px。指の端末 44・PC 36。docs/plan/web-ui-components.md §9 の K2） */
@@ -8067,15 +8067,23 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
       { id: 812, kind: "notify", text: "ゴミの分別表を冷蔵庫に貼る", rule: null, ruleText: null, nextAt: "2026-11-30T01:00:00.000Z", channelName: "#inbox" },
       { id: 813, kind: "prompt", text: "週の予定をまとめて、空いている時間を教えて", rule: "weekly mon 09:00", ruleText: "毎週月曜 9:00", nextAt: "2026-11-30T00:00:00.000Z", channelName: "#tasks" },
     ];
-    /** タスクの一覧・リマインド・日付を作り物にし（empty なら 0 件）、書く操作の POST の道を posts に積んで 200 を返す。返す関数で外す */
+    /**
+     * タスクの一覧・リマインド・日付を作り物にし（empty なら 0 件）、書く操作の POST の道を posts に積んで 200 を返す。返す関数で外す。
+     * 完了・止めたら次の読みの一覧から外し、戻すと元に戻す（本物と同じ。飛ばすは次の時刻を返す）
+     */
     async function fakeTasks(page: Page, empty: boolean, posts: string[]): Promise<() => Promise<void>> {
+      const gone = new Set<string>();
       const match = (url: URL): boolean => /^\/api\/(tasks|reminders)(\/|$)/.test(url.pathname) || url.pathname === "/api/usage";
       const handler = async (route: Route): Promise<void> => {
         const req = route.request();
         const url = new URL(req.url());
         if (req.method() === "POST") {
           posts.push(url.pathname);
-          await route.fulfill({ status: 200, contentType: "application/json", body: "{}" });
+          const [, kind, id, op] = /^\/api\/(tasks|reminders)\/(\d+)\/(\w+)$/.exec(url.pathname) ?? [];
+          if (op === "complete" || op === "cancel") gone.add(`${kind}:${id}`);
+          if (op === "reopen") gone.delete(`tasks:${id}`);
+          const body = op === "skip" ? { skipped: "2026-11-30T00:00:00.000Z", next: "2026-12-01T00:00:00.000Z" } : {};
+          await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
           return;
         }
         if (url.pathname === "/api/usage") {
@@ -8086,7 +8094,8 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
           return;
         }
         const done = url.searchParams.get("status") === "done";
-        const json = url.pathname === "/api/reminders" ? { reminders: empty ? [] : TASK_REMS } : { tasks: empty ? [] : done ? TASK_DONE : TASK_LIST, counts: {} };
+        const keep = (kind: string) => (x: { id: number }) => !gone.has(`${kind}:${x.id}`);
+        const json = url.pathname === "/api/reminders" ? { reminders: empty ? [] : TASK_REMS.filter(keep("reminders")) } : { tasks: empty ? [] : done ? TASK_DONE : TASK_LIST.filter(keep("tasks")), counts: {} };
         await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(json) });
       };
       await page.route(match, handler);
@@ -8113,7 +8122,7 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
       ...(t.body === null || t.body.scrollWidth > t.body.clientWidth ? [`d ${where}: タスクの箱が横にはみ出す（${JSON.stringify(t.body)}）`] : []),
       ...t.hits.filter((r) => r.height < HIT_MIN.phone || r.width < HIT_MIN.phone).map((r) => `${where}: 当たりが ${Math.round(r.width)}×${Math.round(r.height)}`),
     ];
-    const tasksNames = ["phone-dark-next-tasks", "phone-dark-next-tasks-ask", "phone-dark-next-tasks-zero"];
+    const tasksNames = ["phone-dark-next-tasks", "phone-dark-next-tasks-result", "phone-dark-next-tasks-ask", "phone-dark-next-tasks-zero"];
     if (tasksNames.some(wanted)) {
       const label = "next-phone-dark-tasks";
       const { ctx, page } = await contextFor("phone", "dark", label);
@@ -8134,13 +8143,30 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
             if (t.badge !== "タスク 2 件") problems.push(`タスク: 下のタブの数が ${String(t.badge)}（タスク 2 件のはず）`);
             await blurAll(page);
             if (problems.length === 0) await shot(page, "phone-dark-next-tasks");
-            // 押すと今の口へ: 完了 → 戻す → 飛ばす → 止める（確かめの［やめる］で戻り、もう 1 度押して［止める］）
+            // 押すと今の口へ: 完了 → 戻す → 飛ばす → 止める（確かめの［やめる］で戻り、もう 1 度押して［止める］）。結果は押した行の下に 1 行
             await page.locator(".n-task-chk").first().click();
             await settled(page);
+            const doneNow = await page.evaluate(() => {
+              const g = document.querySelector('.n-task-gone[data-k="task:801"]');
+              return { msg: g?.querySelector(".n-task-msg")?.textContent ?? null, focus: document.activeElement?.textContent?.trim() ?? null, today: document.querySelector('[data-k="task:802"] .n-task-due')?.textContent ?? null };
+            });
+            if (doneNow.msg !== "「保険の書類を出す」を完了にしました") problems.push(`完了: 元の位置の 1 行が ${String(doneNow.msg)}`);
+            if (doneNow.focus !== "戻す") problems.push(`完了: 焦点が ${String(doneNow.focus)}（［戻す］のはず）`);
+            if (doneNow.today !== null) problems.push(`今日の節の行に期限の字「${doneNow.today}」`);
             await page.locator(".n-task-done .n-task-chk").click();
             await settled(page);
             await page.locator(".n-rem-btn", { hasText: "飛ばす" }).first().click();
             await settled(page);
+            const skipped = await page.evaluate(() => ({
+              msg: document.querySelector('[data-k="rem:811"] .n-task-msg')?.textContent ?? null,
+              focus: document.activeElement?.getAttribute("aria-label") ?? document.activeElement?.className ?? null,
+            }));
+            if (skipped.msg !== "次の回を飛ばしました。次は 12/1(火) 9:00 です") problems.push(`飛ばす: 行の 1 行が ${String(skipped.msg)}`);
+            if (skipped.focus !== "「朝の薬を飲む」の次を飛ばす") problems.push(`飛ばす: 焦点が ${String(skipped.focus)}（その行の［飛ばす］のはず）`);
+            await page.locator('[data-k="rem:811"]').scrollIntoViewIfNeeded();
+            problems.push(...tasksProblems(await tasksOf(page), "飛ばした後"));
+            await blurAll(page);
+            if (problems.length === 0) await shot(page, "phone-dark-next-tasks-result");
             const stop = page.locator('[data-k="rem:812"] .n-rem-stop');
             await stop.click();
             await settled(page);
@@ -8159,6 +8185,8 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
             if (problems.length === 0) await shot(page, "phone-dark-next-tasks-ask");
             await page.locator(".n-rem-yes").click();
             await settled(page);
+            const stopped = await page.evaluate(() => document.querySelector('.n-task-gone[data-k="rem:812"] .n-task-msg')?.textContent ?? null);
+            if (stopped !== "「ゴミの分別表を冷蔵庫に貼る」を止めました") problems.push(`止める: 元の位置の 1 行が ${String(stopped)}`);
             const want = ["/api/tasks/801/complete", "/api/tasks/805/reopen", "/api/reminders/811/skip", "/api/reminders/812/cancel"];
             if (posts.join(" ") !== want.join(" ")) problems.push(`POST が ${posts.join(" ") || "無し"}（${want.join(" ")} のはず）`);
             // 0 件

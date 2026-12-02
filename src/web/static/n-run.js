@@ -14,14 +14,15 @@
 // 見えている高さが幅ごとの最大よりキーボードの分 低い間はキーボードの印（kb）。ピンチで広げている最中は書かず、最大にも入れず、広げている間は 250ms ごとに見直す。
 // タッチが主でなくなった・visualViewport が無い時は、書いた物を全部 外す
 // タスク（§4.6 の N4a）: 下のタブの数のため、開いているタスクと日付はいつも読み、完了とリマインドはタスクのタブが下に在る間だけ読む。書く操作はデータ層の口
-// （完了・戻す・飛ばす・止める）。止める前はその行に確かめを出す（今の画面の確かめと同じ文）。通らなかったらタブの上に理由を 1 行（次の操作か、タブを離れるまで）
+// （完了・戻す・飛ばす・止める）。止める前はその行に確かめを出す（今の画面の確かめと同じ文）。結果と失敗は押した行の下に 1 行（今の画面のトーストと同じ文。
+// 結果は RESULT_MS か次の操作で、失敗は次の操作で消える。どちらもタブを離れたら消す）。終わった後、焦点が失われていれば押した行の次に操作できる物へ
 import { BAND_HOLD_MS, bandOf } from "./n-band.js";
 import { OLDER_PX, PINCH_RECHECK_MS, PINCH_SLACK, canMarkRead, handChannel, keepTop, lastRowId, nearEnd, newBelow, viewFit } from "./n-calc.js";
 import { COLOR_KEY, THEME_KEY, colorOf, rootAttrs, themeOf } from "./n-pref.js";
 import { baseOf, hashOf, parseRoute } from "./n-route.js";
 import { DRAFTS_KEY, composeView, readDrafts, restoreDraft, sendGate, sendKey, sendNote, writeDrafts } from "./n-send.js";
 import { talkView } from "./n-talk.js";
-import { taskNote, tasksView } from "./n-task.js";
+import { DONE_MORE, DONE_SHOWN, RESULT_MS, doneText, placeOf, skipText, stopText, taskNote, tasksView } from "./n-task.js";
 import { zoned } from "./n-time.js";
 
 /** 出の動きの終わり（animationend）が来ない時の保険（ms） */
@@ -33,7 +34,7 @@ export const PUSH_LEAVE_MS = 400;
  * touch はタッチが主の端末か、draft は入力欄の字と伸びの写しを書く・grow は写しだけ書く（どちらも入力欄が無ければ何もしない）。
  * refocus は焦点が失われている時だけ、"input" なら入力欄（無ければ題）・ほかは題へ送る。inInput は今 焦点が入力欄に在るか。
  * view は見えている所の { height, width, top, scale }（無ければ null）、fit は viewFit の答えを根に書く（null なら全部 外す）、pin はずらされたページを上へ戻す。
- * focusSel(sel) は下のタブの面の中で sel に当たる最初の要素へ焦点を送る（無ければ何もしない））。
+ * focusSel(sel, lost) は下のタブの面の中で sel に当たる最初の要素へ焦点を送る（無ければ何もしない。lost が真なら焦点が失われている時だけ））。
  * 返す口は start・on・routeChanged・keyDown(key, composing)・kept(key)・shown・schemeChanged・resized・viewport（n-app.js がイベントにつなぐ）
  */
 export function createApp(env) {
@@ -74,8 +75,10 @@ export function createApp(env) {
     typing: false,
     /** 止める前の確かめを出しているリマインドの鍵（"rem:<id>"。無ければ null） */
     ask: null,
-    /** タスクのタブの書く操作が通らなかった時の 1 行（無ければ null） */
-    taskNote: null,
+    /** タスクのタブの押した行の 1 行（n-task.js の tasksView の msg。無ければ null） */
+    taskMsg: null,
+    /** 完了の節に出す数 */
+    doneShown: DONE_SHOWN,
   };
   /** 会話ごとの下書き（会話の id → 字。空は持たない）。覚えるのは今の画面と同じ鍵 */
   let drafts = readDrafts(keep.get(DRAFTS_KEY));
@@ -371,13 +374,13 @@ export function createApp(env) {
     const next = form !== null && form.kind === "input" ? form.id : null;
     if (next === null || pushed() || st.conn === "auth") S.typing = false;
     const tasksBase = baseOf(S.next || S.route, S.under).tab === "tasks";
-    // 確かめと失敗の 1 行は、タスクのタブを離れたら消す
+    // 確かめ・押した行の 1 行・完了の節の数は、タスクのタブを離れたら戻す
     if (!tasksBase) {
       S.ask = null;
-      S.taskNote = null;
+      setMsg(null);
+      S.doneShown = DONE_SHOWN;
     }
-    const zone = st.status && typeof st.status.timeZone === "string" ? st.status.timeZone : null;
-    const tasks = tasksView({ tasks: st.tasks, doneTasks: st.doneTasks, reminders: st.reminders, today: st.today, zone, now: clock.now(), pending: st.pending, ask: S.ask, note: S.taskNote });
+    const tasks = tasksOf(st);
     env.draw({
       route: S.route,
       base: baseOf(S.next || S.route, S.under),
@@ -413,31 +416,65 @@ export function createApp(env) {
 
   // ===== タスク =====
 
-  /**
-   * タスクのタブの書く操作（p はデータ層の約束）。押した印はデータ層が持つので、送った直後と終わった後に描く（印が消えても一覧が前と同じなら購読は鳴らない）。
-   * 通らなかったら理由を 1 行。押したボタンが消えた・押せなくなった時は、焦点が失われていれば題へ
-   */
-  function taskAct(p) {
-    draw();
+  /** タスクの面の形（今の状態・確かめ・押した行の 1 行・完了の節の数から） */
+  function tasksOf(st) {
+    const zone = st.status && typeof st.status.timeZone === "string" ? st.status.timeZone : null;
+    return tasksView({ tasks: st.tasks, doneTasks: st.doneTasks, reminders: st.reminders, today: st.today, zone, now: clock.now(), pending: st.pending, ask: S.ask, msg: S.taskMsg, shown: S.doneShown });
+  }
+
+  let msgTimer = null;
+  /** 押した行の 1 行を替える（結果は RESULT_MS で消して描き直し、焦点が失われていれば題へ。描かない） */
+  function setMsg(m) {
+    if (msgTimer !== null) clock.clear(msgTimer);
+    msgTimer = null;
+    S.taskMsg = m;
+    if (m === null || m.kind !== "ok") return;
+    msgTimer = clock.set(() => {
+      msgTimer = null;
+      if (S.taskMsg !== m) return;
+      S.taskMsg = null;
+      draw();
+      page.refocus("title");
+    }, RESULT_MS);
+  }
+
+  /** 焦点が失われていれば sel（無ければ null）へ、それも無ければ題へ */
+  function refocusTo(sel) {
+    if (sel !== null) page.focusSel(sel, true);
     page.refocus("title");
+  }
+
+  /**
+   * タスクのタブの書く操作。key は押した行の鍵、run はデータ層の口を呼んで約束を返す、ok(data) は結果の文か null、undo は結果に［戻す］を付けるか、
+   * to は通った後の焦点の行き先（sel か null）。押した印はデータ層が持つので、送った直後と終わった後に描く（印が消えても一覧が前と同じなら購読は鳴らない）。
+   * 結果と失敗の 1 行は、押した時の節と位置に置く。通らなかった時の焦点はその行のボタン（無ければ題）
+   */
+  function taskAct(key, run, ok, undo, to) {
+    const place = placeOf(tasksOf(store.get()), key);
+    S.ask = null;
+    setMsg(null);
+    const p = run();
+    draw();
+    const line = (kind, text) => (text && place ? { key, where: place.where, index: place.index, title: place.title, kind, text, undo: kind === "ok" && undo } : null);
     p.then(
-      () => {
+      (data) => {
+        setMsg(line("ok", ok ? ok(data) : null));
         draw();
-        page.refocus("title");
+        refocusTo(to);
       },
       (err) => {
-        S.taskNote = taskNote(err);
+        setMsg(line("err", taskNote(err)));
         draw();
-        page.refocus("title");
+        refocusTo('[data-k="' + key + '"] button');
       },
     );
   }
 
-  /** 書く操作の前に、確かめと前の失敗の 1 行を消す */
-  function taskStart() {
-    S.ask = null;
-    S.taskNote = null;
-  }
+  /** 行の題（リマインドは本文。無ければ ""） */
+  const titleOf = (key) => {
+    const place = placeOf(tasksOf(store.get()), key);
+    return place ? place.title : "";
+  };
 
   /** 上端の行にボタンが在るか（読み足せる・読み足している最中） */
   const hasOlder = (view) => view.older === "more" || view.older === "busy";
@@ -656,20 +693,33 @@ export function createApp(env) {
     },
     /** タスクを完了にする・戻す、リマインドの次を飛ばす */
     taskDone(id) {
-      taskStart();
-      taskAct(store.taskDone(id));
+      const key = "task:" + id;
+      const title = titleOf(key);
+      taskAct(key, () => store.taskDone(id), () => doneText(title), true, '[data-k="' + key + '"] .n-task-undo');
     },
+    /** 戻す（完了の節の印・結果の 1 行の［戻す］）。結果の文は出さない（今の画面と同じ）。焦点は開いている節に戻った行の印へ */
     taskReopen(id) {
-      taskStart();
-      taskAct(store.taskReopen(id));
+      const key = "task:" + id;
+      taskAct(key, () => store.taskReopen(id), null, false, '[data-k="' + key + '"] .n-task-chk');
     },
+    /** 飛ばす: 結果は次の時刻。焦点はその行の［飛ばす］（押している間に外れた時だけ） */
     remSkip(id) {
-      taskStart();
-      taskAct(store.reminderSkip(id));
+      const key = "rem:" + id;
+      const st = store.get();
+      const zone = st.status && typeof st.status.timeZone === "string" ? st.status.timeZone : null;
+      taskAct(key, () => store.reminderSkip(id), (data) => skipText(data && data.next, zone), false, '[data-k="' + key + '"] .n-rem-btn');
+    },
+    /** 完了の節を DONE_MORE 件足す。焦点は新しく出た最初の行の印へ */
+    more() {
+      const before = tasksOf(store.get()).done.filter((r) => r.ghost !== true).length;
+      S.doneShown += DONE_MORE;
+      draw();
+      const row = tasksOf(store.get()).done.filter((r) => r.ghost !== true)[before];
+      if (row) page.focusSel('[data-k="' + row.key + '"] .n-task-chk');
     },
     /** ［止める］: その行に確かめを出し、［やめる］へ焦点（戻せない操作なので、続けて押しても走らせない） */
     remAsk(id) {
-      S.taskNote = null;
+      setMsg(null);
       S.ask = "rem:" + id;
       draw();
       page.focusSel(".n-rem-ask .n-rem-btn");
@@ -682,10 +732,15 @@ export function createApp(env) {
       draw();
       page.focusSel('[data-k="' + key + '"] .n-rem-stop');
     },
+    /** 止める（確かめの［止める］の後だけ）。焦点は次の行の最初のボタン（最後の行なら前の行） */
     remStop(id) {
-      if (S.ask !== "rem:" + id) return;
-      taskStart();
-      taskAct(store.reminderCancel(id));
+      const key = "rem:" + id;
+      if (S.ask !== key) return;
+      const list = (tasksOf(store.get()).reminders || []).filter((r) => r.ghost !== true);
+      const at = list.findIndex((r) => r.key === key);
+      const near = at >= 0 ? list[at + 1] || list[at - 1] : null;
+      const text = titleOf(key);
+      taskAct(key, () => store.reminderCancel(id), () => stopText(text), false, near ? '[data-k="' + near.key + '"] .n-rem-btn' : null);
     },
     /** 会話の箱が送られた: 下端の近さが替わった時だけ描き直し、上端の近くなら前を読み足す */
     scroll(box) {
