@@ -134,7 +134,7 @@ function liveList(live, call) {
   </div>`;
 }
 
-/** 会話の尾（tail が null なら出さない）: 「動いている」行（印・いま · 経過 · 手順 n・［止める］）・順番待ちの文・［続ける］か［もう一度送る］・利用枠待ちの文と［やり直さない］（押している間は「取り消しています」で押せない） */
+/** 会話の尾（tail が null なら出さない）: 「動いている」行（印・いま · 経過 · 手順 n・［止める］）・順番待ちの文・［続ける］か［もう一度送る］・利用枠待ちの文と［やり直さない］（押している間は「取り消しています」で押せない。文が null なら返事の下にボタンだけ） */
 function tailRow(tail, id, call) {
   if (!tail || typeof tail !== "object") return null;
   const run = tail.run && typeof tail.run === "object" ? tail.run : null;
@@ -150,7 +150,9 @@ function tailRow(tail, id, call) {
       : null}
     ${tail.wait ? html`<p class="n-live-wait"><span class=${LIVE_MK.wait.class} aria-hidden="true"></span>${tail.wait}</p>` : null}
     ${cont ? html`<div class="n-live-cont"><button type="button" class="n-conv-btn" disabled=${cont.busy === true} onClick=${() => call("cont", id)}>${cont.kind === "resend" ? "もう一度送る" : "続ける"}</button></div>` : null}
-    ${limit
+    ${limit && typeof limit.text !== "string"
+      ? html`<div class="n-live-cont n-live-nr"><button type="button" class="n-live-stop" disabled=${limit.busy === true} onClick=${() => call("noretry", id)}>${limit.busy === true ? "取り消しています" : "やり直さない"}</button></div>`
+      : limit
       ? html`<div class="n-live-limit" role="group" aria-label="利用枠待ち">
           <span class=${LIVE_MK.limit.class} aria-hidden="true"></span>
           <p class="n-live-lt">${limit.text}</p>

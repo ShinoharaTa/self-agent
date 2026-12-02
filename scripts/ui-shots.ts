@@ -8428,8 +8428,9 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
       /** 会話の尾の利用枠待ち（文・ボタン・入力欄の上の 1 行・箱の位置） */
       const limitOf = (page: Page) =>
         page.evaluate(() => {
+          // 最後の返事が待つ文なので、尾は文を出さず［やり直さない］だけ（.n-live-nr）
           const line = document.querySelector(".n-main .n-live-limit");
-          const b = line?.querySelector<HTMLButtonElement>(".n-live-stop") ?? null;
+          const b = document.querySelector<HTMLButtonElement>(".n-main .n-live-nr .n-live-stop");
           const r = b?.getBoundingClientRect();
           const body = document.querySelector(".n-main .n-view-body");
           return {
@@ -8444,9 +8445,8 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
             wide: body ? body.scrollWidth > body.clientWidth : false,
           };
         });
-      const TAIL_TEXT = "利用枠の上限で止まりました。15:00 ごろ自動でやり直します";
       const tailProblems = (a: Awaited<ReturnType<typeof limitOf>>, where: string, hit: number): string[] => [
-        ...(a.text !== TAIL_TEXT ? [`${where}: 尾の文が ${JSON.stringify(a.text)}`] : []),
+        ...(a.text !== null ? [`${where}: 返事と同じ文を尾でも出す（${JSON.stringify(a.text)}）`] : []),
         ...(a.btn !== "やり直さない" || a.disabled !== false || a.h < hit || a.right > a.view + 0.5 ? [`${where}: ボタンが ${JSON.stringify(a)}`] : []),
         ...(a.atEnd === null || a.atEnd > 1 ? [`${where}: 箱が下端でない（残り ${String(a.atEnd)}）`] : []),
         ...(a.wide ? [`${where}: 会話の箱が横にはみ出す`] : []),
@@ -8502,7 +8502,7 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
                 if (problems.length === 0) await shot(page, `${vp}-${theme}-next-limit`);
                 if (vp === "phone" && theme === "dark") {
                   // 1 回目は 409 stale: 出したまま、入力欄の上に 1 行
-                  await page.locator(".n-main .n-live-limit .n-live-stop").click();
+                  await page.locator(".n-main .n-live-nr .n-live-stop").click();
                   await page.waitForFunction(() => document.querySelector(".n-main .n-compose-note") !== null, undefined, { timeout: 5000 }).catch(() => undefined);
                   await settled(page);
                   const b = await limitOf(page);
@@ -8510,11 +8510,11 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
                   await blurAll(page);
                   if (problems.length === 0) await shot(page, "phone-dark-next-limit-fail");
                   // 2 回目は 200: 尾から消える（一覧はまだ limited を返す）
-                  await page.locator(".n-main .n-live-limit .n-live-stop").click();
-                  await page.waitForSelector(".n-main .n-live-limit", { state: "detached", timeout: 5000 }).catch(() => undefined);
+                  await page.locator(".n-main .n-live-nr .n-live-stop").click();
+                  await page.waitForSelector(".n-main .n-live-nr", { state: "detached", timeout: 5000 }).catch(() => undefined);
                   await settled(page);
                   if (posts.length !== 2) problems.push(`やり直さない: POST が ${posts.length} 回`);
-                  if ((await page.locator(".n-main .n-live-limit").count()) !== 0) problems.push("やり直さない: 受け付けた後も残る");
+                  if ((await page.locator(".n-main .n-live-nr").count()) !== 0) problems.push("やり直さない: 受け付けた後も残る");
                   await blurAll(page);
                   if (problems.length === 0) await shot(page, "phone-dark-next-limit-done");
                 }

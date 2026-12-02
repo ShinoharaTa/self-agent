@@ -92,6 +92,12 @@ export function limitTail(until, zone) {
   return "利用枠の上限で止まりました。" + (t === "" ? "" : t + " ごろ") + "自動でやり直します";
 }
 
+/** サーバーの待つ文（limit-retry.ts の limitRetryWaitingText。時刻入り）。取り消した文（LIMIT_RETRY_DROPPED_TEXT）は当たらない */
+const WAITING_RE = /^利用枠の上限で止まりました。\d{1,2}:\d{2} ごろ自動でやり直します/;
+
+/** 最後の行が、待つ文の返事か（尾で同じ文を繰り返さない） */
+const saysWaiting = (last) => !!last && typeof last === "object" && last.kind === "agent" && typeof last.text === "string" && WAITING_RE.test(last.text);
+
 /** 順番待ちの会話の id（一覧で queued が真で、実行中のターンが無い物。一覧の順） */
 function queuedIds(topics, runs) {
   const busy = new Set(runs.map((r) => r.channelId));
@@ -131,6 +137,7 @@ export function liveView({ running, topics, at, now, stopping, open }) {
  * run: 実行中のターン（runRow の形）。wait: 順番待ちなら QUEUED_TEXT。cont: 最後の行が止まった返事で、セッションで、実行中のターンが無く、まだ受け付けていない時だけ { key, busy, kind }。
  * kind は手順の上限なら "cont"（［続ける］）、失敗（利用枠の上限を含む）なら "resend"（［もう一度送る］。#622）。
  * limit: 一覧でその会話が利用枠待ち（limited）で、Claude Code のチャンネルでなく、実行中のターンが無く、［やり直さない］をまだ受け付けていない時だけ { key, text, busy }（#483）。
+ * text は最後の行が待つ文の返事なら null（印と文を出さず、ボタンだけ）。行がまだ読めていない時だけ文を出す。
  * key は "<id>|<until>"（dropped は受け付けた key の Set。一覧が読み直されるまで出さない）、busy は送っている最中（noretrying は会話の id の Set）。zone は時刻の字のため
  */
 export function tailView({ id, chan, turns, running, topics, at, now, stopping, continued, continuing, zone, dropped, noretrying }) {
@@ -154,7 +161,7 @@ export function tailView({ id, chan, turns, running, topics, at, now, stopping, 
   const limitKey = until === null ? null : id + "|" + until;
   const limit =
     limitKey !== null && !(dropped instanceof Set && dropped.has(limitKey))
-      ? { key: limitKey, text: limitTail(until, zone), busy: noretrying instanceof Set && noretrying.has(id) }
+      ? { key: limitKey, text: saysWaiting(last) ? null : limitTail(until, zone), busy: noretrying instanceof Set && noretrying.has(id) }
       : null;
   if (run === null && wait === null && cont === null && limit === null) return null;
   return { run: run === null ? null : runRow(run, at, now, stopping), wait, cont, limit };

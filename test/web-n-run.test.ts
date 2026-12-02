@@ -3290,8 +3290,10 @@ test("n-run: 利用枠待ちの会話の尾に［やり直さない］。押す�
   await flush();
   const tail = t.last().talk.tail;
   assert.deepEqual([tail.cont, tail.limit.key, tail.limit.busy], [null, "5|" + UNTIL, false]);
-  assert.match(tail.limit.text, /^利用枠の上限で止まりました。\d\d:\d\d ごろ自動でやり直します$/);
-  const btn = find(liveEls(t, "n-live-limit")[0] as El, "n-live-stop")[0];
+  // 最後の返事が待つ文なので、尾は文を出さず［やり直さない］だけ
+  assert.equal(tail.limit.text, null);
+  assert.equal(liveEls(t, "n-live-limit").length, 0);
+  const btn = find(liveEls(t, "n-live-nr")[0] as El, "n-live-stop")[0];
   assert.equal(textOf(btn as El), "やり直さない");
   (btn?.props.onClick as () => void)();
   t.app.on.noretry("5");

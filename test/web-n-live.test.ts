@@ -353,6 +353,24 @@ test("n-live: 会話の尾の利用枠待ちは 一覧の limited が在り・cc
   assert.equal(limitTail("x", ZONE), "利用枠の上限で止まりました。自動でやり直します");
 });
 
+test("n-live: 最後の返事が待つ文（時刻入り）なら尾の文は null で、n-conv は印と文を出さず［やり直さない］だけを n-live-cont の並びで置く。取り消した文・行が無い時は文を残す", async () => {
+  const { limitRetryWaitingText, LIMIT_RETRY_DROPPED_TEXT } = await import("../src/app/limit-retry.ts");
+  const tp = topics({ topics: [{ id: "ch:5", title: "月ごとの集計", queued: false, limited: { until: UNTIL } }] });
+  const base = { id: "5", chan: "session", topics: tp, at: 0, now: 0, stopping: new Map(), continued: new Set(), continuing: new Set(), zone: ZONE, running: [] };
+  const said = { ...agent(1, "failed"), text: limitRetryWaitingText(new Date(UNTIL), ZONE) };
+  const quiet = tailView({ ...base, turns: { turns: [said] } });
+  assert.deepEqual(quiet.limit, { key: "5|" + UNTIL, text: null, busy: false });
+  assert.equal(typeof tailView({ ...base, turns: { turns: [{ ...agent(1, "failed"), text: LIMIT_RETRY_DROPPED_TEXT }] } }).limit.text, "string");
+  assert.equal(typeof tailView({ ...base, turns: { turns: [] } }).limit.text, "string");
+  const got: string[] = [];
+  const t = expand(Conv({ view: ready({ tail: quiet }), on: { ...on, noretry: (id: string) => got.push(`noretry ${id}`) } }));
+  assert.equal(find(t, "n-live-limit").length, 0);
+  const btn = find(find(t, "n-live-cont")[0] as El, "n-live-stop")[0];
+  assert.equal(textOf(btn as El), "やり直さない");
+  press(btn);
+  assert.deepEqual(got, ["noretry 5"]);
+});
+
 test("n-live: ［やり直さない］が通らなかった時の字（409 stale は古い・401 は null）", () => {
   assert.equal(noretryNote({ status: 409, code: "stale" }), "この操作は古くなっています");
   assert.equal(noretryNote({ status: 404, code: "not_found" }), "この操作は古くなっています");
