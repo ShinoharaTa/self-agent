@@ -141,6 +141,19 @@
   color: var(--accent);
 }
 
+/* 答えるボタンの在るカードの［開く］は、カードの中の「ふつう」のボタン（n-card.css の .n-card-btn）と同じ地 */
+.n-turn-open-q,
+.n-turn-open-q:active {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+
+.n-turn-strong .n-turn-open-q,
+.n-turn-strong .n-turn-open-q:active {
+  background: var(--on-accent-2);
+  color: var(--on-accent);
+}
+
 /* 返事が来ている: 行の全体が開く口。題の前に墨の丸（未読） */
 .n-turn-list + .n-replies {
   margin-top: var(--s5);
@@ -199,7 +212,31 @@
     background: var(--on-accent);
   }
 
+  .n-turn-open-q:hover:not(:disabled) {
+    background: var(--surface-2);
+  }
+
+  .n-turn-strong .n-turn-open-q:hover:not(:disabled) {
+    background: var(--on-accent-2);
+  }
+
   .n-reply:hover {
     background: var(--surface-2);
   }
+}
+
+/* その場で答える（§4.6 の N3b）: 通らなかった時の 1 行（入力欄の上の知らせ（n-compose.css）と同じ形） */
+.n-turn-note {
+  margin: 0;
+  padding: var(--s2) var(--s3);
+  border-radius: var(--r1);
+  background: var(--surface-2);
+  color: var(--ink);
+  font-size: var(--t-s);
+  overflow-wrap: anywhere;
+}
+
+.n-turn-strong .n-turn-note {
+  background: var(--on-accent-2);
+  color: var(--on-accent);
 }
