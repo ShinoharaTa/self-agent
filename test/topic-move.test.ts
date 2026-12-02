@@ -27,6 +27,7 @@ import {
 } from "../src/app/topic-move.ts";
 import { RESUME_SEED_HEADER } from "../src/app/turn.ts";
 import { ChannelSeedStore } from "../src/store/channel-seeds.ts";
+import { LimitRetryStore } from "../src/store/limit-retries.ts";
 import { TopicMoveStore } from "../src/store/topic-moves.ts";
 import { RENEW_SUMMARY_MAX_LENGTH } from "../src/store/topic-sessions.ts";
 import { createStores, tempDb, tempDir } from "./helpers/db.ts";
@@ -932,4 +933,16 @@ test("checkMovable: 閉じた話題・人格の話題・同じ場所・知らな
     item.arrange?.(moved);
     assert.deepEqual(await moveTopic(item.input?.(moved) ?? moved.input(), moved.deps), { result: item.expected }, item.label);
   }
+});
+
+test("moveTopic: 付け替えたら利用枠待ちの行を消す（#483）。断ったときは消さない", async (t) => {
+  const env = setup(t, { steps: [ok(NOTE)] });
+  const limitRetries = new LimitRetryStore(env.db);
+  limitRetries.put({ channelId: "topic-1", guildId: "guild-1", stoppedAt: NOW, resetsAt: NOW, dueAt: NOW, attempts: 0, requestText: "依頼" });
+  env.running.push({ channelId: "topic-1" });
+  assert.deepEqual(await moveTopic(env.input(), { ...env.deps, limitRetries }), { result: "busy" });
+  assert.equal(limitRetries.all().length, 1);
+  env.running.length = 0;
+  assert.equal((await moveTopic(env.input(), { ...env.deps, limitRetries })).result, "moved");
+  assert.deepEqual(limitRetries.all(), []);
 });

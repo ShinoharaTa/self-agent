@@ -1,4 +1,5 @@
 import type { GuildSettingsStore } from "../../store/guild-settings.ts";
+import type { LimitRetryStore } from "../../store/limit-retries.ts";
 import type { InboxRotator } from "../inbox-rotate.ts";
 import type { CommandHandler } from "../interactions.ts";
 import { type CommandResponse, commandResponse, type PersonaRouter } from "../personas.ts";
@@ -22,6 +23,8 @@ export type RenewDeps = SessionRenewDeps & {
   inboxRotator: Pick<InboxRotator, "rotateNow">;
   /** チャンネルの持ち主の人格。既定の人格以外のチャンネルの結果は、持ち主の Bot がチャンネルに投稿する。無ければすべて既定の人格 */
   personas?: Pick<PersonaRouter, "ownerOf" | "gatewayFor">;
+  /** 利用枠待ちの自動のやり直しの予約（#483。docs/plan/rate-limit-retry.md §4.5）。/renew を受け付けたら取り消す。無ければ取り消さない */
+  limitRetries?: Pick<LimitRetryStore, "remove">;
 };
 
 /**

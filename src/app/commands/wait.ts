@@ -1,5 +1,6 @@
 import type { ButtonDef } from "../../discord/gateway.ts";
 import type { HistoryStore } from "../../store/history.ts";
+import type { LimitRetryStore } from "../../store/limit-retries.ts";
 import type { TopicSessionStore } from "../../store/topic-sessions.ts";
 import type { CommandHandler, ComponentHandler } from "../interactions.ts";
 import type { PersonaRouter } from "../personas.ts";
@@ -19,6 +20,8 @@ export type WaitDeps = SessionEventDeps & {
   personas?: Pick<PersonaRouter, "ownerOf">;
   /** Web UI のためのターンの記録（Web UI が有効なときだけ渡す）。待ちに移した・進行中に戻したら知らせの行を書く。無ければ書かない */
   history?: Pick<HistoryStore, "add">;
+  /** 利用枠待ちの自動のやり直しの予約（#483。docs/plan/rate-limit-retry.md §4.5）。/wait で取り消す。無ければ取り消さない */
+  limitRetries?: Pick<LimitRetryStore, "remove">;
   log: (message: string) => void;
 };
 

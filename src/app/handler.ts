@@ -4,6 +4,7 @@ import type { IncomingImage, IncomingMessage, OutgoingMessage } from "../discord
 import type { ChannelSeedStore } from "../store/channel-seeds.ts";
 import { type HistoryStore, recordHistory } from "../store/history.ts";
 import type { InboxSummaryStore } from "../store/inbox-summaries.ts";
+import type { LimitRetry, LimitRetryStore } from "../store/limit-retries.ts";
 import type { MemoryStore } from "../store/memories.ts";
 import type { SdkSessionStore } from "../store/sdk-sessions.ts";
 import type { TopicSession, TopicSessionStore } from "../store/topic-sessions.ts";
@@ -12,7 +13,20 @@ import type { TurnEndEvent } from "./lead.ts";
 import { acceptedChannel, type ChannelKind, type ResolveChannel } from "./access.ts";
 import { type AttachmentSource, attachmentNotes, attachmentReply, type PreparedImages } from "./attachments.ts";
 import type { ChannelOpsQueue } from "./channel-ops.ts";
-import { abortTurnButton, continueTurnButton, MAX_TURNS_REPLY, resendTurnButton } from "./commands/turn-controls.ts";
+import { abortTurnButton, continueTurnButton, MAX_TURNS_REPLY, noRetryButton, resendTurnButton } from "./commands/turn-controls.ts";
+import {
+  clipLimitRetryRequest,
+  LIMIT_RETRY_CANCELLED_LINE,
+  type LimitRetryFire,
+  type LimitRetryGiveUp,
+  limitRetryFloor,
+  limitRetryGiveUpText,
+  limitRetryPrompt,
+  limitRetryWaitingText,
+  mergeLimitRetryRequests,
+  nextLimitRetryAttempts,
+  planLimitRetry,
+} from "./limit-retry.ts";
 import { buildTurnPrompt } from "./prompt.ts";
 import {
   formatElapsed,
@@ -61,7 +75,7 @@ export { formatElapsed, PROGRESS_INTERVAL_MS, progressEndText, progressText, typ
 
 /**
  * handler が見分けるターンの終わり方。rate_limited は利用枠の上限で止まった（RunResult の rateLimit。docs/plan/rate-limit-retry.md §4.1。#483）。
- * 今は failed と同じに扱う（history・途中経過・まとめに渡すときは storedOutcome で failed に寄せる）
+ * limitRetries があれば解けた後の自動のやり直しを予約する（§4.4）。history・途中経過・まとめに渡すときは storedOutcome で failed に寄せる
  */
 export type HandlerTurnOutcome = TurnOutcome | "rate_limited";
 
@@ -131,6 +145,11 @@ export type HandlerDeps = {
   stopping?: () => boolean;
   /** セッションのチャンネルのターンの終わり（統括のまとめ。lead.ts）。返事を返して history を書いた後に 1 回呼ぶ。省略すれば出さない */
   onTurnEnd?: (event: TurnEndEvent) => void;
+  /**
+   * 利用枠の上限で止まったターンの自動のやり直しの予約（docs/plan/rate-limit-retry.md §4.4・§4.5。#483）。
+   * 省略すれば予約せず、上限も今までどおりの失敗の返事にする
+   */
+  limitRetries?: Pick<LimitRetryStore, "get" | "put" | "take" | "remove">;
   log: (message: string) => void;
 };
 
@@ -176,6 +195,14 @@ export type Handler = {
    * accepted の done は返信まで待つ約束（reject しない）
    */
   resendTurn(guildId: string, channelId: string, at: Date): { result: "accepted"; done: Promise<void> } | { result: "running" | "not_failed" };
+  /**
+   * 予約係（limit-retry.ts の LimitRetryScheduler）から: 利用枠待ちの行を放つ。行を取り（ほかの行の due_at を at + 10 分より前にしない）、
+   * 同じ会話の続きに §4.4 の 1 通を、owner の行を書かず返信先も無しで入れる。実行中・順番待ち・停止中なら busy（行は残す）、
+   * チャンネルが引けない・話題が閉じた・行が無くなっていたら gone。accepted の done は返信まで待つ約束（reject しない）
+   */
+  retryLimited(row: LimitRetry, at: Date): LimitRetryFire;
+  /** ［やり直さない］: そのチャンネルの利用枠待ちの行を消す。行が在って消したら true */
+  dropLimitRetry(guildId: string, channelId: string): boolean;
   /**
    * そのセッションのチャンネルで実行中の（発言・[続ける] の）ターンを、番号（turnSeq）が一致するときだけ中断する。
    * 実行中のターンが無い・番号が違う（前のターンのボタン）なら false（#inbox・#tasks・/close のターンは中断できない）
@@ -225,6 +252,8 @@ type TurnRequest = {
   allowedUrls?: readonly string[];
   /** 右腕・GitHub の通知から送った依頼（submitText の via）。ターンの終わりの事象にだけ使い、DB・history には書かない */
   via?: "right_hand" | "github";
+  /** 利用枠待ちの自動のやり直し（retryLimited）。取った行の元の値（owner の行は書かない） */
+  retry?: Pick<LimitRetry, "stoppedAt" | "attempts" | "requestText">;
 };
 
 function describeError(error: unknown): string {
@@ -475,9 +504,18 @@ export function createHandler(deps: HandlerDeps): Handler {
     }
 
     const finished = result;
+    const outcome = turnOutcome(finished);
+    // その会話の依頼が上限でなく終わったら、待っていた自動のやり直しを取り消し、返信の先頭で知らせる（§4.5。やり直しのターンは行を取ってから始める）
+    const cancelled = request.retry === undefined && outcome !== "rate_limited" && deps.limitRetries?.remove(channelId) === true;
+    if (cancelled) {
+      log(`発言があったため利用枠待ちの依頼の自動のやり直しを取り消しました（guild=${guildId}）`);
+      recordHistory(history, { guildId, channelId, kind: "notice", source: request.source, persona, text: LIMIT_RETRY_CANCELLED_LINE }, log);
+    }
+    /** 取り消しの 1 行を先頭に付けた返信の本文（history の行には付けない） */
+    const withCancelled = (text: string): string => (cancelled ? `${LIMIT_RETRY_CANCELLED_LINE}\n${text}` : text);
     // 返事の行は返信の後に書く（text は REVIVED_NOTE を付ける前の返信の本文）
     const recordReply = (text: string, withButtons = false): number | undefined => {
-      const outcome = storedOutcome(turnOutcome(finished));
+      const stored = storedOutcome(outcome);
       const durationMs = finished.ok ? finished.durationMs : now().getTime() - startedAt;
       const rowId = recordHistory(
         history,
@@ -485,10 +523,11 @@ export function createHandler(deps: HandlerDeps): Handler {
           guildId,
           channelId,
           kind: "agent",
-          source: request.source,
+          // やり直しのターンは owner の発言でないので system
+          source: request.retry === undefined ? request.source : "system",
           persona,
           text,
-          outcome,
+          outcome: stored,
           steps,
           toolCalls: finished.toolCalls,
           durationMs,
@@ -502,11 +541,11 @@ export function createHandler(deps: HandlerDeps): Handler {
           guildId,
           channelId,
           durationMs,
-          outcome,
+          outcome: stored,
           ...(request.via === undefined ? {} : { via: request.via }),
           byRightHand: current?.origin === "inbox",
-          // Discord のオーナーの発言への返信で返した（上限の 1 通は返信にしない）
-          pinged: request.source === "discord" && request.replyToId !== undefined && !withButtons,
+          // Discord のオーナーの発言への返信で返した（上限の 1 通は返信にしない）。やり直しのターンの終わりは鳴らさない（§5.3）ので、鳴った扱いにする
+          pinged: request.retry !== undefined || (request.source === "discord" && request.replyToId !== undefined && !withButtons),
         });
       } catch {
         log("まとめの受け付けに失敗しました");
@@ -517,7 +556,7 @@ export function createHandler(deps: HandlerDeps): Handler {
     if (result.ok) {
       const body = result.text.trim() === "" ? EMPTY_REPLY : result.text;
       const text = result.compacted === undefined ? body : `${body}\n${COMPACTED_NOTE}`;
-      await reply(request, revived ? `${REVIVED_NOTE}\n${text}` : text);
+      await reply(request, revived ? `${REVIVED_NOTE}\n${withCancelled(text)}` : withCancelled(text));
       recordReply(text);
       return;
     }
@@ -525,42 +564,104 @@ export function createHandler(deps: HandlerDeps): Handler {
     log(`ターンが失敗しました: ${result.errorMessage}`);
     // プロジェクトのセッションを動かせない（SELF_AGENT_CC が無効）。理由をそのまま返す
     if (result.errorMessage === PROJECT_NEEDS_CC_ERROR) {
-      await reply(request, PROJECT_NEEDS_CC_ERROR);
+      await reply(request, withCancelled(PROJECT_NEEDS_CC_ERROR));
       recordReply(PROJECT_NEEDS_CC_ERROR);
       return;
     }
     if (result.errorMessage === ABORTED_ERROR) {
-      await reply(request, ABORTED_REPLY);
+      await reply(request, withCancelled(ABORTED_REPLY));
       recordReply(ABORTED_REPLY);
+      return;
+    }
+    // 利用枠の上限: 24 時間以内に解けるなら予約して、待つ間の文と［やり直さない］を返す。自動にしないなら失敗の返事に理由を添える（§4.4・§4.6）
+    const limited =
+      outcome === "rate_limited" && deps.limitRetries !== undefined
+        ? planLimited(request, result.rateLimit?.resetsAt, result.rateLimit?.type)
+        : undefined;
+    if (limited !== undefined && limited.auto) {
+      const text = limitRetryWaitingText(limited.dueAt, cfg.timeZone);
+      // 返信先は付けるが鳴らさない（あなたの番にしない。決定 7）
+      await replyWithButtons(request, {
+        text,
+        components: [{ kind: "buttons", buttons: [noRetryButton(channelId)] }],
+        ...(request.replyToId === undefined ? {} : { replyToId: request.replyToId }),
+      });
+      const rowId = recordReply(text, true);
+      // ［もう一度送る］（Web の口）で送り直せるよう、セッションのチャンネルでは依頼を覚えておく（送り直したら予約は消す）
+      if (kind === "session") failedRequests.set(channelId, { request, rowId, conversation: conversationOf(channelId) });
       return;
     }
     // sdk-runner は result の失敗を subtype から書き始める
     if (!result.errorMessage.startsWith(MAX_TURNS_ERROR_PREFIX)) {
+      const recorded = limited === undefined ? FAILURE_REPLY : limitRetryGiveUpText(limited.reason);
       // セッションのチャンネルだけ [もう一度送る] を付け（今までどおり発言への返信で、返信先を鳴らす）、その依頼と返事の行を覚えておく
       if (kind === "session") {
         await replyWithButtons(request, {
-          text: FAILURE_REPLY,
+          text: withCancelled(recorded),
           components: [{ kind: "buttons", buttons: [resendTurnButton(channelId)] }],
           ...(request.replyToId === undefined ? {} : { replyToId: request.replyToId, pingReply: true }),
         });
-        failedRequests.set(channelId, { request, rowId: recordReply(FAILURE_REPLY), conversation: conversationOf(channelId) });
+        failedRequests.set(channelId, { request, rowId: recordReply(recorded), conversation: conversationOf(channelId) });
         return;
       }
-      await reply(request, FAILURE_REPLY);
-      recordReply(FAILURE_REPLY);
+      await reply(request, withCancelled(recorded));
+      recordReply(recorded);
       return;
     }
     // セッションのチャンネルだけ [続ける] を付ける
     if (kind === "session") {
       await replyWithButtons(request, {
-        text: MAX_TURNS_REPLY,
+        text: withCancelled(MAX_TURNS_REPLY),
         components: [{ kind: "buttons", buttons: [continueTurnButton(channelId)] }],
       });
       recordReply(MAX_TURNS_REPLY, true);
       return;
     }
-    await reply(request, MAX_TURNS_REPLY);
+    await reply(request, withCancelled(MAX_TURNS_REPLY));
     recordReply(MAX_TURNS_REPLY);
+  };
+
+  /**
+   * 利用枠の上限で止まったターンの予約（§4.4・§4.5）。線引き（§4.2）が自動なら行を積み（やり直しのターンなら回数を 1 足し、
+   * 待っている行が在れば依頼をまとめて回数は変えない。stopped_at と依頼は元のまま）、due_at を返す。
+   * 自動にしない・3 回目のやり直しも上限なら行を消して理由を返す
+   */
+  const planLimited = (
+    request: TurnRequest,
+    resetsAt: number | undefined,
+    limitType: string | undefined,
+  ): { auto: true; dueAt: Date } | { auto: false; reason: LimitRetryGiveUp } => {
+    const store = deps.limitRetries;
+    if (store === undefined) throw new Error("limitRetries がありません");
+    const { guildId, channelId } = request;
+    const at = now();
+    const plan = planLimitRetry(resetsAt, at);
+    const attempts = request.retry === undefined ? 0 : nextLimitRetryAttempts(request.retry.attempts);
+    if (!plan.auto || attempts === undefined) {
+      store.remove(channelId);
+      const reason: LimitRetryGiveUp = !plan.auto ? plan.reason : "gave_up";
+      if (reason === "stale") log(`利用枠の解除の時刻が古すぎるため自動でやり直しません（guild=${guildId}）`);
+      if (reason === "gave_up") log(`利用枠待ちの依頼をやり直しても上限だったため諦めました（guild=${guildId}）`);
+      return { auto: false, reason };
+    }
+    const waiting = store.get(channelId);
+    const base =
+      request.retry !== undefined
+        ? { stoppedAt: request.retry.stoppedAt, attempts, requestText: request.retry.requestText }
+        : waiting !== undefined
+          ? { stoppedAt: waiting.stoppedAt, attempts: waiting.attempts, requestText: mergeLimitRetryRequests(waiting.requestText, ownerText(request)) }
+          : { stoppedAt: at, attempts: 0, requestText: clipLimitRetryRequest(ownerText(request)) };
+    store.put({
+      channelId,
+      guildId,
+      ...base,
+      // 自動のときは resetsAt が在る（planLimitRetry）
+      resetsAt: new Date(resetsAt ?? plan.dueAt.getTime()),
+      ...(limitType === undefined ? {} : { limitType }),
+      dueAt: plan.dueAt,
+    });
+    log(`利用枠の上限で止まったため自動のやり直しを予約しました（guild=${guildId}、放った回数 ${base.attempts}）`);
+    return plan;
   };
 
   /**
@@ -611,8 +712,8 @@ export function createHandler(deps: HandlerDeps): Handler {
       // 待ち・完了なら進行中に戻して進行中カテゴリへ移す（ターンは通常どおり行い、返信の先頭で知らせる）
       revived = revive(session);
     }
-    // オーナーの発言の行はキューに入れる前に書く（Web の発言は呼び出し側が先に書いている）
-    if (request.historyId === undefined) {
+    // オーナーの発言の行はキューに入れる前に書く（Web の発言は呼び出し側が先に書いている。自動のやり直しは書かない）
+    if (request.historyId === undefined && request.retry === undefined) {
       const messageId = request.attachments?.messageId ?? request.replyToId;
       recordHistory(
         history,
@@ -693,12 +794,46 @@ export function createHandler(deps: HandlerDeps): Handler {
       if (running.has(channelId) || queued.has(channelId) || queue.has(channelId)) return { result: "running" };
       // 失敗の返事の後に区切り（/renew・/close・場所の付け替え）や別の行が来ていれば、古い依頼は送り直さない（知らせの行は見ない）
       if (failed.conversation !== conversationOf(channelId) || !isLatestRow(channelId, failed.rowId)) return { result: "not_failed" };
+      // 送り直したら、利用枠待ちの自動のやり直しは取り消す（§4.5。知らせは出さない）
+      if (deps.limitRetries?.remove(channelId) === true) log(`[もう一度送る] で利用枠待ちの依頼の自動のやり直しを取り消しました（guild=${guildId}）`);
       // owner の行は submit で書き直す（Web の発言の行の id は持ち越さない）
       const { historyId: _, ...rest } = failed.request;
       const done = submit({ ...rest, at }).catch((error: unknown) => {
         log(`ターンの処理中にエラーが発生しました: ${describeError(error)}`);
       });
       return { result: "accepted", done };
+    },
+    retryLimited: (row, at) => {
+      const store = deps.limitRetries;
+      const kind = resolveChannel(row.guildId, row.channelId);
+      if (store === undefined || kind === null) return { result: "gone" };
+      if (kind === "session") {
+        const session = topicSessions.get(row.channelId);
+        if (session === undefined || session.state === "done" || session.state === "deleted") return { result: "gone" };
+      }
+      if (deps.stopping?.() === true) return { result: "busy" };
+      if (running.has(row.channelId) || queued.has(row.channelId) || queue.has(row.channelId)) return { result: "busy" };
+      const taken = store.take(row.channelId, limitRetryFloor(at));
+      if (taken === undefined) return { result: "gone" };
+      const done = submit({
+        guildId: taken.guildId,
+        channelId: taken.channelId,
+        kind,
+        content: limitRetryPrompt(taken.requestText),
+        at,
+        source: "discord",
+        // 引用の中の URL は WebFetch の許可に入れない（元の依頼の入口は表に無い）
+        allowedUrls: [],
+        retry: { stoppedAt: taken.stoppedAt, attempts: taken.attempts, requestText: taken.requestText },
+      }).catch((error: unknown) => {
+        log(`ターンの処理中にエラーが発生しました: ${describeError(error)}`);
+      });
+      return { result: "accepted", done };
+    },
+    dropLimitRetry: (guildId, channelId) => {
+      const row = deps.limitRetries?.get(channelId);
+      if (row === undefined || row.guildId !== guildId) return false;
+      return deps.limitRetries?.remove(channelId) === true;
     },
     abortTurn: (channelId, turnSeq) => {
       const turn = running.get(channelId);

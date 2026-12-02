@@ -42,6 +42,8 @@ function setup(
         if (result !== "accepted") return { result };
         return { result, done: Promise.resolve().then(() => void resent.push({ guildId, channelId, at })) };
       },
+      // ［やり直さない］は test/limit-retry-scheduler.test.ts で見る
+      dropLimitRetry: () => false,
     },
     log: (line) => logs.push(line),
   });

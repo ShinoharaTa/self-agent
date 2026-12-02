@@ -52,7 +52,7 @@ const RENEW_NOTICE_TEXTS: ReadonlySet<string> = new Set([
 ]);
 
 export type SessionRouteDeps = Pick<ChannelRouteDeps, "cfg" | "resolveChannel"> &
-  Pick<CloseDeps, "topicSessions" | "tasks" | "channelOps" | "turnQueue" | "turn" | "projects" | "projectsDir"> &
+  Pick<CloseDeps, "topicSessions" | "tasks" | "channelOps" | "turnQueue" | "turn" | "projects" | "projectsDir" | "limitRetries"> &
   Pick<RenewDeps, "inboxRotator"> & {
     /** 既定の人格の Bot（チャンネルを作る） */
     gateway: NewSessionDeps["gateway"];

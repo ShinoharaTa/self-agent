@@ -489,7 +489,7 @@ export async function startTopic(input: StartTopicInput, deps: StartTopicDeps): 
 
 // ---- 待ちにする・進行中に戻す（/wait・[続ける]） ----
 
-export type WaitSessionDeps = Pick<WaitDeps, "topicSessions" | "channelOps" | "personas" | "history" | "log">;
+export type WaitSessionDeps = Pick<WaitDeps, "topicSessions" | "channelOps" | "personas" | "history" | "limitRetries" | "log">;
 
 /** 待ち・進行中の切り替えの知らせの行を history に書く（無ければ何もしない。失敗は log だけ） */
 function recordStateNotice(deps: WaitSessionDeps, session: Pick<TopicSession, "guildId" | "channelId">, text: string): void {
@@ -519,6 +519,8 @@ export function waitSession(
   const session = deps.topicSessions.get(channelId);
   if (session === undefined || session.guildId !== guildId) return "not_session";
   if (session.state === "done" || session.state === "deleted") return "closed";
+  // /wait は既に待ち（12 時間の放置の自動の待ちを含む）でも、利用枠待ちの自動のやり直しを取り消す（知らせは出さない。#483）
+  if (deps.limitRetries?.remove(channelId) === true) deps.log(`/wait で利用枠待ちの依頼の自動のやり直しを取り消しました（guild=${guildId}）`);
   // 既に待ちなら何も変えない
   if (applySessionEvent(session, "wait", deps).move === null) return "unchanged";
   deps.log(`/wait でセッションを待ちに移しました（guild=${guildId}）`);
@@ -677,6 +679,8 @@ export async function closeSession(
   if (check === "closed") return { result: "closed" };
   if (closingChannels.has(channelId)) return { result: "closing" };
   closingChannels.add(channelId);
+  // 閉じ始めたら、利用枠待ちの自動のやり直しは取り消す（知らせは出さない。#483）
+  if (deps.limitRetries?.remove(channelId) === true) deps.log(`/close で利用枠待ちの依頼の自動のやり直しを取り消しました（guild=${guildId}）`);
   try {
     await onAccepted?.();
     // セッションのターンなので、発言のターンと同じく同時実行の枠を 1 つ #inbox 用に残す
@@ -752,7 +756,7 @@ export function rotateReply(result: RotateNowResult): string {
 export async function renewChannel(
   guildId: string,
   channelId: string,
-  deps: Pick<RenewDeps, "guildSettings" | "inboxRotator" | "personas" | "topicSessions" | "turnQueue" | "turn" | "history" | "log">,
+  deps: Pick<RenewDeps, "guildSettings" | "inboxRotator" | "personas" | "topicSessions" | "turnQueue" | "turn" | "history" | "limitRetries" | "log">,
   onAccepted?: () => Promise<void>,
 ): Promise<{ result: "not_renewable" } | { result: "closed" } | { result: "done"; text: string }> {
   const { guildSettings, topicSessions, inboxRotator } = deps;
@@ -776,7 +780,12 @@ export async function renewChannel(
       persona = entry.persona;
     }
   }
+  // 受け付けたら、利用枠待ちの自動のやり直しは取り消す（日ごとの切り替えでは取り消さない。知らせは出さない。#483）
+  const cancelLimitRetry = (): void => {
+    if (deps.limitRetries?.remove(channelId) === true) deps.log(`/renew で利用枠待ちの依頼の自動のやり直しを取り消しました（guild=${guildId}）`);
+  };
   if (channelKind !== undefined) {
+    cancelLimitRetry();
     await onAccepted?.();
     const result = await inboxRotator.rotateNow(guildId, channelKind, persona);
     return { result: "done", text: rotateReply(result) };
@@ -785,6 +794,7 @@ export async function renewChannel(
   const session = topicSessions.get(channelId);
   if (session === undefined || session.guildId !== guildId) return { result: "not_renewable" };
   if (session.state === "done" || session.state === "deleted") return { result: "closed" };
+  cancelLimitRetry();
   // 要約のターンは 3 秒を超えるので、呼び出し側はここで保留する
   await onAccepted?.();
   const outcome = await renewSession(deps, guildId, channelId);

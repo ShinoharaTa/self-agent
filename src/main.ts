@@ -64,6 +64,8 @@ import {
 import { createPlaceRefs } from "./app/place-refs.ts";
 import { installCrashHandlers, readCrashMark, removeCrashMark, restartNotice, type CrashMark } from "./app/crash.ts";
 import { createShutdown } from "./app/shutdown.ts";
+import { LimitRetryScheduler } from "./app/limit-retry.ts";
+import { LimitRetryStore } from "./store/limit-retries.ts";
 import { ShellState, shellRefresher } from "./app/shell-state.ts";
 import { createSystemNotifier } from "./app/system-notice.ts";
 import { formatDate, startOfLocalDay } from "./app/time.ts";
@@ -274,6 +276,8 @@ const attachments = new AttachmentStore(db, now);
 // Web UI で会話を見るためのターンの記録（docs/plan/web-ui.md §4.2）。書くのは Web UI が有効なときだけで、古いものは有効・無効を問わず tick で消す
 const historyStore = new HistoryStore(db, now);
 const history = config.web ? { history: historyStore } : {};
+// 利用枠の上限で止まったターンの自動のやり直しの予約（#483。docs/plan/rate-limit-retry.md）。handler が積み、予約係が放ち、/wait・/close・/renew・付け替えが取り消す
+const limitRetries = new LimitRetryStore(db);
 // #system への知らせの記録（docs/plan/web-ui.md §7.1）。書くのは Web UI が有効なときだけで、古いものは有効・無効を問わず tick で消す
 const noticeStore = new NoticeStore(db, now);
 const notices = config.web ? noticeStore : undefined;
@@ -544,7 +548,10 @@ const handler = createHandler({
   // lifecycle は下で作る（Web からの発言のときに読む）
   stopping: () => lifecycle.stopping(),
   onTurnEnd: (event) => lead?.onTurnEnd(event),
+  limitRetries,
 });
+// 予約係: 起動の直後と 60 秒ごとに、due_at を過ぎた利用枠待ちの行を古い順に 1 件ずつ（間 10 分）同じ会話の続きへ放つ
+const limitRetryScheduler = new LimitRetryScheduler({ store: limitRetries, handler, now, log });
 // #inbox・#tasks の切り替え: 要約のターンは発言と同じキュー（turnQueue、key はそのチャンネルの channelId）で行う。
 // 定期処理と、#inbox・#tasks での /renew で使う
 const inboxRotator = new InboxRotator({
@@ -623,6 +630,7 @@ const moveDeps: MoveDeps = {
   ...history,
   setChannelTopic: (channelId, topic) => gateway.setChannelTopic(channelId, topic),
   ...(projectSessions === undefined ? {} : { projectSessions }),
+  limitRetries,
   log,
 };
 // プロジェクトのセッションの許可のモード（/mode と POST /api/topics/ch:<id>/mode と計画の許可。SELF_AGENT_CC=1 のときだけ。実行中のターンは呼ばれたときに引く）
@@ -676,6 +684,8 @@ const commands = createCommands({
   // /mode（SELF_AGENT_CC=1 のときだけ登録する）
   ...(sessionMode === undefined ? {} : { mode: sessionMode }),
   localPlaces,
+  // /wait・/close・/renew で利用枠待ちの自動のやり直しを取り消す
+  limitRetries,
   log,
 });
 // GitHub の通知の [対応]（下の Claude Code の配線の後で作る。ボタンは押されたときに読む）
@@ -731,6 +741,8 @@ const handleInteraction = createInteractionHandler({
     // /close の確定の区切りの行（Web UI が有効なときだけ）
     ...history,
     localPlaces,
+    // [閉じる]・待ちのボタンで利用枠待ちの自動のやり直しを取り消す
+    limitRetries,
     log,
   }).concat(
     // 右腕の場所を変える確認の [変える][このまま]（move:。DB だけで動くので SELF_AGENT_CC が無効でも登録する）
@@ -1598,6 +1610,8 @@ if (config.web && config.webPort !== undefined && config.webAllowedLogin !== und
         projects,
         projectsDir,
         inboxRotator,
+        // Web の /wait・/close・/renew でも利用枠待ちの自動のやり直しを取り消す
+        limitRetries,
         history: historyStore,
         ...(projectSessions === undefined ? {} : { projectSessions }),
         placeSettings,
@@ -1665,6 +1679,7 @@ const lifecycle = createShutdown(
     ...(ccReplier === undefined ? {} : { ccReplier }),
     // 統括のまとめ。窓の中の分は出さずに捨てる（再起動の後は一覧に状態が残る）
     ...(lead === undefined ? {} : { lead }),
+    limitRetryScheduler,
     closeDb: () => db.close(),
     log,
   },
@@ -1779,4 +1794,5 @@ ccConfirmExpirer.start();
 ccTakeoverExpirer?.start();
 topicProposalExpirer.start();
 ccReplier?.start();
+limitRetryScheduler.start();
 console.log(`self-agent: 起動しました（model=${config.model}）`);
