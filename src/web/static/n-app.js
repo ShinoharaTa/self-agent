@@ -89,6 +89,19 @@ const app = createApp({
       title.setAttribute("tabindex", "-1");
       title.focus();
     },
+    /** 会話の上の 1 段を、今の会話の札が端まで見える所へ横に送る（見えていれば動かさない。縦には送らない。§4.6 の N5） */
+    stripTo() {
+      const strip = document.querySelector(".n-main .n-strip");
+      const chip = strip ? strip.querySelector('[aria-current="true"]') : null;
+      if (!chip) return;
+      const s = strip.getBoundingClientRect();
+      const c = chip.getBoundingClientRect();
+      const cs = getComputedStyle(strip);
+      const pl = parseFloat(cs.paddingLeft) || 0;
+      const pr = parseFloat(cs.paddingRight) || 0;
+      if (c.left < s.left + pl) strip.scrollLeft += c.left - s.left - pl;
+      else if (c.right > s.right - pr) strip.scrollLeft += c.right - s.right + pr;
+    },
     /** 会話のタブの縦に送る箱の今（測るだけ。無ければ null） */
     talkBox() {
       const el = document.querySelector(".n-main .n-view-body");

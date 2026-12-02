@@ -43,6 +43,7 @@ import { COLOR_KEY, THEME_KEY, colorOf, rootAttrs, themeOf } from "./n-pref.js";
 import { baseOf, hashOf, oldHref, parseRoute } from "./n-route.js";
 import { DRAFTS_KEY, composeView, draftCount, readDrafts, restoreDraft, sendGate, sendKey, sendNote, writeDrafts } from "./n-send.js";
 import { START_EMPTY, START_GENERAL, START_TURN_FAILED, modelsOf, startBody, startFailure, startView } from "./n-start.js";
+import { stripView } from "./n-strip.js";
 import { TAKE_NO, activityText, createTake, takeDoneText, takePlace, takeView } from "./n-take.js";
 import { talkView } from "./n-talk.js";
 import { DONE_MORE, DONE_SHOWN, RESULT_MS, doneText, placeOf, skipText, stopText, taskNote, tasksView } from "./n-task.js";
@@ -170,6 +171,8 @@ export function createApp(env) {
   let drafts = readDrafts(keep.get(DRAFTS_KEY));
   /** 今 画面に入力欄が出ている会話の id（出ていなければ null）。打つ・送るは、この会話から来た時だけ聞く */
   let shownCompose = null;
+  /** 1 段で今の会話の札の key（替わった時だけ、その札が見える所まで 1 段を横に送る。§4.6 の N5） */
+  let shownStrip = null;
   /** 最後に描いた入力欄の形（打った時に、形が替わったかを比べる） */
   let shownForm = null;
   let leaveTimer = null;
@@ -324,11 +327,13 @@ export function createApp(env) {
   function withBelow(view, st) {
     const now = clock.now();
     const live = liveView({ running: st.running, topics: st.topics, at: runAt, now, stopping: S.stopping, open: S.liveOpen });
-    if (view.state !== "ready") return { ...view, compose: null, live, tail: null, cards: [], more: null };
+    // 会話の上の 1 段（§4.6 の N5。読めていない・消えた会話でも出す）
+    const strip = stripView({ topics: st.topics, seen: st.seen, running: st.running, open: view.id, title: view.title });
+    if (view.state !== "ready") return { ...view, compose: null, live, tail: null, cards: [], more: null, strip };
     const t = st.turns[view.id];
     const turns = t && Array.isArray(t.turns) ? t.turns.filter((turn) => turn && typeof turn === "object") : [];
     const seenId = st.seen ? st.seen[view.id] : undefined;
-    return { ...view, below: newBelow({ nearEnd: S.near !== false, turns, seenId }), compose: formOf(view), live, tail: tailOf(view, st, now), cards: cardsOf(view, st, now), more: { open: S.menu === view.id, items: menuOf(view, st) } };
+    return { ...view, below: newBelow({ nearEnd: S.near !== false, turns, seenId }), compose: formOf(view), live, tail: tailOf(view, st, now), cards: cardsOf(view, st, now), more: { open: S.menu === view.id, items: menuOf(view, st) }, strip };
   }
 
   /** カードの入力（answered と pending は呼ぶ側が足す） */
@@ -742,6 +747,11 @@ export function createApp(env) {
     const ticking = (talk !== null && talk.id !== null && (runOf(st.running, talk.id) !== null || (S.liveOpen && Array.isArray(st.running) && st.running.length > 0) || counting)) || turnCounting;
     armTick(ticking && page.visible());
     shownForm = form;
+    const stripNow = shown !== null && Array.isArray(shown.strip) ? (shown.strip.find((x) => x.current) || { key: null }).key : null;
+    if (stripNow !== shownStrip) {
+      shownStrip = stripNow;
+      if (stripNow !== null) page.stripTo();
+    }
     if (next !== shownCompose) {
       shownCompose = next;
       if (next !== null) page.draft(drafts.get(next) || "");
@@ -1153,7 +1163,13 @@ export function createApp(env) {
 
   const on = {
     tab(id) {
-      if (pushed() || (S.route.kind === "tab" && S.route.tab === id)) return;
+      if (pushed()) return;
+      // 会話のタブの押し直しは右腕へ（問い 4 = a。§4.6 の N5。札と同じく履歴に積む。右腕を開いていれば何もしない）
+      if (id === "talk" && S.route.kind === "tab" && S.route.tab === "talk") {
+        on.hand();
+        return;
+      }
+      if (S.route.kind === "tab" && S.route.tab === id) return;
       // 会話は、この画面で最後に開いていた会話（無ければ空の経路 = 右腕）
       const next = { kind: "tab", tab: id, id: id === "talk" ? S.talkId : null };
       if (hashOf(next) === "" && id !== "talk") return;

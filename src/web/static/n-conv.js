@@ -6,6 +6,7 @@
 // §4.6 の N1c: 読めた会話の行の後ろに尾（「動いている」行と［止める］・順番待ちの文・［続ける］）。頭の題の右に「動いている N · 待ち N」（押すと on.live()）、開いている間は頭の下に一覧（行は on.goLive(id)、［止める］は on.stop(id)）。
 // ［止める］・［続ける］は押している間 disabled。経過の字は 1 秒ごとに替わるので aria-live を付けない
 // §4.6 の N1d: 行と尾の間にカード（n-card.js の Cards。view.cards）。押す・選ぶは on.card(name, ...args) へ
+// §4.6 の N5: 頭のすぐ下に 1 段（Strip。view.strip は n-strip.js の stripView。右腕 → 留めた話題 → 仮の 1 つ。横に送る）。札を押すと on.open(チャンネルの番号)。どの状態の会話でも出す
 // §4.6 の N2c: 読めた会話の頭の右端に `⋯`（n-more.js の More。view.more）。押すと on.more()、一覧の外は on.moreOff()、行は on.moreGo(key)
 import { html } from "./c-lib.js";
 import { Cards } from "./n-card.js";
@@ -166,6 +167,33 @@ function intro(i) {
   </header>`;
 }
 
+/** 1 段の印のクラス（話題のタブと同じ見た目。字をつないで作らない） */
+const STRIP_MK = Object.freeze({
+  turn: { class: "n-tp-mk n-tp-mk-turn" },
+  stop: { class: "n-tp-mk n-tp-mk-stop" },
+  run: { class: "n-tp-mk n-tp-mk-run" },
+  queued: { class: "n-tp-mk n-tp-mk-queued" },
+  unread: { class: "n-tp-mk n-tp-mk-unread" },
+  done: { class: "n-tp-mk n-tp-mk-done" },
+  idle: { class: "n-tp-mk" },
+});
+/** 右腕・札のクラス（字をつないで作らない） */
+const STRIP_CHIP = { hand: { class: "n-strip-chip n-strip-hand" }, plain: { class: "n-strip-chip" } };
+
+/** 1 段（items が空なら出さない）。押すと onOpen(チャンネル)。今の会話の札は aria-current */
+function Strip({ items, onOpen }) {
+  if (!Array.isArray(items) || items.length === 0) return null;
+  return html`<nav class="n-strip" aria-label="右腕と留めた話題">
+    ${items.map((it) => {
+      const hand = it.kind === "hand";
+      const mk = hand && it.mark === "idle" ? null : html`<span class=${(STRIP_MK[it.mark] || STRIP_MK.idle).class} aria-hidden="true"></span>`;
+      return html`<button key=${it.key} type="button" class=${hand ? STRIP_CHIP.hand.class : STRIP_CHIP.plain.class} aria-current=${it.current ? "true" : undefined} aria-label=${it.label} onClick=${() => onOpen && onOpen(it.id)}>
+        <span class="n-strip-in">${mk}<span class="n-strip-t">${it.title}</span></span>
+      </button>`;
+    })}
+  </nav>`;
+}
+
 /**
  * 会話の面。view は talkView の結果に配線が below・compose・live・tail を足した物（無ければ読み込み中）、
  * on = { open(id), hand(), older(), end(), scroll(box), input(id, text), send(id), key(id, k) → boolean, focus(), blur(), live(), goLive(id), stop(id), cont(id), card(name, ...args), more(), moreOff(), moreGo(key) }
@@ -179,6 +207,8 @@ export function Conv({ view, on }) {
   const open = (id) => {
     if (typeof h.open === "function") h.open(id);
   };
+  // 頭のすぐ下: 1 段（§4.6 の N5）と、開いている時の「動いている」の一覧
+  const drop = html`<${Strip} items=${v.strip} onOpen=${open} />${liveList(v.live, call)}`;
   let body;
   if (v.state === "ready") {
     const rows = Array.isArray(v.rows) ? v.rows : [];
@@ -197,7 +227,7 @@ export function Conv({ view, on }) {
       ? html`<${Compose} view=${v.compose} on=${{ input: (id, text) => call("input", id, text), send: (id) => call("send", id), key: (id, k) => typeof h.key === "function" && h.key(id, k) === true, focus: () => call("focus"), blur: () => call("blur") }} />`
       : null;
     const tools = html`${liveToggle(v.live, call)}<${More} more=${v.more} on=${{ toggle: () => call("more"), off: () => call("moreOff"), go: (key) => call("moreGo", key) }} />`;
-    return html`<${View} title=${v.title || "会話"} onScroll=${(event) => call("scroll", boxOf(event))} over=${over} foot=${compose} tools=${tools} drop=${liveList(v.live, call)}>${body}<//>`;
+    return html`<${View} title=${v.title || "会話"} onScroll=${(event) => call("scroll", boxOf(event))} over=${over} foot=${compose} tools=${tools} drop=${drop}>${body}<//>`;
   } else if (v.state === "missing") {
     body = html`<div class="n-conv">
       <p class="n-conv-msg">${v.id === null ? "開ける会話がありません。" : "この話題は開けません。"}</p>
@@ -206,5 +236,5 @@ export function Conv({ view, on }) {
   } else {
     body = html`<div class="n-conv"><p class="n-conv-msg" aria-busy="true">読み込み中</p></div>`;
   }
-  return html`<${View} title=${v.title || "会話"} tools=${liveToggle(v.live, call)} drop=${liveList(v.live, call)}>${body}<//>`;
+  return html`<${View} title=${v.title || "会話"} tools=${liveToggle(v.live, call)} drop=${drop}>${body}<//>`;
 }

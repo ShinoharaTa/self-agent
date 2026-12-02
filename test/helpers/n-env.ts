@@ -260,6 +260,11 @@ export function fakeEnv(o: { hash?: string; mark?: Mark; kept?: Record<string, s
       log.push("focusPush");
       page.focusPushes++;
     },
+    /** 1 段を今の札へ送った回数（順の記録 log には積まない） */
+    stripTos: 0,
+    stripTo(): void {
+      page.stripTos++;
+    },
     focusTitle(): void {
       log.push("focusTitle");
       page.focusTitles++;

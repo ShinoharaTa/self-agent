@@ -53,7 +53,7 @@ const channelOf = (id) => (typeof id === "string" && id.startsWith("ch:") && id.
  * 行の印と状態の語。印は "turn"（番）・"stop"（上限・失敗で止まった番）・"run"・"queued"・"unread"・"done"・"idle"。
  * 語は あなたの番 > 作業中 > 順番待ち > 止まった の 1 つ（無ければ null。今の画面の rowModel と同じ順）
  */
-function stateOf(topic, seen) {
+export function stateOf(topic, seen) {
   const mark = rowMark(topic, (channelId, last) => isUnread(channelId, last, seen));
   const kind = topic.turn && typeof topic.turn === "object" ? topic.turn.kind : null;
   if (mark === "turn") return { mark: STOP_KINDS.includes(kind) ? "stop" : "turn", word: "あなたの番" + (Object.hasOwn(TURN_WORD, kind) ? SEP + TURN_WORD[kind] : "") };
@@ -91,7 +91,7 @@ function topicRow(t, place, ctx) {
 }
 
 /** 右腕の行（右腕が無ければ { none: true, note }）。番 > 作業中（実行中のターンが在る）> 未読 > いつでも話せる */
-function handRow(data, ctx) {
+export function handRow(data, ctx) {
   const h = listOf(data, "rightHands")[0];
   if (!h || !filled(h.id)) return { none: true, note: HAND_NONE };
   const channelId = channelOf(h.id);

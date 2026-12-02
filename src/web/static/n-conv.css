@@ -531,3 +531,90 @@
   color: var(--mute);
   cursor: default;
 }
+
+/* 会話の上の 1 段（§4.6 の N5）: 右腕 → 留めた話題 → 仮の 1 つ。入り切らない分は横に送る（帯は出さない）。頭の線はこの段の下に移す */
+.n-view-head:has(+ .n-strip) {
+  box-shadow: none;
+}
+
+.n-strip {
+  flex: none;
+  display: flex;
+  gap: var(--s1);
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  padding: 0 var(--gr) var(--s1) calc(var(--gl) - var(--s1));
+  box-shadow: var(--rule-bottom);
+}
+
+.n-strip::-webkit-scrollbar {
+  display: none;
+}
+
+/* 当たりは --hit、見える地は --h-chip */
+.n-strip-chip {
+  flex: none;
+  display: flex;
+  align-items: center;
+  min-height: var(--hit);
+  color: var(--ink);
+}
+
+.n-strip-in {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-width: 0;
+  max-width: var(--w-chip);
+  height: var(--h-chip);
+  padding: 0 var(--s3);
+  border-radius: var(--r1);
+  background: var(--surface);
+  font-size: var(--t-s);
+  transition: background-color var(--d-mid), color var(--d-mid), transform var(--d-fast) var(--eo);
+}
+
+.n-strip-t {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.n-strip-hand .n-strip-t {
+  font-weight: 700;
+}
+
+.n-strip-chip:active > .n-strip-in {
+  transform: scale(.96);
+}
+
+.n-strip-chip:focus-visible {
+  outline-offset: calc(var(--ol) * -1);
+}
+
+/* 今の会話: 字の色の地に地の色の字 */
+.n-strip-chip[aria-current="true"] > .n-strip-in {
+  background: var(--ink);
+  color: var(--ground);
+  font-weight: 700;
+}
+
+.n-strip-chip[aria-current="true"] .n-tp-mk:not(.n-tp-mk-run) {
+  border-color: var(--ground);
+}
+
+.n-strip-chip[aria-current="true"] .n-tp-mk-unread {
+  background: var(--ground);
+}
+
+/* 動いている輪は --live のまま、地の色の縁で字の色の地から浮かせる */
+.n-strip-chip[aria-current="true"] .n-tp-mk-run {
+  box-shadow: 0 0 0 var(--live-bd) var(--ground);
+}
+
+/* 点・輪は札の中では縮めない */
+.n-strip .n-tp-mk {
+  flex: none;
+}
