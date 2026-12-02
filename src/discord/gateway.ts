@@ -123,6 +123,8 @@ export type OutgoingMessage = {
   mentionUserId?: string;
   /** sendMessage でだけ効く。このメッセージへの返信にする（元のメッセージが消えていても投稿する） */
   replyToId?: string;
+  /** sendMessage の返信でだけ効く。返信先の人を鳴らす（既定は鳴らさない。send の返信と同じにしたいときに付ける） */
+  pingReply?: boolean;
   /** URL の埋め込み（プレビュー）を出さない（hook から来た本文など） */
   suppressEmbeds?: boolean;
 };
