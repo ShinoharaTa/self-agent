@@ -952,7 +952,7 @@ test("Conv: 仮の行に「送っています」、入力欄は箱の外", () =>
   // Claude Code のチャンネルは入力欄の代わりに今の殻へのリンク
   const cc = shellOf({ talk: ready({ id: "42", rows, compose: composeView({ view: ready({ id: "42", chan: "cc" }), draft: "x" }) }) }).tree;
   assert.deepEqual(find(cc, "n-compose-ta"), []);
-  assert.deepEqual(find(cc, "n-compose-link").map((e) => [e.type, e.props.href, textOf(e)]), [["a", "/#/ch/42", "今までの画面で開く"]]);
+  assert.deepEqual(find(cc, "n-compose-link").map((e) => [e.type, e.props.href, textOf(e)]), [["a", "/static/v3.html#/ch/42", "今までの画面で開く"]]);
   assert.equal(textOf(find(cc, "n-compose-old")), "このセッションへは、今までの画面から送れます。今までの画面で開く");
   // compose が無い（読み込み中・消えた話題・配線が足していない）は入力欄を出さない
   for (const talk of [ready({ rows }), ready({ rows, compose: null }), { id: "5", state: "wait", title: "x", compose }, { id: "5", state: "missing", title: "会話", canHand: false, compose }]) {

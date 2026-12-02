@@ -1,4 +1,4 @@
-/* 新しい入口（next.html）の土台（docs/plan/web-ui-home.md §4.5）: リセットと根の面。数と色は n-tokens.css のトークンだけ。セレクタはこの一覧だけ（test/web-next.test.ts） */
+/* 新しい入口（index.html）の土台（docs/plan/web-ui-home.md §4.5）: リセットと根の面。数と色は n-tokens.css のトークンだけ。セレクタはこの一覧だけ（test/web-next.test.ts） */
 html {
   box-sizing: border-box;
   height: 100%;

@@ -37,7 +37,7 @@ test("n-op: セッションは 待ちにする・閉じる・会話を新しく�
   assert.deepEqual(actsOf(cc), []);
   // Claude Code のチャンネルは操作を写さず、今の殻のその会話へのリンク（同じタブ）と Discord
   assert.deepEqual(cc.links, [
-    { key: "old", label: "今までの画面で開く", href: "/#/ch/5", here: true },
+    { key: "old", label: "今までの画面で開く", href: "/static/v3.html#/ch/5", here: true },
     { key: "discord", label: "Discord で開く", href: "https://discord.com/channels/1/5" },
   ]);
   assert.equal(view().links.some((l: Obj) => l.key === "old"), false);

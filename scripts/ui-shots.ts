@@ -220,10 +220,13 @@ const GALLERY_KINDS = ["g-gallery", "g-list", "g-top", "g-bottom", "g-talk", "g-
 type GalleryKind = (typeof GALLERY_KINDS)[number];
 const galleryName = (vp: Viewport, theme: Theme, kind: GalleryKind): string => `${vp}-${theme}-${kind}`;
 
-/** 新しい入口（/static/next.html。docs/plan/web-ui-home.md §4.5 の N0b・§4.6 の N1a-4）の絵。--only next で、これだけを撮る（8 通り = 明暗 × 色の組の右腕の会話） */
+/** 今の殻の入口（#528 の入れ替え S で / から移した。/ は新しい入口） */
+const OLD_SHELL = "/static/v3.html";
+
+/** 新しい入口（/。入れ替え S の前は /static/next.html。docs/plan/web-ui-home.md §4.5 の N0b・§4.6 の N1a-4・§4.7 の S）の絵。--only next で、これだけを撮る（8 通り = 明暗 × 色の組の右腕の会話） */
 const NEXT_SHOTS: readonly string[] = [
   ...(["dark", "light"] as const).flatMap((theme) => (["ai", "wakatake", "kaki", "nezumi"] as const).map((color) => `phone-${theme}-next-talk-${color}`)),
-  "phone-dark-next-talk-text", "phone-dark-next-look", "phone-light-next-look-kaki", "phone-dark-next-band", "pc-dark-next-home",
+  "phone-dark-next-talk-text", "phone-dark-next-look", "phone-light-next-look-kaki", "phone-dark-next-band", "pc-dark-next-home", "phone-dark-next-legacy",
   "phone-dark-next-talk-top", "phone-dark-next-talk-new",
   "phone-dark-next-compose", "phone-dark-next-sending", "phone-light-next-send-fail",
   "phone-dark-next-running", "phone-light-next-queued", "phone-dark-next-stopping", "phone-dark-next-stopped", "phone-dark-next-continue",
@@ -1438,10 +1441,11 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
     return removed;
   }
 
+  /** 今の殻を開く。path は "/" か "/#/..."（今の殻の中の道。入れ替え S の後は /static/v3.html の同じ hash を開く） */
   async function load(page: Page, path: string): Promise<void> {
     // hash だけ違う URL は同じ文書の移動になり、開いたダイアログが残るので毎回読み直す
     await page.goto("about:blank");
-    await page.goto(base + path, { waitUntil: "load" });
+    await page.goto(base + OLD_SHELL + path.slice(1), { waitUntil: "load" });
     // スマホで会話・設定を開いているときは一覧が隠れているので、在るまでを待つ
     await page.waitForSelector("#c-list-root section[data-kind]", { state: "attached", timeout: 8000 });
     await settled(page);
@@ -2068,7 +2072,7 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
     });
     try {
       await page.goto("about:blank");
-      await page.goto(base + "/", { waitUntil: "load" });
+      await page.goto(base + OLD_SHELL, { waitUntil: "load" });
       await page.waitForSelector("#c-bottom-root .c-bottom", { timeout: 5000 });
       const first = await page.evaluate(() => ({
         loading: document.querySelector('.c-list[data-phase="loading"]') !== null,
@@ -2439,7 +2443,7 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
     });
     try {
       await page.goto("about:blank");
-      await page.goto(base + "/", { waitUntil: "load" });
+      await page.goto(base + OLD_SHELL, { waitUntil: "load" });
       await page.waitForSelector("#c-band-root .c-band", { timeout: 5000 });
       if (phone) await page.waitForSelector("#c-foot-root .c-bottom", { timeout: 5000 });
       const first = await page.evaluate(() => ({
@@ -5234,7 +5238,7 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
           await page.route(entry, (route) => route.abort());
           try {
             await page.goto("about:blank");
-            await page.goto(base + "/", { waitUntil: "load" });
+            await page.goto(base + OLD_SHELL, { waitUntil: "load" });
             await page.waitForSelector("#c-list-root .v3-entry-missing", { timeout: 5000 });
             await shot(page, `${p}-a-entry-missing`);
             const box = await page.evaluate(() => {
@@ -6985,14 +6989,14 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
   }
 
   /**
-   * 新しい入口（/static/next.html）。組はスマホ暗・スマホ明・スマホ明 + 柿・PC 暗と、色の組ごとのスマホ明暗 6 つで、絵は 13 枚。時間を測らない検査だけ（settled の後に 1 回読む）:
+   * 新しい入口（/）。組はスマホ暗・スマホ明・スマホ明 + 柿・PC 暗と、色の組ごとのスマホ明暗 6 つで、絵は 13 枚。時間を測らない検査だけ（settled の後に 1 回読む）:
    * a この段で console.log に行が足されない／b 実ブラウザで n-calc.js・n-text.js・n-store.js が module として読める／
    * c 根の data-theme と、theme-color の meta 2 つが根の --ground と同じ（n-boot.js が CSS の後に動く。設定を替えた時・OS の明暗が替わった時も）／
    * d 横にはみ出さない。ほかに、タブ（履歴が増えない・当たり）・押して入る画面（履歴が 1 つ増える・Esc・戻る）・古い経路・設定・帯・PC の幅／
    * 会話（N1a-4）: 8 通り（明暗 × 色の組）は右腕の会話の行を足し替えた 1 面（1 画面に収まる）・文の種類・直に開く・札・最後に開いていた話題・消えた話題・手順・当たり
    */
   async function nextEntry(): Promise<void> {
-    const NEXT = base + "/static/next.html";
+    const NEXT = base + "/";
     const T = fixture.topics;
     // ===== 会話の行の足し替え（fixture は変えない。page.route で本物の応答を取ってから行を替えて 200 で返す。N1b 以降の段も同じ物を使う） =====
     /** 足し替える行の時刻（決まった過去の時刻。回すたびに絵の字が替わらないよう、撮る時刻から作らない。知らせの字は日付付きになる） */
@@ -7280,7 +7284,7 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
       talkRow(900203, "agent", "東の 2 つは日の当たる時間が短いので、間隔を 1 日延ばしています。"),
       talkRow(900204, "agent", "置き場所を替えた後の様子は、来週また見ます。"),
     ];
-    const darkNames = ["phone-dark-next-talk-ai", "phone-dark-next-talk-text", "phone-dark-next-look", "phone-dark-next-band", "phone-dark-next-talk-top", "phone-dark-next-talk-new", "phone-dark-next-compose", "phone-dark-next-sending"];
+    const darkNames = ["phone-dark-next-talk-ai", "phone-dark-next-legacy", "phone-dark-next-talk-text", "phone-dark-next-look", "phone-dark-next-band", "phone-dark-next-talk-top", "phone-dark-next-talk-new", "phone-dark-next-compose", "phone-dark-next-sending"];
     if (darkNames.some(wanted)) {
       const label = "next-phone-dark";
       const { ctx, page } = await contextFor("phone", "dark", label);
@@ -7354,19 +7358,36 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
             const FACE: Record<string, string> = { "#/topics": ".n-main .n-tp", "#/turn": ".n-main .n-turns", "#/tasks": ".n-main .n-tasks", "#/notices": ".n-main .n-notes" };
             if ((await page.locator(FACE[hash] ?? "").count()) !== 1) problems.push(`タブ ${i + 1}: ${title}の面が無い`);
           }
-          // 古い経路は、同じ hash を付けて / へ（/ は空の html に差し替え、今の殻を起こさない）
-          const legacy = base + "/";
+          // 古い経路は、同じ hash を付けて今の殻（/static/v3.html）へ（空の html に差し替え、今の殻を起こさない。起こした絵は next-legacy）
+          const legacy = base + OLD_SHELL;
           await page.route(legacy, (route) => route.fulfill({ status: 200, contentType: "text/html; charset=utf-8", body: '<!doctype html><title>x</title><link rel="icon" href="data:,">' }));
           try {
             await page.goto("about:blank");
             await page.goto(NEXT + "#/settings", { waitUntil: "load" });
-            await page.waitForURL((url) => url.pathname === "/");
+            await page.waitForURL((url) => url.pathname === OLD_SHELL);
             const url = new URL(page.url());
-            if (url.hash !== "#/settings") problems.push(`古い経路: ${url.pathname}${url.hash}（/#/settings のはず）`);
+            if (url.hash !== "#/settings") problems.push(`古い経路: ${url.pathname}${url.hash}（${OLD_SHELL}#/settings のはず）`);
           } finally {
             await page.unroute(legacy);
           }
           finish(label, from, problems);
+        });
+
+        // 入れ替え S（§4.7）: / の #/settings は今の殻（/static/v3.html）の設定に移り、そこに新しい画面（/）へ戻る 1 行
+        await step("next-legacy", ["phone-dark-next-legacy"], async () => {
+          const from = logLines.length;
+          const problems: string[] = [];
+          await page.goto("about:blank");
+          await page.goto(NEXT + "#/settings", { waitUntil: "load" });
+          await page.waitForURL((url) => url.pathname === OLD_SHELL);
+          const back = page.locator('a[href="/"]', { hasText: "新しい画面に戻る" });
+          await back.waitFor({ timeout: 8000 });
+          await settled(page);
+          const url = new URL(page.url());
+          if (url.hash !== "#/settings") problems.push(`古い経路: ${url.pathname}${url.hash}（${OLD_SHELL}#/settings のはず）`);
+          if ((await back.count()) !== 1) problems.push(`新しい画面に戻る が ${await back.count()} 個`);
+          await shot(page, "phone-dark-next-legacy");
+          finish("next-legacy", from, problems);
         });
 
         // 長い題（絵に撮らない）: 一覧で一番長い題の話題を幅 390 で開いても、骨の列と会話の箱は画面の幅のまま（面の題は 1 行で省く）
@@ -8717,7 +8738,7 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
             if (n.badge !== "あなたの番 9 件") problems.push(`番: 下のタブが ${String(n.badge)}（あなたの番 9 件のはず）`);
             if (n.strong.length !== 1 || n.strong[0] !== n.cards[0]) problems.push(`番: 強いカードが ${n.strong.join(",")}（一番上の 1 枚のはず）`);
             if (n.stops !== 2) problems.push(`番: 止まった印が ${n.stops}（2 のはず）`);
-            if (n.links.join(",") !== "/#/cc/shots-session") problems.push(`番: 今の殻へのリンクが ${n.links.join(",") || "無し"}`);
+            if (n.links.join(",") !== OLD_SHELL + "#/cc/shots-session") problems.push(`番: 今の殻へのリンクが ${n.links.join(",") || "無し"}`);
             if (n.replies.length !== 3) problems.push(`番: 返事の行が ${n.replies.length}（3 のはず）`);
             await blurAll(page);
             if (problems.length === 0) await shot(page, "phone-dark-next-turn");
@@ -9300,8 +9321,8 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
             const folds = ["済み3:false", "ほかのプロジェクト（1）:false", "済み12:false"];
             if (t.folds.join("・") !== folds.join("・")) problems.push(`話題: 畳みが ${t.folds.join("・")}`);
             if (t.hand === null || !t.hand.startsWith("右右腕")) problems.push(`話題: 右腕の札が ${String(t.hand)}`);
-            const more = ["設定=button", "記憶=/#/memories", "ナレッジ=/#/knowledge", "使用量=/#/usage", "状態=/#/status"];
-            if (!more.every((m) => t.more.includes(m)) || !t.more.includes("今までの画面=/")) problems.push(`話題: 足元が ${t.more.join("・")}`);
+            const more = ["設定=button", ...["記憶=#/memories", "ナレッジ=#/knowledge", "使用量=#/usage", "状態=#/status"].map((m) => m.replace("=", "=" + OLD_SHELL))];
+            if (!more.every((m) => t.more.includes(m)) || !t.more.includes("今までの画面=" + OLD_SHELL)) problems.push(`話題: 足元が ${t.more.join("・")}`);
             await blurAll(page);
             if (problems.length === 0) await shot(page, "phone-dark-next-topics");
             // 行を押すと会話が開いて履歴に積み、戻ると話題のタブ
@@ -9680,7 +9701,7 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
             problems.push(...takeProblems(ready, "下見"));
             if (!ready.card?.includes("CSV の読み込みを速くする") || !ready.card.includes("kakeibo-app") || !ready.card.includes("待機")) problems.push(`下見: 札が ${String(ready.card)}`);
             if (ready.go === null || ready.go.text !== "取り込む" || ready.go.disabled) problems.push(`下見: ［取り込む］が ${JSON.stringify(ready.go)}`);
-            if (ready.links.join(",") !== `/#/cc/${TK_SID},https://claude.ai/code/session_shots`) problems.push(`下見: リンクが ${ready.links.join(",")}`);
+            if (ready.links.join(",") !== `${OLD_SHELL}#/cc/${TK_SID},https://claude.ai/code/session_shots`) problems.push(`下見: リンクが ${ready.links.join(",")}`);
             await blurAll(page);
             if (problems.length === 0) await shot(page, "phone-dark-next-take");
             // 確かめ: 確かめの 1 枚が出て、下の［取り込む］は押せない

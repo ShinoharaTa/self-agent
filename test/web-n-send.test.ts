@@ -152,7 +152,7 @@ test("n-send: 入力欄の形（読めた会話だけ・cc は今の殻へ・右
   for (const v of [undefined, null, 1]) assert.equal(composeView(v), null, String(v));
   // Claude Code のチャンネルは今の殻への 1 行（下書きなどは見ない）
   assert.deepEqual(composeView({ view: ready({ id: "42", chan: "cc" }), draft: "x", sending: true, note: "n", touch: true }), {
-    kind: "old", text: "このセッションへは、今までの画面から送れます。", link: "今までの画面で開く", href: "/#/ch/42",
+    kind: "old", text: "このセッションへは、今までの画面から送れます。", link: "今までの画面で開く", href: "/static/v3.html#/ch/42",
   });
   // 話題
   assert.deepEqual(composeView({ view: ready(), draft: "", sending: false, note: null, touch: false }), {
@@ -261,7 +261,7 @@ test("n-compose: 木（label・textarea・［送る］・字数・知らせ）",
   assert.deepEqual([classOf(oldRoot), kidsOf(oldRoot)], [["n-compose"], ["n-compose-old"]]);
   assert.equal(textOf(old), "このセッションへは、今までの画面から送れます。今までの画面で開く");
   const link = find(old, "n-compose-link")[0] as El;
-  assert.deepEqual([link.type, link.props.href, textOf(link)], ["a", "/#/ch/42", "今までの画面で開く"]);
+  assert.deepEqual([link.type, link.props.href, textOf(link)], ["a", "/static/v3.html#/ch/42", "今までの画面で開く"]);
   assert.deepEqual(byType(old, "textarea"), []);
   // null・知らない形は描かない
   for (const view of [null, undefined, { kind: "x" }, 1]) assert.deepEqual(composeOf(view).tree, [], JSON.stringify(view));

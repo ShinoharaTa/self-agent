@@ -1853,6 +1853,8 @@
           section("この画面の表示", [
             el("ul", { class: "kv-list" }, [kv("テーマ", seg)]),
             el("p", { class: "meta", text: "表示と音の設定はこのブラウザにだけ残ります。" }),
+            // 入れ替え S（docs/plan/web-ui-home.md §4.7）: この画面は /static/v3.html。新しい画面は /
+            el("p", {}, [el("a", { class: "btn btn-secondary btn-sm", href: "/", text: "新しい画面に戻る" })]),
           ]),
           soundSection,
           // キーボードは ≤639px で隠し、代わりにスマホの操作（Enter の扱いは chat.js の指の端末の判定によるので、条件に触れる文にする）

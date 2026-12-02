@@ -117,7 +117,7 @@ test("n-turns: 数・カード・返事が来ている節を描き、［開く�
     ["button", "開く", "「テストを回す」を開く", null],
     ["button", "開く", "「見出しを決める」を開く", null],
     ["button", "開く", "「集計を直す」を開く", null],
-    ["a", "開く", "「端末の作業」を開く", "/#/cc/abc%2Fdef"],
+    ["a", "開く", "「端末の作業」を開く", "/static/v3.html#/cc/abc%2Fdef"],
   ]);
   press(opens[0]);
   press(opens[1]);
