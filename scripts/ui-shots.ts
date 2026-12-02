@@ -241,6 +241,8 @@ const NEXT_SHOTS: readonly string[] = [
   "phone-dark-next-more", "phone-dark-next-topic", "phone-dark-next-topic-ask", "phone-dark-next-topic-done", "phone-light-next-more", "phone-light-next-topic",
   // 留める・場所を替える（§4.6 の N2c）
   "phone-dark-next-pin-full", "phone-dark-next-place", "phone-dark-next-place-ask", "phone-dark-next-place-done", "phone-light-next-place",
+  // 会話の上の 1 段（§4.6 の N5）: 留めていない（右腕だけ）・4 つ留めた（印あり）・留めていない話題を開いて横に送った・明るい
+  "phone-dark-next-strip-zero", "phone-dark-next-strip", "phone-dark-next-strip-scrolled", "phone-light-next-strip",
   // 会話の中のカード（§4.6 の N1d）: 種類ごとに明暗 1 組
   ...(["dark", "light"] as const).flatMap((theme) => ["permission", "question", "close", "move", "stop"].map((kind) => `phone-${theme}-next-card-${kind}`)),
 ];
@@ -7000,15 +7002,14 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
       id, at: TALK_AT, kind, source: null, persona: null, text, outcome: null, steps: null, toolCalls: null, durationMs: null, messageId: null, link: null, ...o,
     });
     /**
-     * 8 通りの右腕の会話（入れ替える）: 自分の行 → 返事（リンク・行の中のコード・2 行のコード・止まった）→ まとめの知らせ（2 行・札 1 つ）→ 返事（札 1 つ）。札は合わせて 2 つ（3 つでは 1 画面に収まらない）。
-     * 入力欄の分（§4.6 の N1b-2）箱が縮んだので、返事の文は短い（行の種類は減らさない）。
-     * 最後の札は、札では省かれ本文では 2 行に収まる題の話題（T.perm の題は Noto Sans CJK JP では本文で 3 行に折れて収まらない。#590）
+     * 8 通りの右腕の会話（入れ替える）: 自分の行 → 返事（札 1 つ・リンク・行の中のコード・2 行のコード・止まった）→ まとめの知らせ（2 行・札 1 つ）。札は合わせて 2 つ（3 つでは 1 画面に収まらない）。
+     * 入力欄の分（§4.6 の N1b-2）と会話の上の 1 段の分（§4.6 の N5）箱が縮んだので、返事の文は短く、札だけの返事の行は無い（行の種類は減らさない）。
+     * 最初の札は T.open（札の道の段が 1 つ目の札を押す）。知らせの札は題の短い話題（T.perm の題は Noto Sans CJK JP では本文で 3 行に折れて収まらない。#590）
      */
     const HAND_ROWS = [
       talkRow(900001, "owner", "家計簿と庭の話はどうなった？"),
-      talkRow(900002, "agent", "直しは `sumBy` に。https://example.com\n\n```\nnpm test\nError: data/watering.csv が読めません\n```", { outcome: "failed", toolCalls: 3, durationMs: 52_000 }),
-      talkRow(900003, "notice", `終わりました: <#${T.open}>（4 分）\n残り: 動いている 1・あなたの番 2`, { source: "system" }),
-      talkRow(900004, "agent", `<#${T.g3}>`),
+      talkRow(900002, "agent", `<#${T.open}> は \`sumBy\` で直す。https://example.com\n\n\`\`\`\nnpm test\nError: data/watering.csv が読めません\n\`\`\``, { outcome: "failed", toolCalls: 3, durationMs: 52_000 }),
+      talkRow(900003, "notice", `終わりました: <#${T.long}>（4 分）\n残り: 動いている 1・あなたの番 2`, { source: "system" }),
     ];
     /** 文の種類の返事（話題の会話の最後に足す）: 見出し・入れ子の箇条書き・番号・引用・3 列の表・幅の広いコード・長い URL */
     const TEXT_ROW = talkRow(
@@ -10112,6 +10113,134 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
           const rest = logLines.slice(from).filter((line) => !expected.includes(line));
           if (logLines.length - from - rest.length !== 2) problems.push(`409 の記録が ${logLines.length - from - rest.length} 行（2 行のはず）`);
           logLines.splice(from, logLines.length - from, ...rest);
+          finish(label, from, problems);
+        });
+      } finally {
+        await ctx.close();
+      }
+    }
+
+    // 会話の上の 1 段（§4.6 の N5）: 一覧の応答の pins だけ作り物にする（話題・右腕・既読は本物のまま）。並び・今の札・印・当たり・横に送る・押すと履歴に積む・会話のタブの押し直しで右腕
+    async function fakePins(page: Page, pins: string[]): Promise<() => Promise<void>> {
+      const match = (url: URL): boolean => url.pathname === "/api/topics";
+      const handler = async (route: Route): Promise<void> => {
+        if (route.request().method() !== "GET") {
+          await route.continue();
+          return;
+        }
+        const response = await route.fetch();
+        const json = (await response.json()) as Record<string, unknown>;
+        await route.fulfill({ response, json: { ...json, pins } });
+      };
+      await page.route(match, handler);
+      return () => page.unroute(match, handler);
+    }
+    /** 1 段の今（札の字・今の札・印・当たり・送れる幅・今の札が段の中に見えているか） */
+    const stripNow = (page: Page) =>
+      page.evaluate(() => {
+        const strip = document.querySelector<HTMLElement>(".n-main .n-strip");
+        const sr = strip?.getBoundingClientRect() ?? null;
+        const chips = [...(strip?.querySelectorAll<HTMLElement>(".n-strip-chip") ?? [])];
+        const cur = chips.find((c) => c.getAttribute("aria-current") === "true") ?? null;
+        const cr = cur?.getBoundingClientRect() ?? null;
+        return {
+          chips: chips.map((c) => (c.textContent ?? "").trim()),
+          labels: chips.map((c) => c.getAttribute("aria-label") ?? ""),
+          marks: chips.map((c) => c.querySelector(".n-tp-mk")?.className.replace("n-tp-mk", "").trim() || (c.querySelector(".n-tp-mk") ? "idle" : "-")),
+          current: cur ? chips.indexOf(cur) : -1,
+          hits: chips.map((c) => {
+            const r = c.getBoundingClientRect();
+            return { width: r.width, height: r.height };
+          }),
+          scroll: strip ? { left: strip.scrollLeft, width: strip.scrollWidth, client: strip.clientWidth } : null,
+          seen: sr !== null && cr !== null && cr.left >= sr.left - 0.5 && cr.right <= sr.right + 0.5,
+          headLine: getComputedStyle(document.querySelector(".n-main .n-view-head")!).boxShadow,
+        };
+      });
+    type StripNow = Awaited<ReturnType<typeof stripNow>>;
+    const stripProblems = (n: StripNow, look: Look, where: string, count: number): string[] => [
+      ...tabProblems(look, 0, where),
+      ...(n.chips.length === count ? [] : [`${where}: 札が ${n.chips.length} 枚（${count} 枚のはず。${n.chips.join("・")}）`]),
+      ...n.hits.filter((r) => r.height < HIT_MIN.phone || r.width < HIT_MIN.phone).map((r) => `${where}: 札の当たりが ${Math.round(r.width)}×${Math.round(r.height)}`),
+      ...(n.seen ? [] : [`${where}: 今の札が段の外（${JSON.stringify(n.scroll)}）`]),
+      ...(n.headLine === "none" ? [] : [`${where}: 頭の線が段の上にも在る（${n.headLine}）`]),
+    ];
+    const stripNames = ["phone-dark-next-strip-zero", "phone-dark-next-strip", "phone-dark-next-strip-scrolled"];
+    if (stripNames.some(wanted)) {
+      const label = "next-phone-dark-strip";
+      const { ctx, page } = await contextFor("phone", "dark", label);
+      try {
+        await step("next-strip", stripNames, async () => {
+          const from = logLines.length;
+          const problems: string[] = [];
+          const pins = [T.perm, T.run, T.q, T.long];
+          let off = await fakePins(page, []);
+          try {
+            // 留めていない: 右腕だけ（今の札）
+            await open(page, "");
+            const zero = await stripNow(page);
+            problems.push(...stripProblems(zero, await lookOf(page), "留めていない", 1));
+            if (zero.current !== 0 || zero.marks[0] !== "-") problems.push(`留めていない: 今の札 ${zero.current}・印 ${zero.marks.join(",")}`);
+            await blurAll(page);
+            if (problems.length === 0) await shot(page, "phone-dark-next-strip-zero");
+            await off();
+            // 4 つ留めた: 右腕 → 留めた順。番・動いている の印。開いている話題の札が今
+            off = await fakePins(page, pins);
+            await open(page, `#/ch/${T.perm}`);
+            const four = await stripNow(page);
+            problems.push(...stripProblems(four, await lookOf(page), "4 つ", 5));
+            if (four.current !== 1) problems.push(`4 つ: 今の札が ${four.current} 番目（1 のはず）`);
+            if (four.marks[1] !== "n-tp-mk-turn" || four.marks[2] !== "n-tp-mk-run") problems.push(`4 つ: 印が ${four.marks.join(",")}（2 枚目が番・3 枚目が動いているのはず）`);
+            if (four.scroll === null || four.scroll.width <= four.scroll.client) problems.push(`4 つ: 段が送れない（${JSON.stringify(four.scroll)}。スマホの幅では入り切らないはず）`);
+            await blurAll(page);
+            if (problems.length === 0) await shot(page, "phone-dark-next-strip");
+            // 札を押すと会話が替わって履歴に積む
+            const before = (await lookOf(page)).history;
+            await page.locator(".n-strip-chip").nth(2).click();
+            await settled(page);
+            const moved = await lookOf(page);
+            if (moved.hash !== `#/ch/${T.run}` || moved.history !== before + 1) problems.push(`札を押す: ${moved.hash}・履歴 ${before} → ${moved.history}`);
+            // 会話のタブの押し直しで右腕へ（履歴に積む）。もう 1 回は何もしない
+            await page.locator(".n-tab").first().click();
+            await settled(page);
+            const back = await lookOf(page);
+            const hand = await stripNow(page);
+            if (hand.current !== 0 || back.history !== before + 2) problems.push(`押し直し: 今の札 ${hand.current}・${back.hash}・履歴 ${back.history}`);
+            await page.locator(".n-tab").first().click();
+            await settled(page);
+            if ((await lookOf(page)).history !== before + 2) problems.push("押し直し: 右腕でもう 1 回押すと履歴が増えた");
+            // 留めていない話題: 最後に仮の 1 つで、そこまで横に送ってある
+            await open(page, `#/ch/${T.open}`);
+            const temp = await stripNow(page);
+            problems.push(...stripProblems(temp, await lookOf(page), "仮の 1 つ", 6));
+            if (temp.current !== 5 || temp.scroll === null || temp.scroll.left <= 0) problems.push(`仮の 1 つ: 今の札 ${temp.current}・${JSON.stringify(temp.scroll)}`);
+            await blurAll(page);
+            if (problems.length === 0) await shot(page, "phone-dark-next-strip-scrolled");
+          } finally {
+            await off();
+          }
+          finish(label, from, problems);
+        });
+      } finally {
+        await ctx.close();
+      }
+    }
+    if (wanted("phone-light-next-strip")) {
+      const label = "next-phone-light-strip";
+      const { ctx, page } = await contextFor("phone", "light", label);
+      try {
+        await step("next-strip-light", ["phone-light-next-strip"], async () => {
+          const from = logLines.length;
+          const problems: string[] = [];
+          const off = await fakePins(page, [T.perm, T.run, T.q, T.long]);
+          try {
+            await open(page, `#/ch/${T.run}`);
+            problems.push(...metaProblems(await lookOf(page), "light"), ...stripProblems(await stripNow(page), await lookOf(page), "明るい", 5));
+            await blurAll(page);
+            if (problems.length === 0) await shot(page, "phone-light-next-strip");
+          } finally {
+            await off();
+          }
           finish(label, from, problems);
         });
       } finally {

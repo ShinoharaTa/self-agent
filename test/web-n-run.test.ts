@@ -483,10 +483,10 @@ test("n-run: 購読者（描き直し）が投げても読み直しは止まら�
   assert.equal(t.http.gets("/api/status"), 3);
 });
 
-test("n-run: 画面の語が無く、読むのは カード・帯・計算・動いている・通知の面の形・「この話題」の形・`⋯` の行と場所を替えるの形・設定・経路・送る・話題を始めるの形・取り込みの形・会話の面の形・タスクの面の形・時刻・話題の面の形・あなたの番の面の形・あなたの番で答える の 18 だけ", () => {
+test("n-run: 画面の語が無く、読むのは カード・帯・計算・動いている・通知の面の形・「この話題」の形・`⋯` の行と場所を替えるの形・設定・経路・送る・話題を始めるの形・取り込みの形・会話の面の形・タスクの面の形・時刻・話題の面の形・あなたの番の面の形・あなたの番で答える・1 段の形 の 19 だけ", () => {
   const src = read("n-run.js");
   const js = stripJsComments(src);
-  assert.deepEqual([...js.matchAll(/\bfrom\s*(["'])([^"']+)\1/g)].map((m) => m[2]), ["./n-ask.js", "./n-band.js", "./n-calc.js", "./n-live.js", "./n-notice.js", "./n-op.js", "./n-place.js", "./n-pref.js", "./n-route.js", "./n-send.js", "./n-start.js", "./n-take.js", "./n-talk.js", "./n-task.js", "./n-time.js", "./n-topic.js", "./n-turn.js", "./n-turn-ask.js"]);
+  assert.deepEqual([...js.matchAll(/\bfrom\s*(["'])([^"']+)\1/g)].map((m) => m[2]), ["./n-ask.js", "./n-band.js", "./n-calc.js", "./n-live.js", "./n-notice.js", "./n-op.js", "./n-place.js", "./n-pref.js", "./n-route.js", "./n-send.js", "./n-start.js", "./n-strip.js", "./n-take.js", "./n-talk.js", "./n-task.js", "./n-time.js", "./n-topic.js", "./n-turn.js", "./n-turn-ask.js"]);
   assert.doesNotMatch(js, /\bimport\s*\(/);
   assert.doesNotMatch(js, /\b(document|window|globalThis|location|history|localStorage|sessionStorage|navigator|matchMedia|fetch|setTimeout|setInterval|requestAnimationFrame|Date)\b/);
   // 頭の階層は コメント・import・export・const・function だけ（読み込んだだけで何も起きない）
@@ -674,8 +674,8 @@ test("n-run: 押して入る画面が重なっていても会話は読み続け�
   assert.equal(t.last().talk.id, "7");
 });
 
-test("n-run: 会話のタブに居る時に「会話」を押しても何も起きない", async () => {
-  const t = boot({ hash: "#/ch/7" }, talkWorld().routes);
+test("n-run: 右腕の会話を会話のタブで見ている時に「会話」を押しても何も起きない（ほかの会話なら右腕へ。test/web-n-strip.test.ts）", async () => {
+  const t = boot({ hash: "" }, talkWorld().routes);
   await flush();
   const log = t.log.length;
   const calls = t.http.calls.length;
