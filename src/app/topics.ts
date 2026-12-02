@@ -84,7 +84,15 @@ export type Topic = {
   tookMs: number | null;
   /** エージェントが session_open で始めた話題（#inbox の右腕。足した人格の入口 #<NAME> からも同じ。sessions.origin が inbox） */
   byRightHand: boolean;
+  /**
+   * 利用枠待ち（limit_retries の行が在る。#483 の PR-3a）。until はやり直す予定の時刻（due_at の ISO）。
+   * 在る間は止まったにも失敗の番にもしない（許可などほかの番は今までどおり）。完了・行が無ければ null
+   */
+  limited: TopicLimited | null;
 };
+
+/** 利用枠待ちの予約（until はやり直す予定の時刻 due_at の ISO） */
+export type TopicLimited = { until: string };
 
 export type TopicGroup = {
   key: string;
@@ -100,7 +108,16 @@ export type TopicGroup = {
   hasTopics: boolean;
 };
 
-export type RightHand = { id: string; guildId: string; title: "右腕"; turn: TopicTurn | null; last: TopicLast; link: string };
+/** limited は #inbox の利用枠待ち（Topic の limited と同じ形。無ければ null） */
+export type RightHand = {
+  id: string;
+  guildId: string;
+  title: "右腕";
+  turn: TopicTurn | null;
+  last: TopicLast;
+  link: string;
+  limited: TopicLimited | null;
+};
 
 export type TopicsResult = {
   turns: number;
@@ -140,13 +157,16 @@ export type TopicSeed = {
   /** 最後の divider の行の id。無ければ null */
   lastDividerId: number | null;
   byRightHand: boolean;
+  /** 利用枠待ちのやり直す予定の時刻（due_at の ISO）。行が無ければ null（省略も null） */
+  limitedUntil?: string | null;
 };
 
 export type TopicsInput = {
   seeds: TopicSeed[];
   /** ワークスペースの直下のプロジェクトの名前（話題が無くても群にする） */
   projects: string[];
-  rightHands: (Omit<RightHand, "turn"> & { turns: TopicTurn[] })[];
+  /** limitedUntil は TopicSeed と同じ */
+  rightHands: (Omit<RightHand, "turn" | "limited"> & { turns: TopicTurn[]; limitedUntil?: string | null })[];
   /** ?done= の群の key。無ければ null */
   done: string | null;
   cc: TopicsResult["cc"];
@@ -273,10 +293,18 @@ export function compareTopics(a: Topic, b: Topic): number {
   return compareIds(a.id, b.id);
 }
 
+/** 種の limitedUntil → limited（完了・無ければ null） */
+function limitedOf(until: string | null | undefined, done: boolean): TopicLimited | null {
+  return done || until === null || until === undefined ? null : { until };
+}
+
 function topicOf(seed: TopicSeed, generalDir: string | null): Topic {
   const done = seed.state === "done";
   const queued = seed.queued && !seed.running && !done;
-  const stopped = !seed.running && !queued && !done && stoppedOf(seed.lastAgent, seed.lastOwnerId, seed.lastDividerId);
+  const limited = limitedOf(seed.limitedUntil, done);
+  // 利用枠待ちの間は止まったにしない（失敗の番を作らない。決定 7）
+  const stopped =
+    limited === null && !seed.running && !queued && !done && stoppedOf(seed.lastAgent, seed.lastOwnerId, seed.lastDividerId);
   // 上限・失敗で止まった話題も番にする（ほかの番と重なれば、ほかの番が勝つ）
   const stoppedTurn = stoppedTurnOf(stopped, seed.state, seed.lastAgent);
   const turn = done ? null : pickTurn(stoppedTurn === null ? seed.turns : [...seed.turns, stoppedTurn]);
@@ -302,6 +330,7 @@ function topicOf(seed: TopicSeed, generalDir: string | null): Topic {
     ended: seed.lastAgent?.outcome ?? null,
     tookMs: seed.lastAgent?.durationMs ?? null,
     byRightHand: seed.byRightHand,
+    limited,
   };
 }
 
@@ -368,6 +397,7 @@ export function buildTopics(input: TopicsInput): TopicsResult {
     turn: pickTurn(hand.turns),
     last: hand.last,
     link: hand.link,
+    limited: limitedOf(hand.limitedUntil, false),
   }));
 
   // あなたの番（話題と右腕）
@@ -394,10 +424,11 @@ export const TOPIC_LIST_MAX = 30;
 const LIST_STATE_RANK: Readonly<Record<TopicListRow["state"], number>> = {
   your_turn: 0,
   stopped: 1,
-  running: 2,
-  queued: 3,
-  waiting: 4,
-  idle: 4,
+  limit_wait: 2,
+  running: 3,
+  queued: 4,
+  waiting: 5,
+  idle: 5,
 };
 
 /** 話題の場所の表示（topic-move.ts の placeLabel と同じ決まり。topic-move.ts がこのファイルを import するのでここにも置く） */
@@ -408,9 +439,9 @@ function listPlaceOf(dir: string | null, generalDir: string | undefined): string
 
 /**
  * buildTopics の結果 → topic_list の短い行（純関数）。対象は入口（pinned）でなく完了でない話題と、入口のうち あなたの番・作業中 の物と、
- * あなたの番のある右腕（#inbox）。上限・失敗で止まった番の話題は stopped の行にする。だから counts.your_turn は result.turns から
+ * あなたの番のある右腕（#inbox）。上限・失敗で止まった番の話題は stopped の行に、利用枠待ちの話題は limit_wait の行にする（#483）。だから counts.your_turn は result.turns から
  * その話題の数を引いた数と、counts.running は群の running の和と同じになる。
- * あなたの番 → 止まった → 作業中 → 順番待ち → 残りの順、同じ中では新しい順に先頭 TOPIC_LIST_MAX 件。counts は切る前の数、more は切った残りの数。
+ * あなたの番 → 止まった → 利用枠待ち → 作業中 → 順番待ち → 残りの順、同じ中では新しい順に先頭 TOPIC_LIST_MAX 件。counts は切る前の数、more は切った残りの数。
  * ended・took_min・by_right_hand は値が在るときだけ付ける。ended・took_min は作業中・順番待ちの行には付けない（前のターンの値なので）。
  * 最後の発言の本文・sessionId・cwd・link は出さない
  */
@@ -439,7 +470,9 @@ export function topicListRows(
             ? "queued"
             : topic.stopped
               ? "stopped"
-              : topic.state === "waiting"
+              : topic.limited !== null
+                ? "limit_wait"
+                : topic.state === "waiting"
                 ? "waiting"
                 : "idle";
     // 作業中・順番待ちの行の ended・took_min は前のターンの値なので付けない

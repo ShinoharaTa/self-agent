@@ -110,6 +110,7 @@ function topic(over: Partial<Topic>): Topic {
     ended: null,
     tookMs: null,
     byRightHand: false,
+    limited: null,
     ...over,
   };
 }

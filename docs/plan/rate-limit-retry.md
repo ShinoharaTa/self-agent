@@ -137,7 +137,7 @@
 | PR-1 | runner が拾うだけ（挙動は変わらない）: `rate_limit_event` の `rejected` を拾い `RunResult.rateLimit` に種類と解ける時刻（ms）を載せる。`turnOutcome` に `rate_limited` を足し、扱いは `failed` と同じ | 要る（挙動は同じなので急がない。次の再起動に乗せる） | 下の §5.1 |
 | PR-2a（済み） | 表 `limit_retries`・移行 1 つ・ストア・線引きの純関数（§4.2）と文面（配線なし。挙動は変わらない） | 要る（DB の版が上がる） | 下の §5.2 |
 | PR-2b（済み） | 予約係（tick・放つ・取り消し・チャンネルの文・［やり直さない］） | 要る | 下の §5.3 |
-| PR-3a | 見せ方のサーバー: 番から外す・一覧の `limited`・`topic_list` の `limit_wait`・#inbox の 1 通 | 要る | 下の §5.4 |
+| PR-3a（済み） | 見せ方のサーバー: 番から外す・一覧の `limited`・`topic_list` の `limit_wait`・#inbox の 1 通・Web の［やり直さない］`POST /api/channels/<id>/noretry` | 要る | 下の §5.4 |
 | PR-3b | 新しい入口 `n-*` の「利用枠待ち HH:MM」（静的） | 要らない（PR-3a が動いてから見える） | 下の §5.5 |
 | PR-4 | 実機の確かめ（§7） | — | §7 の各項の結果を issue に書く |
 

@@ -150,6 +150,7 @@ CC9 は済（Web の会話のサイドバーの群「Claude Code」。アクテ�
 - 利用枠の上限で止まったターンを、解けたら自動でやり直す設計: `docs/plan/rate-limit-retry.md`（#483。段 PR-0〜PR-4）
 - PR-2a: 表 `limit_retries`（v50）・`store/limit-retries.ts`・線引きの純関数と文面（`app/limit-retry.ts`）。配線なしで挙動は変わらない。入れた再起動で DB が v50 になり、v49 には戻せない（控えは `self-agent.db.v49.bak`）
 - PR-2b: 予約係（`LimitRetryScheduler`。起動の直後と 60 秒ごと・古い順に 1 件・間 10 分・3 回で諦める）・handler の予約と取り消し（発言・［やり直さない］`turn:noretry:`・［もう一度送る］・/wait・/close・/renew・付け替え）。PR-3a と同じ再起動で入れる（PR-2b だけだと待っている話題が失敗の番に出る）
+- PR-3a: 利用枠待ちの話題を あなたの番・止まったから外す（`/api/topics` の `limited.until` = due_at、`topic_list` の `limit_wait`）・#inbox に鳴らさない 1 通「利用枠待ち n 件・HH:MM ごろ再開」（`LimitNotice`。出してから 10 分以内に止まった物は書き換えてまとめる）・Web の［やり直さない］`POST /api/channels/<id>/noretry`
 
 ## プロンプトキャッシュが外れた変更の記録
 

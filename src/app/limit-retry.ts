@@ -1,10 +1,11 @@
 import type { CcTimers } from "../cc/registry.ts";
+import type { OutgoingMessage } from "../discord/gateway.ts";
 import type { LimitRetryStore } from "../store/limit-retries.ts";
 import type { Handler } from "./handler.ts";
 import { FAILURE_REPLY } from "./turn-replies.ts";
 
 // 利用枠の上限で止まったターンを、解けたら自動でやり直す（docs/plan/rate-limit-retry.md。#483）。
-// 線引きの純関数と文面（PR-2a）と、予約係（LimitRetryScheduler。PR-2b）。予約を積む・取り消すのは handler.ts と session-ops.ts・topic-move.ts
+// 線引きの純関数と文面（PR-2a）と、予約係（LimitRetryScheduler。PR-2b）と、#inbox の 1 通（LimitNotice。PR-3a）。予約を積む・取り消すのは handler.ts と session-ops.ts・topic-move.ts
 
 const MINUTE_MS = 60_000;
 
@@ -243,3 +244,87 @@ export class LimitRetryScheduler {
 /** handler.ts の retryLimited の結果。busy は今は放たない（実行中・順番待ち・停止中）、gone はチャンネルが引けない・話題が閉じた（行を消す） */
 export type LimitRetryFire = { result: "accepted"; done: Promise<void> } | { result: "busy" } | { result: "gone" };
 
+
+/** #inbox の 1 通に、続けて止まった物をまとめる長さ（その 1 通を出した時刻から。両端を含む。決定 11） */
+export const LIMIT_NOTICE_MERGE_MS = 10 * MINUTE_MS;
+
+/** #inbox の 1 通（§4.6。n はそのサーバーの待っている行の数、HH:MM は最も早い due_at） */
+export function limitNoticeText(count: number, dueAt: Date, timeZone: string): string {
+  return `利用枠待ち ${count} 件・${clock(dueAt, timeZone)} ごろ再開`;
+}
+
+export type LimitNoticeDeps = {
+  store: Pick<LimitRetryStore, "all">;
+  /** そのサーバーの既定の人格の #inbox。無ければ null */
+  inboxOf: (guildId: string) => string | null;
+  /** 持ち主の Bot で投稿する（メンションは付けない＝鳴らさない）。投稿の ID を返す */
+  post: (channelId: string, message: OutgoingMessage) => Promise<string>;
+  edit: (channelId: string, messageId: string, message: OutgoingMessage) => Promise<void>;
+  now: () => Date;
+  timeZone: string;
+  log: (message: string) => void;
+};
+
+/**
+ * 利用枠の上限で止まって予約した時の、#inbox への 1 通（決定 9・11。§4.6）。鳴らさない（メンションを付けない）。
+ * 前の 1 通を出してから 10 分以内に止まった物は、その 1 通を書き換えてまとめる（件数と時刻を今の表で数え直す）。
+ * やり直しで再開した時・取り消した時は何も出さず、出した 1 通もそのまま。どれを出したかはメモリにだけ持つ（再起動の後は新しい 1 通）。
+ * history には書かない（書き換えられないため）。失敗は log だけ
+ */
+export class LimitNotice {
+  private readonly deps: LimitNoticeDeps;
+  /** サーバーごとの最後の 1 通 */
+  private readonly last = new Map<string, { channelId: string; messageId: string; postedAt: number }>();
+  /** サーバーごとに 1 つずつ出す（同時に止まっても 2 通にしない） */
+  private readonly chains = new Map<string, Promise<void>>();
+
+  constructor(deps: LimitNoticeDeps) {
+    this.deps = deps;
+  }
+
+  /** 予約した（handler.ts の onLimitWait）。待たない。reject しない */
+  onStopped(guildId: string): void {
+    const at = this.deps.now();
+    const previous = this.chains.get(guildId) ?? Promise.resolve();
+    const next = previous.then(() => this.notify(guildId, at));
+    this.chains.set(guildId, next);
+    void next.finally(() => {
+      if (this.chains.get(guildId) === next) this.chains.delete(guildId);
+    });
+  }
+
+  /** 出している途中の 1 通を待つ */
+  async idle(): Promise<void> {
+    await Promise.all([...this.chains.values()]);
+  }
+
+  private async notify(guildId: string, at: Date): Promise<void> {
+    const { deps } = this;
+    try {
+      const inbox = deps.inboxOf(guildId);
+      if (inbox === null) {
+        deps.log(`利用枠待ちの知らせの宛先がありません（guild=${guildId}）`);
+        return;
+      }
+      const rows = deps.store.all().filter((row) => row.guildId === guildId);
+      // 出す前に取り消された・放たれた
+      if (rows.length === 0) return;
+      const earliest = new Date(Math.min(...rows.map((row) => row.dueAt.getTime())));
+      const message: OutgoingMessage = { text: limitNoticeText(rows.length, earliest, deps.timeZone) };
+      const last = this.last.get(guildId);
+      if (last !== undefined && last.channelId === inbox && at.getTime() - last.postedAt <= LIMIT_NOTICE_MERGE_MS) {
+        try {
+          await deps.edit(inbox, last.messageId, message);
+          return;
+        } catch (error) {
+          // 消された 1 通などは、新しく出す
+          deps.log(`利用枠待ちの知らせを書き換えられませんでした（${error instanceof Error ? error.name : typeof error}）`);
+        }
+      }
+      const messageId = await deps.post(inbox, message);
+      this.last.set(guildId, { channelId: inbox, messageId, postedAt: at.getTime() });
+    } catch (error) {
+      deps.log(`利用枠待ちの知らせを出せませんでした（${error instanceof Error ? error.name : typeof error}）`);
+    }
+  }
+}

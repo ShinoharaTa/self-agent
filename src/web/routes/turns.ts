@@ -1,5 +1,5 @@
-// Web から送る・実行中のターン・[中断]・[続ける]・[もう一度送る]（docs/plan/web-ui.md §5.2。[もう一度送る] は #622）。送った発言は handler の submitText で、Discord の発言と同じ経路で 1 ターン入る。
-// [中断]・[続ける]・[もう一度送る] は Discord のボタン（turn-controls.ts）と同じ handler の関数を呼ぶ。log に本文・チャンネル ID は出さない。
+// Web から送る・実行中のターン・[中断]・[続ける]・[もう一度送る]・［やり直さない］（docs/plan/web-ui.md §5.2。[もう一度送る] は #622、［やり直さない］は #483）。送った発言は handler の submitText で、Discord の発言と同じ経路で 1 ターン入る。
+// [中断]・[続ける]・[もう一度送る]・［やり直さない］は Discord のボタン（turn-controls.ts）と同じ handler の関数を呼ぶ。log に本文・チャンネル ID は出さない。
 // Claude Code のチャンネル（kind cc。docs/plan/claude-code-channels.md §5.2。CC14）への送信はターンにせず、/api/cc/sessions/<id>/send と同じ経路で
 // そのセッションに積む（cc/channels.ts の submitWeb）。SDK のターンが無いので /abort・/continue は 404
 import type { Handler } from "../../app/handler.ts";
@@ -15,7 +15,7 @@ export const WEB_MESSAGE_MAX_LENGTH = 1900;
 export const WEB_DUPLICATE_WINDOW_MS = 5000;
 
 export type TurnRouteDeps = Pick<ChannelRouteDeps, "cfg" | "guildSettings" | "topicSessions" | "resolveChannel"> & {
-  handler: Pick<Handler, "submitText" | "runningTurns" | "abortTurn" | "continueTurn" | "resendTurn">;
+  handler: Pick<Handler, "submitText" | "runningTurns" | "abortTurn" | "continueTurn" | "resendTurn" | "dropLimitRetry">;
   /** Claude Code のチャンネル（SELF_AGENT_CC が動くときだけ。無ければ cc のチャンネルは受け付けない） */
   cc?: { store: Pick<CcChannelStore, "get">; channels: Pick<CcChannels, "submitWeb">; registry?: { touch(): void } };
   now: () => Date;
@@ -143,6 +143,20 @@ export function turnRoutes(deps: TurnRouteDeps): Route[] {
         const resent = handler.resendTurn(found.guildId, channelId, now());
         if (resent.result !== "accepted") return { status: 409, json: { error: resent.result } };
         return { status: 202, json: { accepted: true } };
+      },
+    },
+    {
+      method: "POST",
+      pattern: /^\/api\/channels\/(\d{1,25})\/noretry$/,
+      handle: async ({ params }) => {
+        const channelId = params[0] ?? "";
+        const found = lookup(channelId);
+        // 利用枠待ちは #inbox・#tasks・セッションのチャンネル（Claude Code のチャンネルには SDK のターンが無い）
+        if (found === undefined || found.kind === "cc") return NOT_FOUND;
+        // Discord の［やり直さない］と同じ handler の関数。予約がもう無い（放った・取り消した・諦めた）なら 409 stale
+        if (!handler.dropLimitRetry(found.guildId, channelId)) return { status: 409, json: { error: "stale" } };
+        log(`Web の［やり直さない］で利用枠待ちの依頼を取り消しました（guild=${found.guildId}）`);
+        return { status: 200, json: { dropped: true } };
       },
     },
   ];

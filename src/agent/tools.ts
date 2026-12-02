@@ -119,7 +119,8 @@ export type TopicListRow = {
   title: string;
   /** "General"・プロジェクトの名前・"なし" */
   place: string;
-  state: "your_turn" | "stopped" | "running" | "queued" | "waiting" | "idle";
+  /** limit_wait は利用枠待ち（解けたら自動でやり直す。#483） */
+  state: "your_turn" | "stopped" | "limit_wait" | "running" | "queued" | "waiting" | "idle";
   /** your_turn のときの要約（1 行） */
   turn?: string;
   /** 最後の活動の時刻（cfg.timeZone の壁時計） */

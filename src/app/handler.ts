@@ -150,6 +150,8 @@ export type HandlerDeps = {
    * 省略すれば予約せず、上限も今までどおりの失敗の返事にする
    */
   limitRetries?: Pick<LimitRetryStore, "get" | "put" | "take" | "remove">;
+  /** 利用枠の上限で止まって予約した時（#inbox の 1 通。limit-retry.ts の LimitNotice。PR-3a）。返信の後に 1 回呼ぶ。省略すれば出さない */
+  onLimitWait?: (guildId: string) => void;
   log: (message: string) => void;
 };
 
@@ -602,6 +604,11 @@ export function createHandler(deps: HandlerDeps): Handler {
         ...(request.replyToId === undefined ? {} : { replyToId: request.replyToId }),
       });
       const rowId = recordReply(text, true, false);
+      try {
+        deps.onLimitWait?.(guildId);
+      } catch {
+        log("利用枠待ちの知らせの受け付けに失敗しました");
+      }
       // ［もう一度送る］（Web の口）で送り直せるよう、セッションのチャンネルでは依頼を覚えておく（送り直したら予約は消す）
       if (kind === "session") failedRequests.set(channelId, { request: resendable(request), rowId, conversation: conversationOf(channelId) });
       return;

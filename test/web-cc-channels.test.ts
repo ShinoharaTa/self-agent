@@ -112,7 +112,7 @@ async function setup(t: TestContext) {
   const closedPosts: Array<{ channelId: string; text: string }> = [];
   const nextClose: CcCloseResult[] = [];
   const handlerCalls = { submits: [] as string[], aborts: [] as string[], continues: [] as string[], resends: [] as string[] };
-  const handler: Pick<Handler, "submitText" | "runningTurns" | "abortTurn" | "continueTurn" | "resendTurn"> = {
+  const handler: Pick<Handler, "submitText" | "runningTurns" | "abortTurn" | "continueTurn" | "resendTurn" | "dropLimitRetry"> = {
     submitText: async (input) => {
       handlerCalls.submits.push(input.channelId);
       return { result: "accepted", turnId: 1, messageId: "m" };
@@ -129,6 +129,7 @@ async function setup(t: TestContext) {
       handlerCalls.resends.push(channelId);
       return { result: "accepted", done: Promise.resolve() };
     },
+    dropLimitRetry: () => true,
   };
   const logs: string[] = [];
   const channels = {

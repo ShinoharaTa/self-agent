@@ -64,7 +64,7 @@ import {
 import { createPlaceRefs } from "./app/place-refs.ts";
 import { installCrashHandlers, readCrashMark, removeCrashMark, restartNotice, type CrashMark } from "./app/crash.ts";
 import { createShutdown } from "./app/shutdown.ts";
-import { LimitRetryScheduler } from "./app/limit-retry.ts";
+import { LimitNotice, LimitRetryScheduler } from "./app/limit-retry.ts";
 import { LimitRetryStore } from "./store/limit-retries.ts";
 import { ShellState, shellRefresher } from "./app/shell-state.ts";
 import { createSystemNotifier } from "./app/system-notice.ts";
@@ -534,6 +534,16 @@ const lead = config.leadNotify
       log,
     })
   : undefined;
+// 利用枠の上限で止まって予約した時、既定の人格の #inbox に鳴らさない 1 通を出す（10 分以内に止まった物は同じ 1 通を書き換える。#483 の PR-3a）
+const limitNotice = new LimitNotice({
+  store: limitRetries,
+  inboxOf: (guildId) => guildSettings.get(guildId)?.inboxChannelId ?? null,
+  post: (channelId, message) => ownerPosts.sendMessage(channelId, message),
+  edit: (channelId, messageId, message) => ownerPosts.editMessage(channelId, messageId, message),
+  now,
+  timeZone: config.timeZone,
+  log,
+});
 const handler = createHandler({
   cfg: config,
   resolveChannel,
@@ -549,6 +559,7 @@ const handler = createHandler({
   stopping: () => lifecycle.stopping(),
   onTurnEnd: (event) => lead?.onTurnEnd(event),
   limitRetries,
+  onLimitWait: (guildId) => limitNotice.onStopped(guildId),
 });
 // 予約係: 起動の直後と 60 秒ごとに、due_at を過ぎた利用枠待ちの行を古い順に 1 件ずつ（間 10 分）同じ会話の続きへ放つ
 const limitRetryScheduler = new LimitRetryScheduler({ store: limitRetries, handler, now, log });
@@ -1456,6 +1467,8 @@ if (config.web && config.webPort !== undefined && config.webAllowedLogin !== und
       reads: { store: topicReads, lookup: webChannelOf },
       // ピン留め（#507）。GET /api/topics の pins・pinMax・handPins と POST /api/topics/ch:<id>/pin（会話の判定は reads と同じ webChannelOf）
       pins: { store: topicPins, lookup: webChannelOf },
+      // 利用枠待ちの話題を あなたの番 から外し、limited（until = due_at）を付ける（#483 の PR-3a）
+      limitRetries,
       now,
   };
   const webTopicCollect = createTopicCollector(webTopicDeps);

@@ -50,7 +50,7 @@ function call(server: WebServer, method: "GET" | "POST", path: string, body?: un
 }
 
 /** 偽の handler（submitText の結果は next の順、無ければ受け付けて turnId を 1 から振る） */
-class FakeTurns implements Pick<Handler, "submitText" | "runningTurns" | "abortTurn" | "continueTurn" | "resendTurn"> {
+class FakeTurns implements Pick<Handler, "submitText" | "runningTurns" | "abortTurn" | "continueTurn" | "resendTurn" | "dropLimitRetry"> {
   submits: Array<{ guildId: string; channelId: string; content: string; at: string }> = [];
   next: SubmitTextResult[] = [];
   running: RunningTurn[] = [];
@@ -59,6 +59,8 @@ class FakeTurns implements Pick<Handler, "submitText" | "runningTurns" | "abortT
   continues: Array<{ guildId: string; channelId: string; at: string }> = [];
   resends: Array<{ guildId: string; channelId: string; at: string }> = [];
   resendResult: "accepted" | "running" | "not_failed" = "accepted";
+  drops: Array<{ guildId: string; channelId: string }> = [];
+  dropResult = true;
   /** あれば submitText はこれを待ってから返す（同時に来た 2 回目を見る） */
   gate: Promise<void> | undefined;
 
@@ -80,6 +82,10 @@ class FakeTurns implements Pick<Handler, "submitText" | "runningTurns" | "abortT
   resendTurn(guildId: string, channelId: string, at: Date): ReturnType<Handler["resendTurn"]> {
     this.resends.push({ guildId, channelId, at: at.toISOString() });
     return this.resendResult === "accepted" ? { result: "accepted", done: Promise.resolve() } : { result: this.resendResult };
+  }
+  dropLimitRetry(guildId: string, channelId: string): boolean {
+    this.drops.push({ guildId, channelId });
+    return this.dropResult;
   }
 }
 
@@ -288,6 +294,27 @@ test("POST /resend: セッションだけ resendTurn を呼び、受け付けれ
   assert.deepEqual(await call(server, "POST", "/api/channels/200/resend", {}), { status: 202, json: { accepted: true } });
   assert.equal(handler.resends.length, 3);
   assert.deepEqual(handler.resends[2], { guildId: GUILD, channelId: "200", at: NOW.toISOString() });
+});
+
+test("POST /noretry: #inbox・#tasks・セッションは dropLimitRetry を呼び、消せたら 200、予約が無ければ 409 stale。削除済み・知らないチャンネルは 404（#483）", async (t) => {
+  const { server, handler, logs } = await setup(t);
+  for (const id of ["203", "999"]) {
+    assert.deepEqual(await call(server, "POST", `/api/channels/${id}/noretry`, {}), { status: 404, json: { error: "not_found" } }, id);
+  }
+  assert.equal(handler.drops.length, 0);
+  for (const id of ["100", "101", "200"]) {
+    assert.deepEqual(await call(server, "POST", `/api/channels/${id}/noretry`, {}), { status: 200, json: { dropped: true } }, id);
+  }
+  handler.dropResult = false;
+  assert.deepEqual(await call(server, "POST", "/api/channels/200/noretry", {}), { status: 409, json: { error: "stale" } });
+  assert.deepEqual(
+    handler.drops.map((drop) => drop.channelId),
+    ["100", "101", "200", "200"],
+  );
+  assert.ok(handler.drops.every((drop) => drop.guildId === GUILD));
+  // log にチャンネル ID は出さない
+  assert.equal(logs.filter((line) => line.startsWith("Web の［やり直さない］")).length, 3);
+  assert.ok(logs.every((line) => !line.includes("/200") && !line.includes("channel")));
 });
 
 test("POST /messages（本物の handler）: 持ち主の Bot で echo を投稿し、owner の行の message_id と返事の返信先がその ID。5 秒以内の同じ本文は echo 1 回で同じ turnId", async (t) => {
