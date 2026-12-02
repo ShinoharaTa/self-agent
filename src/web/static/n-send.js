@@ -1,5 +1,6 @@
 // 新しい入口で会話に送るための純粋な関数と字（docs/plan/web-ui-home.md §4.6 の N1b-1）。画面の物・時計・保存に触らない（保存の字は呼ぶ側が読み書きする）。引数が変でも投げない。
 // 数え方・Enter の決まり・下書きの鍵と形は今の画面（chat.js・c-composer.js・shell.js の drafts）と同じ。入力欄の形は composeView が決め、部品（n-compose.js）はそれを描くだけ
+import { oldHref } from "./n-route.js";
 
 /** 送れる字数（trim の後。サーバーと同じ） */
 export const MESSAGE_MAX = 1900;
@@ -103,7 +104,7 @@ export function composeView(o) {
   const input = o && typeof o === "object" ? o : {};
   const view = input.view && typeof input.view === "object" ? input.view : null;
   if (view === null || view.state !== "ready") return null;
-  if (view.chan === "cc") return { kind: "old", text: "このセッションへは、今までの画面から送れます。", link: "今までの画面で開く", href: "/#/ch/" + view.id };
+  if (view.chan === "cc") return { kind: "old", text: "このセッションへは、今までの画面から送れます。", link: "今までの画面で開く", href: oldHref("#/ch/" + view.id) };
   const draft = str(input.draft);
   const gate = sendGate({ text: draft, sending: input.sending === true });
   return {

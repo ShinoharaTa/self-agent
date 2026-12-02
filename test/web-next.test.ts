@@ -195,7 +195,7 @@ function unitProblems(name: string, text: string): string[] {
 }
 
 /** n-app.js が読む物（この並び） */
-const N_APP_IMPORTS = ["./c-lib.js", "./n-run.js", "./n-shell.js", "./n-store.js"];
+const N_APP_IMPORTS = ["./c-lib.js", "./n-route.js", "./n-run.js", "./n-shell.js", "./n-store.js"];
 
 /** CSS にだけ在って良いクラス（土台の道具。使う部品が出るまで JS に無くて良い）。足すなら、この表に名前で足す */
 const CSS_ONLY_CLASSES: ReadonlySet<string> = new Set(["n-vh", "n-num"]);
@@ -461,7 +461,7 @@ test("web next: n-*.css は n-tokens.css の外で、画面の大きさ・印刷
 test("web next: n-*.js は、入口（n-app.js・n-boot.js）のほかは画面と時計に触らず、どれも色の値と style を書かない", () => {
   for (const name of ["n-app.js", "n-boot.js", "n-calc.js", "n-text.js", "n-store.js"]) assert.ok(N_JS.includes(name), name);
   for (const name of N_JS) assert.deepEqual(jsProblems(name, read(name)), [], name);
-  // n-boot.js は classic script（import・export を書かない）。n-app.js は c-lib.js から描き、組み立て（n-shell.js）とデータ層（n-store.js）を読む
+  // n-boot.js は classic script（import・export を書かない）。n-app.js は c-lib.js から描き、古い画面の道（n-route.js）・組み立て（n-shell.js）とデータ層（n-store.js）を読む
   assert.doesNotMatch(stripJsComments(read("n-boot.js")), /\b(?:import|export)\b/);
   assert.deepEqual(importsOf(read("n-app.js")).from, N_APP_IMPORTS);
 });

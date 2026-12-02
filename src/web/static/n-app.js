@@ -1,6 +1,7 @@
 // 新しい入口（next.html）の画面の入口（docs/plan/web-ui-home.md §4.5 の N0b・§4.6 の N1a-2）。画面・時計・履歴・localStorage・データ層に触るのはここだけ。
 // 本物の口を env に組んで配線（n-run.js の createApp）に渡し、イベントをつなぐだけ。判断は配線が持つ（ここに残すと検査の外になる）
 import { html, render } from "./c-lib.js";
+import { OLD_SHELL, oldHref } from "./n-route.js";
 import { createApp } from "./n-run.js";
 import { Shell } from "./n-shell.js";
 import { createStore } from "./n-store.js";
@@ -35,8 +36,8 @@ const app = createApp({
     push: (mark, hash) => history.pushState(mark, "", hash),
     replace: (mark, hash) => history.replaceState(mark, "", hash || location.pathname),
     back: () => history.back(),
-    toOld: () => location.replace("/" + location.hash),
-    reopen: () => location.assign("/"),
+    toOld: () => location.replace(oldHref(location.hash)),
+    reopen: () => location.assign(OLD_SHELL),
   },
   keep: {
     get(key) {

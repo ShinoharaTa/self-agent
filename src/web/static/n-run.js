@@ -21,7 +21,8 @@
 // カード（§4.6 の N1d）: 行と尾の間に 許可・質問・締めの確認・付け替えの提案（n-ask.js の cardsView。止まったターンは今の画面と同じく終わり方の行と［続ける］だけ）。
 // 締めの確認は、締めを頼んで返事を待っている間（データ層の close: の鍵が、カードから送ったのでなく立っている間）は出さない。押したらすぐ送り（問い 6 = c。［元に戻す］は無い）、送っている間はデータ層の pending で押せない。
 // 受け付けたカードは、サーバーの読みからその要求が消えるまで出さない。通らなかったら押せる形のまま、入力欄の上に理由を 1 行。質問の選びと締めの候補の選びはこの画面の間だけ持つ。保留の残りが出ている間も 1 秒ごとに描き直す
-// 話題（§4.6 の N2a）: 一覧はいつも読む。探す字はこの画面の間だけ持つ（タブを離れても残す）。済みは群ごとに 1 つだけ開き、開いた群を ?done= で読む（タブを離れたら閉じる）。
+// 話題（§4.6 の N2a）: 一覧はいつも読む。探す字はこの画面の間だけ持つ（タブを離れても残す）。済みは群ごとに 1 つだけ開き、開いた群を ?done= で読む（今の画面と同じく、会話を開いて戻っても開いたまま）。
+// 話題のタブの間は running も読む（右腕の札の作業中の印。今の画面の handRowModel と同じ）。
 // 「ほかのプロジェクト」の開閉は今の画面と同じ鍵で覚える。行は会話のタブで開いて履歴に積む（札と同じ）
 import { answerNote, cardKeys, cardsView, closeNote, emptyDraft, moveNote, permitNote, pickLabel, pickOther, questionPicks } from "./n-ask.js";
 import { BAND_HOLD_MS, bandOf } from "./n-band.js";
@@ -217,7 +218,8 @@ export function createApp(env) {
       }
     }
     const tasks = baseOf(S.next || S.route, S.under).tab === "tasks" ? TASKS_OPEN : TASKS_ALWAYS;
-    store.need(id === null ? ["status", "topics", ...tasks, ...NOTICES] : ["status", "topics", "running", "turns:" + id, ...tasks, ...NOTICES]);
+    const topicsTab = baseOf(S.next || S.route, S.under).tab === "topics";
+    store.need(id === null ? ["status", "topics", ...(topicsTab ? ["running"] : []), ...tasks, ...NOTICES] : ["status", "topics", "running", "turns:" + id, ...tasks, ...NOTICES]);
     return base !== null && prev !== null && prev !== id && S.route.kind === "tab" && S.next === null;
   }
 
@@ -608,11 +610,6 @@ export function createApp(env) {
     if (!noticesBase) S.noteMsg = null;
     const notices = noticesOf(st, noticesBase);
     const topicsBase = baseOf(S.next || S.route, S.under).tab === "topics";
-    // 開いた済みは、話題のタブを離れたら閉じる（?done= を足して読むのをやめる）
-    if (!topicsBase && S.doneGroup !== null) {
-      S.doneGroup = null;
-      store.topicsDone(null);
-    }
     env.draw({
       route: S.route,
       base: baseOf(S.next || S.route, S.under),
@@ -667,7 +664,7 @@ export function createApp(env) {
   function topicsOf(st) {
     const zone = st.status && typeof st.status.timeZone === "string" ? st.status.timeZone : null;
     const current = S.talkId !== null ? S.talkId : handChannel(st.topics);
-    const view = topicsView({ topics: st.topics, seen: st.seen, done: st.topicsDone, open: S.doneGroup, q: S.topicQ, others: S.othersOpen, current, zone, now: clock.now() });
+    const view = topicsView({ topics: st.topics, seen: st.seen, done: st.topicsDone, open: S.doneGroup, q: S.topicQ, others: S.othersOpen, current, running: st.running, zone, now: clock.now() });
     return { ...view, dev: !!(st.status && st.status.devMode === true) };
   }
 
