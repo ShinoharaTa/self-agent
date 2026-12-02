@@ -481,7 +481,7 @@ test("web n-shell: つなぎ直しの面は、タブも帯も出さない", () =
 
 test("web n-shell: 押して入る画面が出ている間、下の面とタブは inert", () => {
   // タブ: 帯（在れば）→ 面 → タブ。押して入る画面は無い
-  const plain = shellOf({ band: "再起動中です", route: tab("tasks"), base: tab("tasks") });
+  const plain = shellOf({ band: "再起動中です", route: tab("notices"), base: tab("notices") });
   const root = one(plain.tree as unknown);
   assert.deepEqual(classOf(root), ["n-shell"]);
   assert.deepEqual(root.children.map((c) => (typeof c === "string" ? c : classOf(c)[0])), ["n-band", "n-main", "n-tabs"]);
@@ -491,8 +491,8 @@ test("web n-shell: 押して入る画面が出ている間、下の面とタブ�
   assert.equal(find(root, "n-tabs")[0]?.props.inert, false);
   assert.deepEqual(byType(root, "section").filter((s) => s.props.role === "dialog"), []);
   // 面の題は下のタブの名前、中身は仮の面
-  assert.equal(textOf(find(main, "n-view-title")), "タスク");
-  assert.deepEqual(find(root, "n-tab").map((b) => b.props["aria-current"] ?? null), [null, null, null, "page", null]);
+  assert.equal(textOf(find(main, "n-view-title")), "通知");
+  assert.deepEqual(find(root, "n-tab").map((b) => b.props["aria-current"] ?? null), [null, null, null, null, "page"]);
   assert.equal(textOf(find(main, "n-soon-text")), "この画面は準備中です。");
   assert.deepEqual(find(main, "n-soon-link").map((a) => [a.type, a.props.href, textOf(a)]), [["a", "/", "今までの画面を開く"]]);
   assert.deepEqual(find(main, "n-soon-btn").map((b) => [b.type, b.props.type, textOf(b)]), [["button", "button", "設定"]]);
@@ -851,7 +851,7 @@ test("n-conv: 「↓ 新しい返事」は below の時だけ箱の後ろに出�
   press(find(bare, "n-view-body")[0], "onScroll", {});
 });
 
-test("n-shell: 会話のタブは会話の面、ほかの 4 つは準備中のまま", () => {
+test("n-shell: 会話のタブは会話の面、タスクのタブはタスクの面、ほかの 3 つは準備中のまま", () => {
   const talk = ready({ rows: [{ key: 1, kind: "ai", blocks: [], end: null, refs: [{ id: "7", title: "庭", meta: "" }] }] });
   const s = shellOf({ talk });
   const main = find(s.tree, "n-main")[0] as El;
@@ -874,8 +874,14 @@ test("n-shell: 会話のタブは会話の面、ほかの 4 つは準備中の�
   const bare = find(shellOf({ talk: null }).tree, "n-main");
   assert.equal(textOf(find(bare, "n-view-title")), "会話");
   assert.equal(textOf(find(bare, "n-conv-msg")), "読み込み中");
-  // ほかの 4 つのタブは talk を渡しても準備中のまま
-  for (const id of MAIN.filter((x) => x !== "talk")) {
+  // タスクのタブはタスクの面（talk を渡しても会話は出さない。tasks が無ければ読み込み中）
+  const tm = find(shellOf({ route: tab("tasks"), base: tab("tasks"), talk }).tree, "n-main");
+  assert.deepEqual(find(tm, "n-conv"), []);
+  assert.deepEqual(find(tm, "n-soon"), []);
+  assert.equal(textOf(find(tm, "n-view-title")), "タスク");
+  assert.equal(textOf(find(tm, "n-tasks-msg")), "読み込み中");
+  // ほかの 3 つのタブは talk を渡しても準備中のまま
+  for (const id of MAIN.filter((x) => x !== "talk" && x !== "tasks")) {
     const m = find(shellOf({ route: tab(id), base: tab(id), talk }).tree, "n-main");
     assert.deepEqual(find(m, "n-conv"), [], id);
     assert.equal(find(m, "n-soon").length, 1, id);
@@ -1085,7 +1091,7 @@ test("web n-shell: 部品は hook を使わず、画面の語に「！」と英�
   // 字を見るのは画面を描く物（c-lib.js を読む n-*.js = 部品と入口）。計算とデータ層（n-calc・n-text・n-store）は画面の語を持たない（正規表現の ` も読み違える）
   const DRAW = N_JS.filter((name) => /from "\.\/c-lib\.js"/.test(read(name)));
   assert.deepEqual(DRAW.filter((name) => ["n-calc.js", "n-text.js", "n-store.js", "n-boot.js", "n-route.js", "n-pref.js"].includes(name)), []);
-  for (const name of ["n-app.js", "n-tabs.js", "n-view.js", "n-pick.js", "n-look.js", "n-band.js", "n-gate.js", "n-soon.js", "n-shell.js", "n-icon.js", "n-conv.js"]) assert.ok(DRAW.includes(name), name);
+  for (const name of ["n-app.js", "n-tabs.js", "n-view.js", "n-pick.js", "n-look.js", "n-band.js", "n-gate.js", "n-soon.js", "n-shell.js", "n-icon.js", "n-conv.js", "n-tasks.js"]) assert.ok(DRAW.includes(name), name);
   for (const name of DRAW) {
     const js = read(name);
     for (const text of literalTexts(js)) {
