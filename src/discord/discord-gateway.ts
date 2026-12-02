@@ -34,6 +34,7 @@ import {
   toModal,
   toModalInteraction,
   toPayload,
+  toReplyPayload,
   toSelectInteraction,
 } from "./convert.ts";
 import {
@@ -324,17 +325,9 @@ export class DiscordGateway implements Gateway {
 
   async sendMessage(channelId: string, message: OutgoingMessage): Promise<string> {
     const channel = await this.sendableChannel(channelId);
-    const payload = toPayload(message);
-    // 返信先が消えていても投稿する
+    // 返信の形（鳴らすか・返信先が消えていても投稿する）は toReplyPayload
     const sent = await channel.send(
-      message.replyToId === undefined
-        ? payload
-        : {
-            ...payload,
-            // 返信先の人（確認の投稿を出した Bot 自身など）も鳴らさない
-            allowedMentions: { ...payload.allowedMentions, repliedUser: false },
-            reply: { messageReference: message.replyToId, failIfNotExists: false },
-          },
+      message.replyToId === undefined ? toPayload(message) : toReplyPayload({ ...message, replyToId: message.replyToId }),
     );
     return sent.id;
   }

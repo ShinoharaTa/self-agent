@@ -124,7 +124,7 @@ export type HandlerDeps = {
    */
   prepareImages?: (source: AttachmentSource, images: readonly IncomingImage[]) => Promise<PreparedImages>;
   /** Web UI のためのターンの記録（Web UI が有効なときだけ渡す）。無ければ書かない。渡したときだけ、#inbox・#tasks のターンでも手順を集める */
-  history?: Pick<HistoryStore, "add">;
+  history?: Pick<HistoryStore, "add"> & Partial<Pick<HistoryStore, "list">>;
   /** チャンネルの持ち主の Bot が Discord に接続しているか（personas.ts の PersonaRouter.ownerConnected）。Web からの発言の前に見る。省略は接続している扱い */
   ownerConnected?: (channelId: string) => boolean;
   /** 停止を始めたか（shutdown.ts の stopping）。Web からの発言の echo の前とキューに入れる前に見る。省略は停止していない扱い */
@@ -306,8 +306,11 @@ export function createHandler(deps: HandlerDeps): Handler {
    * 中断（controller）はセッションのチャンネルのターンだけ
    */
   const running = new Map<string, RunningEntry>();
-  /** 最後のターンが失敗で終わったセッションのチャンネルの、そのターンの依頼（[もう一度送る]。プロセス内。次の依頼を入れたら消す） */
-  const failedRequests = new Map<string, TurnRequest>();
+  /**
+   * 最後のターンが失敗で終わったセッションのチャンネルの、そのターンの依頼と失敗の返事の行の id（[もう一度送る]。プロセス内。次の依頼を入れたら消す）。
+   * rowId は history が無い・書けなければ undefined
+   */
+  const failedRequests = new Map<string, { request: TurnRequest; rowId: number | undefined }>();
   /** 積んだが、まだ始まっていない発言のターンの数（key は channelId。0 になったら消す） */
   const queued = new Map<string, number>();
   const unqueue = (channelId: string): void => {
@@ -460,10 +463,10 @@ export function createHandler(deps: HandlerDeps): Handler {
 
     const finished = result;
     // 返事の行は返信の後に書く（text は REVIVED_NOTE を付ける前の返信の本文）
-    const recordReply = (text: string, withButtons = false): void => {
+    const recordReply = (text: string, withButtons = false): number | undefined => {
       const outcome = storedOutcome(turnOutcome(finished));
       const durationMs = finished.ok ? finished.durationMs : now().getTime() - startedAt;
-      recordHistory(
+      const rowId = recordHistory(
         history,
         {
           guildId,
@@ -480,7 +483,7 @@ export function createHandler(deps: HandlerDeps): Handler {
         log,
       );
       // 統括のまとめは話題（セッションのチャンネル）のターンだけ。返信・history・ターンの結果は変えない
-      if (kind !== "session" || deps.onTurnEnd === undefined) return;
+      if (kind !== "session" || deps.onTurnEnd === undefined) return rowId;
       try {
         deps.onTurnEnd({
           guildId,
@@ -489,12 +492,13 @@ export function createHandler(deps: HandlerDeps): Handler {
           outcome,
           ...(request.via === undefined ? {} : { via: request.via }),
           byRightHand: current?.origin === "inbox",
-          // Discord のオーナーの発言への返信で返した（ボタン付きの 1 通（上限・失敗）は返信にしない）
+          // Discord のオーナーの発言への返信で返した（上限の 1 通は返信にしない）
           pinged: request.source === "discord" && request.replyToId !== undefined && !withButtons,
         });
       } catch {
         log("まとめの受け付けに失敗しました");
       }
+      return rowId;
     };
 
     if (result.ok) {
@@ -519,14 +523,14 @@ export function createHandler(deps: HandlerDeps): Handler {
     }
     // sdk-runner は result の失敗を subtype から書き始める
     if (!result.errorMessage.startsWith(MAX_TURNS_ERROR_PREFIX)) {
-      // セッションのチャンネルだけ [もう一度送る] を付け（[続ける] と同じく返信にしない）、その依頼を覚えておく
+      // セッションのチャンネルだけ [もう一度送る] を付け（今までどおり発言への返信で、返信先を鳴らす）、その依頼と返事の行を覚えておく
       if (kind === "session") {
-        failedRequests.set(channelId, request);
         await replyWithButtons(request, {
           text: FAILURE_REPLY,
           components: [{ kind: "buttons", buttons: [resendTurnButton(channelId)] }],
+          ...(request.replyToId === undefined ? {} : { replyToId: request.replyToId, pingReply: true }),
         });
-        recordReply(FAILURE_REPLY, true);
+        failedRequests.set(channelId, { request, rowId: recordReply(FAILURE_REPLY) });
         return;
       }
       await reply(request, FAILURE_REPLY);
@@ -569,6 +573,14 @@ export function createHandler(deps: HandlerDeps): Handler {
       `画像を受け取りました（渡す ${prepared.images.length} 枚・大きすぎ ${prepared.tooLarge} 枚・取得失敗 ${prepared.failed} 枚）`,
     );
     return prepared;
+  };
+
+  /** rowId が、そのチャンネルの知らせ以外の最後の行か。history が読めなければ（Web UI が無効）見ない */
+  const isLatestRow = (channelId: string, rowId: number | undefined): boolean => {
+    if (history?.list === undefined) return true;
+    if (rowId === undefined) return false;
+    const rows = history.list(channelId, { limit: 50 }).filter((row) => row.kind !== "notice");
+    return rows.at(-1)?.id === rowId;
   };
 
   /** 受け付けた依頼をキューに入れる（発言と [続ける] で共通） */
@@ -661,12 +673,15 @@ export function createHandler(deps: HandlerDeps): Handler {
     },
     resendTurn: (guildId, channelId, at) => {
       const failed = failedRequests.get(channelId);
-      if (resolveChannel(guildId, channelId) !== "session" || failed === undefined || failed.guildId !== guildId) {
+      if (resolveChannel(guildId, channelId) !== "session" || failed === undefined || failed.request.guildId !== guildId) {
         return { result: "not_failed" };
       }
-      if (running.has(channelId) || queued.has(channelId)) return { result: "running" };
+      // /renew・/close の要約のターンも同じキューに入る（実行中はどれも running）
+      if (running.has(channelId) || queued.has(channelId) || queue.has(channelId)) return { result: "running" };
+      // 失敗の返事の後に区切り（/renew・/close・場所の付け替え）や別の行が来ていれば、古い依頼は送り直さない（知らせの行は見ない）
+      if (!isLatestRow(channelId, failed.rowId)) return { result: "not_failed" };
       // owner の行は submit で書き直す（Web の発言の行の id は持ち越さない）
-      const { historyId: _, ...rest } = failed;
+      const { historyId: _, ...rest } = failed.request;
       const done = submit({ ...rest, at }).catch((error: unknown) => {
         log(`ターンの処理中にエラーが発生しました: ${describeError(error)}`);
       });

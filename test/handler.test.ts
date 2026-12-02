@@ -1398,9 +1398,12 @@ test("[もう一度送る]: セッションのチャンネルで失敗したら�
     {
       channelId: "topic-1",
       messageId: "posted-1",
+      // 今までどおり発言への返信で、返信先を鳴らす
       message: {
         text: FAILURE_REPLY,
         components: [{ kind: "buttons", buttons: [{ customId: "turn:resend:topic-1", label: "もう一度送る" }] }],
+        replyToId: "message-1",
+        pingReply: true,
       },
     },
   ]);
@@ -1480,6 +1483,24 @@ test("[もう一度送る]: 利用枠の上限で止まったときも付き、�
       ["web", "予算は", "posted-1"],
     ],
   );
+  assert.deepEqual(handler.resendTurn("guild-1", "topic-1", NOW), { result: "not_failed" });
+});
+
+test("[もう一度送る]: 失敗の後に /renew の区切り・場所の付け替えの区切りが来ていれば not_failed、同じキューで /renew・/close が走っている間は running。知らせの行は見ない", async (t) => {
+  const { topicSessions, history, handler, handle, queue } = setup(t, [CRASH], { history: true });
+  topicSessions.create(TOPIC);
+  await handle(message({ channelId: "topic-1" }));
+  // 知らせの行（付け替えの提案など）の後でも送れる
+  history.add({ guildId: "guild-1", channelId: "topic-1", kind: "notice", source: "system", text: "知らせ" });
+  // 同じキューで /renew が走っている間は running
+  const release = deferred();
+  const renew = queue.run("topic-1", () => release.promise);
+  assert.deepEqual(handler.resendTurn("guild-1", "topic-1", NOW), { result: "running" });
+  // /renew が区切りの行を書いて終わった後は、古い依頼を送り直さない
+  history.add({ guildId: "guild-1", channelId: "topic-1", kind: "divider", source: "system", text: "会話を新しくしました" });
+  release.resolve();
+  await renew;
+  await settle();
   assert.deepEqual(handler.resendTurn("guild-1", "topic-1", NOW), { result: "not_failed" });
 });
 
@@ -2222,9 +2243,9 @@ test("ターンの終わりの事象: #inbox・#tasks のターンと、ター�
   assert.deepEqual(events, []);
 });
 
-test("ターンの終わりの事象: 失敗・中断・手順の上限は 1 回ずつその終わり方で、時間は history と同じ。失敗・上限は返信にしない（ボタン付き）ので pinged は偽", async (t) => {
+test("ターンの終わりの事象: 失敗・中断・手順の上限は 1 回ずつその終わり方で、時間は history と同じ。上限は返信にしないので pinged は偽（失敗は [もう一度送る] 付きでも返信なので真）", async (t) => {
   const cases: Array<{ label: string; result: RunResult | Error; outcome: TurnEndEvent["outcome"]; pinged: boolean }> = [
-    { label: "失敗", result: CRASH, outcome: "failed", pinged: false },
+    { label: "失敗", result: CRASH, outcome: "failed", pinged: true },
     { label: "中断", result: { ok: false, errorMessage: "aborted", sessionRecorded: false, toolCalls: 0 }, outcome: "aborted", pinged: true },
     {
       label: "手順の上限",
@@ -2296,6 +2317,8 @@ test("利用枠の上限で止まったターンは、返信・途中経過・hi
   assert.deepEqual(limited.posts.at(-1)!.message, {
     text: FAILURE_REPLY,
     components: [{ kind: "buttons", buttons: [resendTurnButton("topic-1")] }],
+    replyToId: "message-1",
+    pingReply: true,
   });
   assert.match(limited.edits.at(-1)!.message.text, /^止まりました（/);
   assert.deepEqual(limited.rows.filter((row) => row.kind === "agent").map((row) => row.outcome), ["failed"]);

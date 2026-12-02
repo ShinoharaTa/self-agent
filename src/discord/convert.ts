@@ -294,6 +294,19 @@ export function toPayload(message: OutgoingMessage) {
   };
 }
 
+/**
+ * sendMessage の返信の形（返信先が消えていても投稿する）。返信先の人（確認の投稿を出した Bot 自身など）は pingReply のときだけ鳴らす
+ * （send の返信と同じく鳴らしたい失敗の返事など）
+ */
+export function toReplyPayload(message: OutgoingMessage & { replyToId: string }) {
+  const payload = toPayload(message);
+  return {
+    ...payload,
+    allowedMentions: { ...payload.allowedMentions, repliedUser: message.pingReply === true },
+    reply: { messageReference: message.replyToId, failIfNotExists: false },
+  };
+}
+
 /** テキスト入力は Label で包む（ActionRow で包む形は Discord 側で非推奨） */
 export function toModal(modal: ModalDef): APIModalInteractionResponseCallbackData {
   return {
