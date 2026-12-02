@@ -33,7 +33,7 @@ Discord の 1 チャンネル（#inbox・#tasks と /new で作ったセッシ�
 | 新しい殻（入口 `/`） | `web-ui-v3.md` | #349 | 入れ替え済み |
 | Web UI の見た目の決まり（色・型・間隔・部品・動き・言葉・a11y） | `docs/design/WEB-UI-GUIDELINES.md` | #225 | 守る決まり |
 | Web UI の作り直しの準備（持ち越す物と白紙に戻す物・進め方の案・止める段） | `web-ui-rebuild.md` | #528 | 途中（方向 = 案 D・別の入口に作る。段は `web-ui-home.md`） |
-| 新しい入口（会話が家。スマホ 5 タブ・PC 3 本柱・色の組） | `web-ui-home.md` | #528・#539 | 途中 |
+| 新しい入口（会話が家。スマホ 5 タブ・PC 3 本柱・色の組） | `web-ui-home.md` | #528・#539 | 途中（入れ替え済み。PC の 3 本柱は後） |
 | 見た目の磨き（UI-1〜UI-12） | `web-ui-polish.md` | #225・#248 | 済み |
 | 部品での作り直し（Preact + htm をビルドなしで同梱） | `web-ui-components.md` | #349 | 途中 |
 | 流れの列（あなたの番・タスク・通知）と席（Deck 風） | `web-ui-deck.md` | #463 | 途中 |
@@ -52,7 +52,7 @@ Discord の 1 チャンネル（#inbox・#tasks と /new で作ったセッシ�
 - 作業ジョブは保留。ジョブ用の runner（PR-J4）は作らないので、`SELF_AGENT_JOBS=1` は設定エラーのまま。Web のジョブの画面（W8）も作らない
 - ゲストの `SELF_AGENT_GUEST_GUILD_IDS` は廃止。残っていれば設定エラー
 - 端末の Claude Code のリモコンには手をかけない（`cc:` のタブは部品にしない）。消す段（X1〜X5）は使う期間の後
-- Web UI は別の入口に作り直している（#528）。今の画面には段を足さない。新しい画面のファイルは `n-*`（止める段は `docs/plan/web-ui-rebuild.md` §8。サーバー側は進めてよい）
+- Web UI は新しい入口に入れ替えた（#528。`/` = `index.html` と `n-*`）。今の殻は `/static/v3.html`（`v3.html`）で、段を足さない（止める段は `docs/plan/web-ui-rebuild.md` §8。サーバー側は進めてよい）
 - 右腕の丸・重ねる枠・［広げる］は無い（#514 で消した）。古い設計書に残る記述は、頭の注記を先に読む
 
 ## コマンド
