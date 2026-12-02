@@ -44,6 +44,11 @@ export const DEFAULT_TITLE = "Claude Code";
 /** RC のリンクは claude.ai/code の https だけ渡す */
 const RC_HEAD = "https://claude.ai/code/";
 
+/** 確かめの［やめる］の印（出たら焦点を送る先） */
+export const TAKE_NO = '[data-k="take-no"]';
+/** 「端末を見る」を出す判定の状態（今の殻の takeover.js と同じ） */
+const PANE_STATES = ["idle", "running", "waiting"];
+
 /** 済んだ知らせ */
 export const takeDoneText = (title) => "「" + title + "」を取り込みました";
 /** 画面を離れている間の失敗の知らせ */
@@ -52,9 +57,9 @@ export const awayText = (title, error) => "「" + title + "」: " + error;
 const text = (v) => (typeof v === "string" && v !== "" ? v : null);
 const isObj = (v) => v !== null && typeof v === "object";
 
-/** 一覧の行の状態（cc: の行と、同じセッションの Claude Code のチャンネルの行。無い時は null） */
+/** 一覧の行の状態（cc: の行だけ。Claude Code のチャンネルの行・無い時は null） */
 export function rowStateOf(row) {
-  if (!isObj(row)) return null;
+  if (!isObj(row) || typeof row.id !== "string" || !row.id.startsWith("cc:")) return null;
   if (row.mark === "running") return "running";
   if (row.mark === "turn") return "waiting";
   return "idle";
@@ -120,7 +125,8 @@ function takeOf(raw, kind, plain) {
 
 /**
  * 生の状態 → 画面の形（c-term.js の termView と同じ決まりに、確かめの 1 枚 confirm と今の殻へのリンク old を足した物）。
- * raw: { title, place, rowState, activity, check（null か判定の応答）, checking, failed, phase（idle・proposing・asking・taking・lost）, error, ask（確かめの文）, old（今の殻の道） }
+ * raw: { title, place, rowState, activity, pane（「端末を見る」を出すか）, check（null か判定の応答）, checking, failed, phase（idle・proposing・asking・taking・lost）, error, ask（確かめの文）, old（今の殻の道） }。
+ * 「端末を見る」は今の殻の同じ札へのリンク（old）で、pane の時だけ出し、進めている間は押せない（c-term.js と同じ）
  */
 export function takeView(raw) {
   const check = raw.failed === true || !isObj(raw.check) ? null : raw.check;
@@ -140,7 +146,7 @@ export function takeView(raw) {
     note,
     take: takeOf(raw, kind, plain),
     confirm: kind === "ready" && raw.phase === "asking" ? { target: raw.title, body: typeof raw.ask === "string" ? raw.ask : "" } : null,
-    old: text(raw.old),
+    old: raw.pane === true && text(raw.old) !== null ? { href: raw.old, disabled: kind === "taking", reason: kind === "taking" ? TAKE_TEXT.taking : null } : null,
     rcUrl: check && typeof check.rcUrl === "string" && check.rcUrl.startsWith(RC_HEAD) ? check.rcUrl : null,
     recheck: kind === "blocked" || kind === "lost",
   };
@@ -290,6 +296,7 @@ export function createTake(env) {
     e.takeover = res.id;
     e.ask = typeof res.text === "string" ? res.text : "";
     env.changed();
+    if (typeof env.asked === "function") env.asked();
   }
 
   /** 確かめをやめた（結果は捨てる。失敗しても知らせない。行は 10 分で失効する） */
@@ -334,8 +341,17 @@ export function createTake(env) {
     e.timers = LOST_RECHECK_MS.map((ms) => clock.set(() => load(e), ms));
   }
 
-  /** 済んだ: 1 件を消し、配線に渡す（画面が出ていれば出来た話題の会話を開き、離れていれば知らせる） */
+  /**
+   * 済んだ: 1 件を消し、配線に渡す（画面が出ていれば出来た話題の会話を開き、離れていれば知らせる）。
+   * 行き先が ch:<数字> でなければ開けないので、済んだ字を画面の 1 行に置いて（離れていれば知らせて）今の判定を読み直す
+   */
   function done(e, tabId) {
+    if (channelOf(tabId) === null) {
+      toIdle(e, null);
+      fail(e, takeDoneText(e.title));
+      load(e, false, true);
+      return;
+    }
     stopTimers(e);
     e.phase = "idle";
     e.takeover = null;
@@ -370,6 +386,7 @@ export function createTake(env) {
       const check = e.check;
       e.title = (isObj(row) && text(row.title)) || (check && text(check.title)) || DEFAULT_TITLE;
       return {
+        pane: isObj(row) || (check !== null && PANE_STATES.includes(check.state)),
         title: e.title,
         place: place ?? takePlace(null, check),
         rowState,

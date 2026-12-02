@@ -41,7 +41,7 @@ import { COLOR_KEY, THEME_KEY, colorOf, rootAttrs, themeOf } from "./n-pref.js";
 import { baseOf, hashOf, oldHref, parseRoute } from "./n-route.js";
 import { DRAFTS_KEY, composeView, draftCount, readDrafts, restoreDraft, sendGate, sendKey, sendNote, writeDrafts } from "./n-send.js";
 import { START_EMPTY, START_GENERAL, START_TURN_FAILED, modelsOf, startBody, startFailure, startView } from "./n-start.js";
-import { activityText, createTake, takeDoneText, takePlace, takeView } from "./n-take.js";
+import { TAKE_NO, activityText, createTake, takeDoneText, takePlace, takeView } from "./n-take.js";
 import { talkView } from "./n-talk.js";
 import { DONE_MORE, DONE_SHOWN, RESULT_MS, doneText, placeOf, skipText, stopText, taskNote, tasksView } from "./n-task.js";
 import { zoned } from "./n-time.js";
@@ -61,6 +61,7 @@ export const LIVE_TICK_MS = 1000;
  * refocus は焦点が失われている時だけ、"input" なら入力欄（無ければ題）・ほかは題へ送る。inInput は今 焦点が入力欄に在るか。
  * view は見えている所の { height, width, top, scale }（無ければ null）、fit は viewFit の答えを根に書く（null なら全部 外す）、pin はずらされたページを上へ戻す。
  * focusSel(sel, lost) は下のタブの面の中で sel に当たる最初の要素へ焦点を送る（無ければ何もしない。lost が真なら焦点が失われている時だけ））。
+ * focusPushSel(sel) は押して入る画面の中で sel に当たる最初の要素へ焦点を送る（取り込みの確かめの［やめる］）。
  * 返す口は start・on・routeChanged・keyDown(key, composing)・kept(key)・shown・schemeChanged・resized・viewport（n-app.js がイベントにつなぐ）
  */
 export function createApp(env) {
@@ -185,6 +186,8 @@ export function createApp(env) {
     store,
     clock,
     changed: () => draw(),
+    // 確かめの 1 枚が出たら［やめる］へ（今の殻の確認と同じく、危険な操作は Enter で進めない）
+    asked: () => page.focusPushSel(TAKE_NO),
     shown: (id) => takeOpen() && S.route.id === id,
     done: takeDone,
     away(text) {

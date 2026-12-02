@@ -46,7 +46,7 @@ test("n-topic・n-turn: cc: の行の行き先はこの入口の取り込み", (
 
 // ===== 形 =====
 
-const raw = (o: Obj = {}): Obj => ({ title: "家計簿の直し", place: "kakeibo", rowState: "idle", activity: "11/28(土) 14:04", check: READY, checking: false, failed: false, phase: "idle", error: null, ask: "", old: "/#/cc/" + SID, ...o });
+const raw = (o: Obj = {}): Obj => ({ title: "家計簿の直し", place: "kakeibo", rowState: "idle", activity: "11/28(土) 14:04", check: READY, checking: false, failed: false, phase: "idle", error: null, ask: "", pane: true, old: "/#/cc/" + SID, ...o });
 
 test("n-take: 形は今の殻の札と同じ決まり（読んでいる・取り込める・断り・読めない・進めている・結果が分からない・確かめ）", () => {
   const ready = K.takeView(raw());
@@ -69,8 +69,19 @@ test("n-take: 形は今の殻の札と同じ決まり（読んでいる・取り
   assert.equal(asking.take.disabled, true);
   const taking = K.takeView(raw({ phase: "taking", error: "前の失敗" }));
   assert.deepEqual([taking.kind, taking.note.text, taking.take.busy, taking.confirm], ["taking", K.TAKE_TEXT.taking, true, null]);
+  assert.deepEqual(taking.old, { href: "/#/cc/" + SID, disabled: true, reason: K.TAKE_TEXT.taking });
+  assert.deepEqual(ready.old, { href: "/#/cc/" + SID, disabled: false, reason: null });
+  assert.equal(K.takeView(raw({ pane: false })).old, null);
   const lost = K.takeView(raw({ phase: "lost" }));
   assert.deepEqual([lost.kind, lost.note.tone, lost.recheck], ["lost", "error", true]);
+});
+
+test("n-take: 行の状態は cc: の行だけ（チャンネルの行・無い時は null）", () => {
+  assert.equal(K.rowStateOf(ROW), "idle");
+  assert.equal(K.rowStateOf({ ...ROW, mark: "running" }), "running");
+  assert.equal(K.rowStateOf({ ...ROW, mark: "turn" }), "waiting");
+  assert.equal(K.rowStateOf({ ...ROW, id: "ch:5", mark: "running" }), null);
+  assert.equal(K.rowStateOf(null), null);
 });
 
 test("n-take: 失敗の字は 応答の text → /setup 前 → 決めた字。場所の字は今の殻の placeText と同じ", () => {
@@ -115,16 +126,18 @@ test("n-takeover: 札・下の文・確かめの 1 枚・リンクを描き、�
   assert.equal(textOf(find(failed, "n-new-err")), K.TAKE_TEXT.checkFailed);
   click(find(failed, "n-card-btn")[0] as El);
   assert.equal(calls.at(-1), "recheck");
+  const busyLink = find(expand(Take({ view: K.takeView(raw({ phase: "taking" })), on })), "n-take-link")[0] as El;
+  assert.deepEqual([busyLink.props.href, busyLink.props["aria-disabled"]], [undefined, "true"]);
   const taking = expand(TakeFoot({ view: K.takeView(raw({ phase: "taking" })), on }));
   assert.equal(textOf(find(taking, "n-new-go")), K.TAKE_TEXT.taking);
 });
 
 // ===== 配線 =====
 
-function boot(hash: string, o: { mark?: { n: number; under?: unknown } | null } = {}) {
+function boot(hash: string, o: { mark?: { n: number; under?: unknown } | null; topics?: Obj; check?: Obj } = {}) {
   const f = fakeEnv({ hash, mark: o.mark ?? null });
-  f.http.routes.set("/api/topics", { status: 200, body: TOPICS });
-  f.http.routes.set(CHECK, (_p: string, body: unknown) => (body === null ? { status: 200, body: READY } : { status: 201, body: { id: 5, text: "家計簿の直し を取り込みます。" } }));
+  f.http.routes.set("/api/topics", { status: 200, body: o.topics ?? TOPICS });
+  f.http.routes.set(CHECK, (_p: string, body: unknown) => (body === null ? { status: 200, body: o.check ?? READY } : { status: 201, body: { id: 5, text: "家計簿の直し を取り込みます。" } }));
   f.http.routes.set("/api/cc/takeovers/5/confirm", { status: 200, body: { ok: true, id: "ch:77", text: "取り込みました" } });
   f.http.routes.set("/api/cc/takeovers/5/cancel", { status: 200, body: { ok: true } });
   const app = createApp(f.env);
@@ -162,6 +175,7 @@ test("n-run: #/cc/<id> を開くと判定を読み、［取り込む］→ 確�
   await flush();
   v = t.last().take;
   assert.deepEqual(v.confirm, { target: "家計簿の直し", body: "家計簿の直し を取り込みます。" });
+  assert.equal(t.log.at(-1), "focusPushSel " + K.TAKE_NO, "確かめが出たら［やめる］へ");
   assert.equal(v.take.disabled, true);
   t.last().on.takeOk();
   assert.equal(t.last().take.kind, "taking");
@@ -236,4 +250,31 @@ test("n-run: 結果が分からない時は決めた間で読み直し、済ん�
   await u.clock.advance(1500);
   assert.equal(u.nav.replaces.filter((r) => r.hash === "#/ch/88").length, 0);
   assert.equal(u.last().topics.startNote, "「家計簿の直し」を取り込みました");
+});
+
+test("n-run: 進めた応答の行き先が ch:<数字> でなければ、済んだ字を画面に 1 行出して判定を読み直す（確かめています で止まらない）", async () => {
+  const t = boot("#/cc/" + SID, { mark: UNDER });
+  await flush();
+  t.http.routes.set("/api/cc/takeovers/5/confirm", { status: 200, body: { ok: true, id: "x:1", text: "" } });
+  t.last().on.takeGo();
+  await flush();
+  t.last().on.takeOk();
+  await flush();
+  const v = t.last().take;
+  assert.deepEqual([v.kind, v.note.tone, v.note.text], ["ready", "error", "「家計簿の直し」を取り込みました"]);
+  assert.equal(t.http.gets(CHECK), 2);
+  assert.equal(t.last().route.name, "take");
+});
+
+test("n-run: 「端末を見る」は行が在るか、判定の state が idle・running・waiting の時だけ", async () => {
+  const t = boot("#/cc/" + SID);
+  await flush();
+  assert.notEqual(t.last().take.old, null);
+  const noRow = { ...TOPICS, topics: [] };
+  const ended = boot("#/cc/" + SID, { topics: noRow, check: { ...READY, state: "ended" } });
+  await flush();
+  assert.equal(ended.last().take.old, null);
+  const idle = boot("#/cc/" + SID, { topics: noRow });
+  await flush();
+  assert.notEqual(idle.last().take.old, null);
 });
