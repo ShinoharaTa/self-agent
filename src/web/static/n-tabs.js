@@ -4,8 +4,8 @@ import { html } from "./c-lib.js";
 import { MAIN } from "./n-calc.js";
 import { Icon } from "./n-icon.js";
 
-/** タブの数（1 以上の整数のときだけ。ほかは 0 = 出さない） */
-function countOf(badges, id) {
+/** タブの数（1 以上の整数のときだけ。ほかは 0 = 出さない。1024px 以上の左の柱の足元の数も同じ。§4.6 の N6a） */
+export function countOf(badges, id) {
   const b = badges && typeof badges === "object" ? badges[id] : null;
   const n = b && typeof b === "object" ? b.count : 0;
   return Number.isInteger(n) && n >= 1 ? n : 0;

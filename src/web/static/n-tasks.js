@@ -84,18 +84,18 @@ function remRow(r, call) {
   </li>`;
 }
 
-/** タスクのタブの面。view は tasksView の結果（無ければ読み込み中）、on = { done(id), reopen(id), skip(id), ask(id), keep(), stop(id), more() } */
-export function Tasks({ view, on }) {
+/** タスクのタブの面。view は tasksView の結果（無ければ読み込み中）、on = { done(id), reopen(id), skip(id), ask(id), keep(), stop(id), more() }、lead は頭の題の左（1024px 以上の「‹ 会話」。§4.6 の N6a） */
+export function Tasks({ view, on, lead }) {
   const v = view && typeof view === "object" ? view : { state: "wait" };
   const h = on || {};
   const call = (name, ...args) => {
     if (typeof h[name] === "function") h[name](...args);
   };
-  if (v.state !== "ready") return html`<${View} title="タスク"><div class="n-tasks"><p class="n-tasks-msg" aria-busy="true">読み込み中</p></div><//>`;
+  if (v.state !== "ready") return html`<${View} title="タスク" lead=${lead}><div class="n-tasks"><p class="n-tasks-msg" aria-busy="true">読み込み中</p></div><//>`;
   const groups = Array.isArray(v.groups) ? v.groups : [];
   const done = Array.isArray(v.done) ? v.done : [];
   const rems = Array.isArray(v.reminders) ? v.reminders : null;
-  return html`<${View} title="タスク">
+  return html`<${View} title="タスク" lead=${lead}>
     <div class="n-tasks">
       ${groups.map((g) => html`<section key=${g.key} class="n-tasks-sec">${head(g.label, g.rows.filter((r) => r.ghost !== true).length)}<ul class="n-tasks-list">${g.rows.map((r) => taskRow(r, call))}</ul></section>`)}
       ${v.open === true && groups.length === 0 ? html`<p class="n-tasks-msg">やる事は残っていません。</p>` : null}

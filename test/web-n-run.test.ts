@@ -18,12 +18,13 @@ type App = {
   start(): boolean;
   on: Record<string, (...args: any[]) => any>;
   routeChanged(): void;
-  keyDown(key: string, composing?: boolean): boolean;
+  keyDown(key: string, composing?: boolean, mod?: boolean): boolean;
   kept(key: string | null): void;
   shown(): void;
   schemeChanged(): void;
   resized(): void;
   viewport(): void;
+  widened(): void;
 };
 // 素の JS で型が無いので、URL を変数にして型の解決を避ける（test/web-vendor.test.ts と同じ）
 const load = async (name: string): Promise<Obj> => (await import(new URL(`../src/web/static/${name}`, import.meta.url).href)) as Obj;
@@ -36,7 +37,7 @@ const tab = (name: string, id: string | null = null): Obj => ({ kind: "tab", tab
 const push = (name: string, id: string | null = null): Obj => ({ kind: "push", name, id });
 
 /** 偽の env で createApp を作り、start する */
-function boot(o: { hash?: string; mark?: Mark; kept?: Record<string, string>; visible?: boolean; touch?: boolean } = {}, routes: Record<string, unknown> = {}) {
+function boot(o: { hash?: string; mark?: Mark; kept?: Record<string, string>; visible?: boolean; touch?: boolean; wide?: boolean } = {}, routes: Record<string, unknown> = {}) {
   const f = fakeEnv(o);
   for (const [path, r] of Object.entries(routes)) f.http.routes.set(path, r as never);
   const app = createApp(f.env);
@@ -3487,4 +3488,88 @@ test("n-run: 表に戻った時、保留の残りのカードが出ていれば 
   t.page.shown = true;
   t.app.shown();
   assert.equal(ticks(t).length, 1);
+});
+
+test("n-run: 1024px 以上（§4.6 の N6a）は 話題・あなたの番をいつも渡し、真ん中は会話・タスク・通知。Esc と「‹ 会話」で会話へ、Ctrl+K は探す欄へ、幅を跨いでも同じ会話", async () => {
+  const w = talkWorld();
+  // #/topics で開いた PC: 真ん中は右腕の会話、左右の面も渡る。話題の印のために running も読む
+  const t = boot({ hash: "#/topics", wide: true }, w.routes);
+  await flush();
+  let p = t.last();
+  assert.equal(p.wide, true);
+  assert.deepEqual(p.route, tab("topics"));
+  assert.deepEqual(p.base, tab("talk"));
+  assert.equal(p.talk.id, HAND);
+  assert.equal(p.topics.state, "ready");
+  assert.ok(p.turn !== null);
+  assert.ok(t.http.gets("/api/running") >= 1);
+  // 左の行で会話を開く: 履歴に積み、真ん中がその会話
+  p.on.open("5");
+  assert.deepEqual(t.nav.pushes.at(-1), { mark: null, hash: "#/ch/5" });
+  await flush();
+  p = t.last();
+  assert.equal(p.talk.id, "5");
+  assert.ok(p.topics !== null && p.turn !== null);
+  // 足元のタスク: 真ん中がタスク（会話は描かない）、左右は残る
+  p.on.tab("tasks");
+  p = t.last();
+  assert.deepEqual(p.base, tab("tasks"));
+  assert.equal(p.talk, null);
+  assert.ok(p.tasks !== null && p.topics !== null && p.turn !== null);
+  // Esc で会話へ（タブと同じく置き換える）。焦点が失われていれば入力欄へ
+  t.page.lost = true;
+  let from = t.log.length;
+  assert.equal(t.app.keyDown("Escape", false, false), true);
+  assert.deepEqual(t.nav.replaces.at(-1), { mark: null, hash: "#/ch/5" });
+  assert.equal(t.last().talk.id, "5");
+  assert.ok(t.log.slice(from).includes("refocus input"));
+  // 会話の真ん中では Esc を聞かない
+  assert.equal(t.app.keyDown("Escape", false, false), false);
+  // 通知から「‹ 会話」
+  t.last().on.tab("notices");
+  assert.deepEqual(t.last().base, tab("notices"));
+  t.last().on.talkBack();
+  assert.deepEqual(t.last().base, tab("talk", "5"));
+  // 会話の真ん中の talkBack は何もしない
+  const drawn = t.draws.length;
+  t.last().on.talkBack();
+  assert.equal(t.draws.length, drawn);
+  // Ctrl+K（⌘K）は左の探す欄へ。変換中・修飾なし・押して入る画面の間は聞かない
+  from = t.log.length;
+  assert.equal(t.app.keyDown("k", false, true), true);
+  assert.equal(t.app.keyDown("K", false, true), true);
+  assert.equal(t.app.keyDown("k", true, true), false);
+  assert.equal(t.app.keyDown("k", false, false), false);
+  assert.deepEqual(t.log.slice(from).filter((l) => l === "focusFind"), ["focusFind", "focusFind"]);
+  t.last().on.look();
+  assert.equal(t.app.keyDown("k", false, true), false);
+  assert.equal(t.app.keyDown("Escape", false, false), true);
+  t.app.routeChanged();
+  t.last().on.gone();
+  // 幅を跨ぐ: 経路は替えず、同じ会話のまま。スマホの形では話題・あなたの番を渡さず、Ctrl+K も聞かない
+  t.page.widening = false;
+  const moves = [t.nav.replaces.length, t.nav.pushes.length].join();
+  t.app.widened();
+  p = t.last();
+  assert.equal(p.wide, false);
+  assert.deepEqual(p.base, tab("talk", "5"));
+  assert.equal(p.talk.id, "5");
+  assert.equal(p.topics, null);
+  assert.equal(p.turn, null);
+  assert.equal(t.app.keyDown("k", false, true), false);
+  assert.equal([t.nav.replaces.length, t.nav.pushes.length].join(), moves);
+  // スマホで話題のタブ → PC へ: 真ん中は最後に開いていた会話
+  p.on.tab("topics");
+  assert.deepEqual(t.last().base, tab("topics"));
+  assert.equal(t.last().talk, null);
+  t.page.widening = true;
+  t.app.widened();
+  p = t.last();
+  assert.deepEqual(p.route, tab("topics"));
+  assert.deepEqual(p.base, tab("talk", "5"));
+  assert.equal(p.talk.id, "5");
+  // 同じ幅の知らせは何もしない
+  const drawn2 = t.draws.length;
+  t.app.widened();
+  assert.equal(t.draws.length, drawn2);
 });

@@ -1,5 +1,7 @@
 // 新しい入口の組み立て（docs/plan/web-ui-home.md §4.5 の N0b）: 帯 → 下のタブの面 → 下のタブ → 押して入る画面。組むだけで、状態は入口（n-app.js）が持つ。
 // 会話のタブは会話の面（Conv。§4.6 の N1a-4）、話題のタブは話題の面（Topics。§4.6 の N2a）、タスクのタブはタスクの面（Tasks。§4.6 の N4a）、通知のタブは通知の面（Notices。§4.6 の N4b）、あなたの番のタブはあなたの番の面（Turns。§4.6 の N3a）。押して入る画面は設定（Look）と話題を始める（Start。§4.6 の N2b）と取り込み（Take。§4.6 の N2d）と「この話題」（Ops）と「場所を替える」（Place。どちらも §4.6 の N2c）。押して入る画面が出ている間、裏の面とタブは inert（焦点が行かない）
+// 1024px 以上（wide。§4.6 の N6a）は 3 本柱: 左 = 話題の面と足元の 通知・タスク、真ん中 = 会話・タスク・通知（タスク・通知は頭に「‹ 会話」）と押して入る画面、右 = あなたの番の面。下のタブは出さない。
+// 押して入る画面は真ん中の柱だけを覆い、出ている間は 3 本とも inert。右の柱の動いている札（N6b）は、あなたの番の面の下に足す
 import { html } from "./c-lib.js";
 import { Band } from "./n-band.js";
 import { Conv } from "./n-conv.js";
@@ -9,7 +11,8 @@ import { Start, StartFoot } from "./n-new.js";
 import { Notices } from "./n-notices.js";
 import { Ops, Place } from "./n-ops.js";
 import { PUSH_TITLE } from "./n-route.js";
-import { Tabs } from "./n-tabs.js";
+import { Icon } from "./n-icon.js";
+import { Tabs, countOf } from "./n-tabs.js";
 import { Take, TakeFoot } from "./n-takeover.js";
 import { Tasks } from "./n-tasks.js";
 import { Topics } from "./n-topics.js";
@@ -19,8 +22,14 @@ import { Push } from "./n-view.js";
 /** タブの面の題（あなたの番は、0 件でタブの名前が「次にやる事」でも同じ題） */
 export const TAB_TITLE = Object.freeze({ talk: "会話", topics: "話題", turn: "あなたの番", tasks: "タスク", notices: "通知" });
 
-/** 根のクラス（打っている間は下のタブを描かず、入力欄の帯が下の安全域を持つ。字をつないで作らない） */
-const ROOT = { plain: { class: "n-shell" }, typing: { class: "n-shell n-shell-typing" } };
+/** 根のクラス（打っている間は下のタブを描かず、入力欄の帯が下の安全域を持つ。1024px 以上は 3 本柱。字をつないで作らない） */
+const ROOT = { plain: { class: "n-shell" }, typing: { class: "n-shell n-shell-typing" }, wide: { class: "n-shell n-shell-wide" } };
+
+/** 左の柱の足元の行（通知・タスク。名前の後ろに数） */
+const FOOT = [
+  { id: "notices", label: "通知", icon: "bell" },
+  { id: "tasks", label: "タスク", icon: "task" },
+];
 
 /**
  * route は今の経路、base はその下に在るタブの経路（n-route.js の baseOf）、leaving は押して入る画面の出の最中、band は帯の字か null、
@@ -28,12 +37,13 @@ const ROOT = { plain: { class: "n-shell" }, typing: { class: "n-shell n-shell-ty
  * tasks はタスクの面の形（n-task.js の tasksView。タスクのタブの時だけ使う）、notices は通知の面の形（n-notice.js の noticesView。通知のタブの時だけ使う）、topics は話題の面の形（n-topic.js の topicsView に配線が dev を足した物。話題のタブの時だけ使う）、turn はあなたの番の面の形（n-turn.js の turnView。あなたの番のタブの時だけ使う）。
  * start は話題を始めるの形（n-start.js の startView。#/new の時だけ使う）。take は取り込みの形（n-take.js の takeView。#/cc/<id> の時だけ使う）。ops は「この話題」の形（n-op.js の opsView。#/ch/<id>/topic の時だけ使う）。place は「場所を替える」の形（n-place.js の placeView。#/ch/<id>/place の時だけ使う）。
  * typing が真なら打っている間（§4.6 の N1b-3。タッチが主の端末で入力欄に焦点が在る間）で、下のタブを描かない。
+ * wide が真なら 1024px 以上の 3 本柱（§4.6 の N6a）。base は真ん中のタブ（会話・タスク・通知）で、topics と turn はいつも渡る。タスク・通知の頭の「‹ 会話」は on.talkBack()、足元の行は tab(id)。
  * on = { tab(id), look(), back(), gone(), theme(id), color(id), reopen(), open(id), hand(), older(), end(), scroll(box), input(id, text), send(id), key(id, k) → boolean,
  * live(), goLive(id), stop(id), cont(id)（§4.6 の N1c）, card(name, ...args)（§4.6 の N1d）, taskDone(id), taskReopen(id), remSkip(id), remAsk(id), remKeep(), remStop(id), taskMore()（§4.6 の N4a）, noteAct(id)（§4.6 の N4b）,
  * topicFind(text), topicDone(key), topicOthers()（§4.6 の N2a。行は open(id)・右腕は hand()・［設定］は look()）, start(place?), startPlace(id), startModel(id), startInput(text), startSubmit()（§4.6 の N2b）,
  * takeGo(), takeOk(), takeNo(), takeRecheck()（§4.6 の N2d）, more(), moreOff(), moreGo(key), opAct(key), opKeep(), opYes(key), opMode(id), placePick(id), placeKeep(), placeYes(id)（§4.6 の N2c） }
  */
-export function Shell({ route, base, leaving, band, gate, pref, badges, talk, tasks, notices, topics, turn, start, take, ops, place, typing, on }) {
+export function Shell({ route, base, leaving, band, gate, pref, badges, talk, tasks, notices, topics, turn, start, take, ops, place, typing, wide, on }) {
   const h = on || {};
   const call = (name, ...args) => {
     if (typeof h[name] === "function") h[name](...args);
@@ -117,6 +127,37 @@ export function Shell({ route, base, leaving, band, gate, pref, badges, talk, ta
     : pushed && route.name === "place" && place
     ? html`<${Place} view=${place} on=${placeOn} />`
     : html`<p class="n-soon-text">この画面は準備中です。</p>`;
+  const turnsOn = { open: (id) => call("open", id), card: (id, name, ...args) => call("turnCard", id, name, ...args) };
+  const pushView = pushed
+    ? html`<${Push} title=${PUSH_TITLE[route.name]} leaving=${leaving === true} onBack=${() => call("back")} onGone=${() => call("gone")} foot=${isNew && start ? html`<${StartFoot} view=${start} />` : isTake ? html`<${TakeFoot} view=${take} on=${takeOn} />` : null}>${body}<//>`
+    : null;
+  if (wide === true) {
+    const back = html`<button type="button" class="n-col-back" onClick=${() => call("talkBack")}><${Icon} name="back" size="back" />会話</button>`;
+    return html`<div class=${ROOT.wide.class}>
+      <${Band} text=${band} />
+      <aside class="n-col n-col-l" aria-label="話題と通知・タスク" inert=${pushed}>
+        <${Topics} view=${topics} on=${topicsOn} />
+        <nav class="n-col-foot" aria-label="通知とタスク">
+          ${FOOT.map((f) => {
+            const n = countOf(badges, f.id);
+            return html`<button key=${f.id} type="button" class="n-col-go" aria-current=${tab === f.id ? "page" : undefined} aria-label=${n >= 1 ? `${f.label} ${n} 件` : undefined} onClick=${() => call("tab", f.id)}>
+              <${Icon} name=${f.icon} /><span class="n-col-gl">${f.label}</span>${n >= 1 ? html`<span class="n-col-c n-num">${n}</span>` : null}</button>`;
+          })}
+        </nav>
+      </aside>
+      <main class="n-main" inert=${pushed}>
+        ${tab === "tasks"
+          ? html`<${Tasks} view=${tasks} on=${tasksOn} lead=${back} />`
+          : tab === "notices"
+          ? html`<${Notices} view=${notices} on=${noticesOn} lead=${back} />`
+          : html`<${Conv} view=${talk} on=${talkOn} />`}
+      </main>
+      <aside class="n-col n-col-r" aria-label="あなたの番" inert=${pushed}>
+        <${Turns} view=${turn} on=${turnsOn} />
+      </aside>
+      ${pushView}
+    </div>`;
+  }
   return html`<div class=${hide ? ROOT.typing.class : ROOT.plain.class}>
     <${Band} text=${band} />
     <main class="n-main" inert=${pushed}>
@@ -128,11 +169,9 @@ export function Shell({ route, base, leaving, band, gate, pref, badges, talk, ta
         ? html`<${Notices} view=${notices} on=${noticesOn} />`
         : tab === "topics"
         ? html`<${Topics} view=${topics} on=${topicsOn} />`
-        : html`<${Turns} view=${turn} on=${{ open: (id) => call("open", id), card: (id, name, ...args) => call("turnCard", id, name, ...args) }} />`}
+        : html`<${Turns} view=${turn} on=${turnsOn} />`}
     </main>
     ${hide ? null : html`<${Tabs} current=${tab} badges=${badges} onTab=${(id) => call("tab", id)} inert=${pushed} />`}
-    ${pushed
-      ? html`<${Push} title=${PUSH_TITLE[route.name]} leaving=${leaving === true} onBack=${() => call("back")} onGone=${() => call("gone")} foot=${isNew && start ? html`<${StartFoot} view=${start} />` : isTake ? html`<${TakeFoot} view=${take} on=${takeOn} />` : null}>${body}<//>`
-      : null}
+    ${pushView}
   </div>`;
 }

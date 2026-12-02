@@ -216,11 +216,11 @@ test("n-compose: 木（label・textarea・［送る］・字数・知らせ）",
   assert.deepEqual(kidsOf(inner), ["n-compose-box"]);
   const box = find(tree, "n-compose-box")[0] as El;
   assert.deepEqual(kidsOf(box), ["n-vh", "n-compose-grow", "n-compose-send"]);
-  // label と textarea の for・id が合う。名前は「題 に送る」
+  // label と textarea の for・id が合い、id は会話ごと（1 画面に入力欄が 2 つ以上になる N6 の前の決まり）。名前は「題 に送る」
   const label = byType(box, "label")[0] as El;
   const ta = byType(box, "textarea")[0] as El;
-  assert.equal(label.props.for, "n-compose-ta");
-  assert.equal(ta.props.id, "n-compose-ta");
+  assert.equal(label.props.for, "n-compose-ta-5");
+  assert.equal(ta.props.id, "n-compose-ta-5");
   assert.equal(textOf(label), "月ごとの集計 に送る");
   assert.equal(byType(tree, "textarea").length, 1);
   // textarea は写しの包みの中。value を渡さない（制御しない）。写しの字（data-v）は部品が書かない

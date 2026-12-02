@@ -249,6 +249,8 @@ const NEXT_SHOTS: readonly string[] = [
   "phone-dark-next-strip-zero", "phone-dark-next-strip", "phone-dark-next-strip-scrolled", "phone-light-next-strip",
   // 会話の中のカード（§4.6 の N1d）: 種類ごとに明暗 1 組
   ...(["dark", "light"] as const).flatMap((theme) => ["permission", "question", "close", "move", "stop"].map((kind) => `phone-${theme}-next-card-${kind}`)),
+  // PC の 3 本柱（§4.6 の N6a）: 幅 1024・Ctrl+K・真ん中のタスク・真ん中の押して入る画面・明るい 1440（暗い 1440 は上の pc-dark-next-home）
+  "pc-dark-next-home-1024", "pc-dark-next-find", "pc-dark-next-tasks", "pc-dark-next-look", "pc-light-next-home",
 ];
 
 /** 押せる物の当たりの下限（px。指の端末 44・PC 36。docs/plan/web-ui-components.md §9 の K2） */
@@ -10321,11 +10323,60 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
       }
     }
 
-    if (wanted("pc-dark-next-home")) {
+    // PC の 3 本柱（§4.6 の N6a）: 左 = 話題、真ん中 = 会話・タスク・通知・押して入る画面、右 = あなたの番。下のタブは無い
+    /** 柱の今（3 本の箱・下のタブ・横のはみ出し・真ん中の題・押して入る画面・焦点・入力欄の id） */
+    const colsOf = (page: Page) =>
+      page.evaluate(() => {
+        const rect = (sel: string) => {
+          const r = document.querySelector(sel)?.getBoundingClientRect();
+          return r ? { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height } : null;
+        };
+        const body = document.querySelector(".n-main .n-view-body");
+        return {
+          wide: document.querySelector(".n-shell")?.classList.contains("n-shell-wide") ?? false,
+          left: rect(".n-shell > .n-col-l"),
+          main: rect(".n-shell > .n-main"),
+          right: rect(".n-shell > .n-col-r"),
+          push: rect(".n-push"),
+          tabs: document.querySelectorAll(".n-tabs").length,
+          view: document.documentElement.clientWidth,
+          viewH: document.documentElement.clientHeight,
+          scrollWidth: document.documentElement.scrollWidth,
+          body: body ? { scrollWidth: body.scrollWidth, clientWidth: body.clientWidth } : null,
+          title: document.querySelector(".n-main .n-view-title")?.textContent ?? null,
+          leftTitle: document.querySelector(".n-col-l .n-view-title")?.textContent ?? null,
+          rightTitle: document.querySelector(".n-col-r .n-view-title")?.textContent ?? null,
+          topicRows: document.querySelectorAll(".n-col-l .n-tp-row").length,
+          back: document.querySelectorAll(".n-main .n-col-back").length,
+          hash: location.hash,
+          focus: document.activeElement?.getAttribute("class") ?? null,
+          compose: document.querySelector(".n-main .n-compose-ta")?.id ?? null,
+        };
+      });
+    /** 3 本柱の形: 左 288・右 380・真ん中が残り（どれも窓の下端まで）・下のタブ無し・横にはみ出さない・左に話題・右にあなたの番 */
+    const colsProblems = (c: Awaited<ReturnType<typeof colsOf>>, where: string): string[] => {
+      const out: string[] = [];
+      if (!c.wide) out.push(`${where}: .n-shell-wide が付いていない`);
+      if (c.tabs !== 0) out.push(`${where}: 下のタブが在る`);
+      if (c.left === null || c.main === null || c.right === null) return [...out, `${where}: 柱が足りない`];
+      if (Math.abs(c.left.left) > 0.5 || Math.abs(c.left.width - 288) > 0.5) out.push(`${where}: 左の柱 ${Math.round(c.left.left)}+${c.left.width}（0+288 のはず）`);
+      if (Math.abs(c.right.right - c.view) > 0.5 || Math.abs(c.right.width - 380) > 0.5) out.push(`${where}: 右の柱 ${c.right.width}・右端 ${Math.round(c.right.right)}（380・${c.view} のはず）`);
+      if (Math.abs(c.main.left - c.left.right) > 0.5 || Math.abs(c.main.right - c.right.left) > 0.5) out.push(`${where}: 真ん中 ${Math.round(c.main.left)}〜${Math.round(c.main.right)} が左右の柱の間でない`);
+      for (const [name, r] of [["左", c.left], ["真ん中", c.main], ["右", c.right]] as const) {
+        if (Math.abs(r.bottom - c.viewH) > 0.5) out.push(`${where}: ${name}の柱の下端 ${Math.round(r.bottom)}（${c.viewH} のはず）`);
+      }
+      if (c.scrollWidth > c.view) out.push(`d ${where}: 横にはみ出す（${c.scrollWidth} > ${c.view}）`);
+      if (c.body !== null && c.body.scrollWidth > c.body.clientWidth) out.push(`d ${where}: 真ん中の箱が横にはみ出す（${c.body.scrollWidth} > ${c.body.clientWidth}）`);
+      if (c.leftTitle !== "話題" || c.topicRows < 1) out.push(`${where}: 左の柱が ${String(c.leftTitle)}・行 ${c.topicRows}（話題・1 以上のはず）`);
+      if (c.rightTitle !== "あなたの番") out.push(`${where}: 右の柱の題が ${String(c.rightTitle)}`);
+      return out;
+    };
+    const pcNames = ["pc-dark-next-home", "pc-dark-next-home-1024", "pc-dark-next-find", "pc-dark-next-tasks", "pc-dark-next-look"];
+    if (pcNames.some(wanted)) {
       const label = "next-pc-dark";
       const { ctx, page } = await contextFor("pc", "dark", label);
       try {
-        await step("next-home-pc", ["pc-dark-next-home"], async () => {
+        await step("next-home-pc", pcNames, async () => {
           const from = logLines.length;
           // 右腕の会話（8 通りの行 + 文の種類の返事）。表は PC の幅でふつうの表
           const problems: string[] = [];
@@ -10342,47 +10393,101 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
             problems.push(...(await viewProblems(page, "PC", null)));
             const pcConv = await convOf(page);
             if (pcConv.head === null || pcConv.head < 0) problems.push(`PC: 面の頭が画面の外（${String(pcConv.head)}）`);
-            const box = await page.evaluate(() => {
-              const r = document.querySelector(".n-shell")?.getBoundingClientRect();
-              return r ? { left: r.left, right: document.documentElement.clientWidth - r.right, width: r.width } : null;
-            });
-            if (box === null) problems.push(".n-shell が無い");
-            else {
-              if (box.width > 640) problems.push(`.n-shell の幅が ${box.width}`);
-              if (Math.abs(box.left - box.right) > 1) problems.push(`.n-shell の左右の空きが ${box.left}・${box.right}`);
-            }
+            const cols = await colsOf(page);
+            problems.push(...colsProblems(cols, "幅 1440"));
+            // 入力欄の id は会話ごと（N6 の前の決まり）
+            if (cols.compose === null || !/^n-compose-ta-\d+$/.test(cols.compose)) problems.push(`PC: 入力欄の id が ${String(cols.compose)}（n-compose-ta-<会話の id> のはず）`);
             if (problems.length === 0) await shot(page, "pc-dark-next-home");
+            // 幅 1024（3 本柱の下限）: 真ん中は 356。横にはみ出さない
+            await page.setViewportSize({ width: 1024, height: 768 });
+            await settled(page);
+            await toLastRow(page);
+            await settled(page);
+            const narrow = await colsOf(page);
+            problems.push(...colsProblems(narrow, "幅 1024"));
+            if (narrow.main !== null && Math.abs(narrow.main.width - 356) > 0.5) problems.push(`幅 1024: 真ん中の幅 ${narrow.main.width}（356 のはず）`);
+            if (problems.length === 0) await shot(page, "pc-dark-next-home-1024");
+            // 幅 1023 へ: スマホの形（下のタブ・柱無し）で同じ会話。読み直しても同じ。1024 へ戻すと柱に戻る（経路は替わらない）
+            const title = narrow.title;
+            const hash = narrow.hash;
+            await page.setViewportSize({ width: 1023, height: 768 });
+            await settled(page);
+            const phoneForm = await colsOf(page);
+            if (phoneForm.wide || phoneForm.tabs !== 1 || phoneForm.left !== null || phoneForm.right !== null) problems.push(`幅 1023: 柱の形のまま（wide ${String(phoneForm.wide)}・タブ ${phoneForm.tabs}）`);
+            if (phoneForm.title !== title || phoneForm.hash !== hash) problems.push(`幅 1023: 会話が ${String(phoneForm.title)}・${phoneForm.hash}（${String(title)}・${hash} のはず）`);
+            await page.reload({ waitUntil: "load" });
+            await settled(page);
+            const reread = await colsOf(page);
+            if (reread.title !== title || reread.hash !== hash) problems.push(`幅 1023 で読み直し: 会話が ${String(reread.title)}・${reread.hash}`);
+            await page.setViewportSize({ width: 1024, height: 768 });
+            await settled(page);
+            const back = await colsOf(page);
+            if (!back.wide || back.title !== title || back.hash !== hash) problems.push(`幅 1024 へ戻す: wide ${String(back.wide)}・会話 ${String(back.title)}・${back.hash}`);
           } finally {
             await off();
           }
-          // 幅 1280 で設定を開く（［設定］は話題のタブ）: 押して入る画面は柱の中（動きが終わった後に測る。動きの途中も外に描かれない事は overflow-x の計算値で見る）
+          await page.setViewportSize(VIEWPORTS.pc.viewport);
+          await open(page);
+          // Ctrl+K: 左の柱の探す欄へ（打つと左の一覧が絞られ、真ん中は替わらない）
+          await blurAll(page);
+          await page.keyboard.press("Control+k");
+          await settled(page);
+          const found = await colsOf(page);
+          if (found.focus !== "n-tp-q") problems.push(`Ctrl+K の後の焦点が ${String(found.focus)}（探す欄のはず）`);
+          const rowsBefore = found.topicRows;
+          await page.keyboard.type("kakeibo");
+          await settled(page);
+          const filtered = await colsOf(page);
+          if (!(filtered.topicRows >= 1 && filtered.topicRows < rowsBefore)) problems.push(`Ctrl+K で探す: 行が ${rowsBefore} → ${filtered.topicRows}（減って 1 以上のはず）`);
+          if (filtered.title !== found.title) problems.push(`探している間に真ん中が ${String(filtered.title)} に替わった`);
+          if (problems.length === 0) await shot(page, "pc-dark-next-find");
+          await page.locator(".n-col-l .n-tp-q").fill("");
+          await blurAll(page);
+          await settled(page);
+          // 足元のタスク: 真ん中がタスクで、頭に「‹ 会話」。左右の柱は残る
+          const talkTitle = (await colsOf(page)).title;
+          await page.locator(".n-col-go").nth(1).click();
+          await settled(page);
+          const tasks = await colsOf(page);
+          problems.push(...colsProblems(tasks, "タスク"));
+          if (tasks.title !== "タスク" || tasks.back !== 1 || tasks.hash !== "#/tasks") problems.push(`タスク: 題 ${String(tasks.title)}・「‹ 会話」${tasks.back}・${tasks.hash}`);
+          if (problems.length === 0) await shot(page, "pc-dark-next-tasks");
+          // 「‹ 会話」で戻る（焦点は入力欄）
+          await page.locator(".n-main .n-col-back").click();
+          await settled(page);
+          const backed = await colsOf(page);
+          if (backed.title !== talkTitle || backed.back !== 0) problems.push(`「‹ 会話」の後: 題 ${String(backed.title)}（${String(talkTitle)} のはず）`);
+          if (backed.focus !== "n-compose-ta") problems.push(`「‹ 会話」の後の焦点が ${String(backed.focus)}（入力欄のはず）`);
+          // 通知から Esc で戻る
+          await page.locator(".n-col-go").nth(0).click();
+          await settled(page);
+          if ((await colsOf(page)).title !== "通知") problems.push("足元の通知で真ん中が通知にならない");
+          await page.keyboard.press("Escape");
+          await settled(page);
+          if ((await colsOf(page)).title !== talkTitle) problems.push("通知から Esc で会話に戻らない");
+          // 幅 1280 で設定を開く（左の柱の足元の［設定］）: 押して入る画面は真ん中の柱と同じ箱（動きが終わった後に測る）
           await page.setViewportSize({ width: 1280, height: VIEWPORTS.pc.viewport.height });
           await settled(page);
-          await page.locator(".n-tab").nth(1).click();
+          await page.locator(".n-col-l button.n-tp-go").click();
           await settled(page);
-          await page.locator("button.n-tp-go").click();
-          await settled(page);
-          const inside = await page.evaluate(() => {
-            const shell = document.querySelector(".n-shell");
-            const push = document.querySelector(".n-push");
-            if (!shell || !push) return null;
-            const a = shell.getBoundingClientRect();
-            const b = push.getBoundingClientRect();
-            return { shell: [a.left, a.top, a.right, a.bottom], push: [b.left, b.top, b.right, b.bottom], clip: getComputedStyle(shell).overflowX };
-          });
-          if (inside === null) problems.push("幅 1280: 設定が開かない");
+          const look = await colsOf(page);
+          if (look.push === null || look.main === null) problems.push("幅 1280: 設定が開かない");
           else {
-            const [sl, st, sr, sb] = inside.shell;
-            const [pl, pt, pr, pb] = inside.push;
-            if ((pl ?? 0) < (sl ?? 0) - 1 || (pt ?? 0) < (st ?? 0) - 1 || (pr ?? 0) > (sr ?? 0) + 1 || (pb ?? 0) > (sb ?? 0) + 1) {
-              problems.push(`幅 1280: 押して入る画面 ${inside.push.map(Math.round).join(",")} が柱 ${inside.shell.map(Math.round).join(",")} の外`);
+            const a = look.main;
+            const b = look.push;
+            if (Math.abs(b.left - a.left) > 1 || Math.abs(b.right - a.right) > 1 || Math.abs(b.top - a.top) > 1 || Math.abs(b.bottom - a.bottom) > 1) {
+              problems.push(`幅 1280: 押して入る画面 ${[b.left, b.top, b.right, b.bottom].map(Math.round).join(",")} が真ん中の柱 ${[a.left, a.top, a.right, a.bottom].map(Math.round).join(",")} と違う`);
             }
-            if (inside.clip === "visible") problems.push("幅 1280: .n-shell の overflow-x が visible（動きの途中に柱の外へ描かれる）");
           }
+          // 押して入る画面の間は Ctrl+K を聞かない（左の柱は inert）
+          await page.keyboard.press("Control+k");
+          if ((await colsOf(page)).focus === "n-tp-q") problems.push("設定の間に Ctrl+K で探す欄へ行った");
+          if (problems.length === 0) await shot(page, "pc-dark-next-look");
           await page.keyboard.press("Escape");
           await page.waitForSelector('[role="dialog"]', { state: "detached" });
           await page.setViewportSize(VIEWPORTS.pc.viewport);
-          // PC の形で［送る］を押した後も、焦点は入力欄に在る（mousedown の止め。§4.6 の N1b-3）。下のタブは隠さない。POST は作り物のサーバーに届かせない
+          await settled(page);
+          // PC の形で［送る］を押した後も、焦点は入力欄に在る（mousedown の止め。§4.6 の N1b-3）。POST は作り物のサーバーに届かせない
           const sendPaths: string[] = [];
           const sendHandler = async (route: Route): Promise<void> => {
             sendPaths.push(new URL(route.request().url()).pathname);
@@ -10391,18 +10496,13 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
           const sendFrom = logLines.length;
           await page.route(SEND_POST, sendHandler);
           try {
-            await page.locator(".n-tab").nth(0).click();
-            await settled(page);
             const pcTa = page.locator(".n-main .n-compose-ta");
             await pcTa.fill("PC から送る");
-            const typing = await composeOf(page);
-            if (typing.tabs === null) problems.push("PC: 打っている間に下のタブが隠れた");
             await page.locator(".n-main .n-compose-send").click();
             await page.waitForSelector(".n-main .n-compose-note", { timeout: 5000 }).catch(() => undefined);
             await settled(page);
             const sentPc = await composeOf(page);
             if (sentPc.focus !== "n-compose-ta") problems.push(`PC: ［送る］の後の焦点が ${String(sentPc.focus)}（欄のはず）`);
-            if (sentPc.tabs === null) problems.push("PC: ［送る］の後に下のタブが無い");
             await pcTa.fill("");
             await blurAll(page);
           } finally {
@@ -10411,6 +10511,30 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
           // わざと起こした失敗（503 の要求とその console.error）の 2 行だけを外す。数が違えば残して知らせる
           const sendDropped = sendPaths[0] === undefined ? 0 : dropSendFail(label, sendFrom, sendPaths[0]);
           if (sendPaths.length !== 1 || sendDropped !== 2) problems.push(`PC: 送った POST が ${sendPaths.length} 回・失敗の行が ${sendDropped} 行（1 回・2 行のはず）`);
+          finish(label, from, problems);
+        });
+      } finally {
+        await ctx.close();
+      }
+    }
+
+    if (wanted("pc-light-next-home")) {
+      const label = "next-pc-light";
+      const { ctx, page } = await contextFor("pc", "light", label);
+      try {
+        await step("next-home-pc-light", ["pc-light-next-home"], async () => {
+          const from = logLines.length;
+          const problems: string[] = [];
+          const off = await handRows(page, [TEXT_ROW]);
+          try {
+            await open(page);
+            await toLastRow(page);
+            await settled(page);
+            problems.push(...colsProblems(await colsOf(page), "明るい 幅 1440"));
+            if (problems.length === 0) await shot(page, "pc-light-next-home");
+          } finally {
+            await off();
+          }
           finish(label, from, problems);
         });
       } finally {

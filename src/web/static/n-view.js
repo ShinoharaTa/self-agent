@@ -7,14 +7,15 @@ import { Icon } from "./n-icon.js";
  * 頭（題）と、縦に送れる中身。title が無ければ頭を出さない。
  * onScroll は縦に送る箱（.n-view-body）の scroll で呼ぶ（event を渡す）。over は箱と同じ包み（.n-view-main）の中・箱の後ろに重ねて置く節（箱と一緒に送られない。下からの間は包みの下端から測る）。
  * foot は包みの下・箱の外に置く節（入力欄。在る時だけ）。どれも渡さない時は、頭と包みと箱だけ。
- * tools は頭の題の右に置く節、drop は頭のすぐ下（包みの上）に置く節（§4.6 の N1c の「動いている N · 待ち N」と、押すと開く一覧。在る時だけ。tools は頭が在る時だけ）
+ * tools は頭の題の右に置く節、drop は頭のすぐ下（包みの上）に置く節（§4.6 の N1c の「動いている N · 待ち N」と、押すと開く一覧。在る時だけ。tools は頭が在る時だけ）。
+ * lead は頭の題の左に置く節（1024px 以上の真ん中のタスク・通知の「‹ 会話」。§4.6 の N6a。在る時だけ。頭が在る時だけ）
  */
-export function View({ title, onScroll, over, foot, tools, drop, children }) {
+export function View({ title, onScroll, over, foot, tools, drop, lead, children }) {
   const body = typeof onScroll === "function"
     ? html`<div class="n-view-body" onScroll=${onScroll}><div class="n-view-in">${children}</div></div>`
     : html`<div class="n-view-body"><div class="n-view-in">${children}</div></div>`;
   return html`<section class="n-view">
-    ${title ? html`<header class="n-view-head"><h1 class="n-view-title">${title}</h1>${tools || null}</header>` : null}
+    ${title ? html`<header class="n-view-head">${lead || null}<h1 class="n-view-title">${title}</h1>${tools || null}</header>` : null}
     ${drop || null}
     <div class="n-view-main">${body}${over || null}</div>
     ${foot || null}

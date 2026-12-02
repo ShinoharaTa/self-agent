@@ -32,6 +32,9 @@
 // その場で答える（§4.6 の N3b）: 番のカードの中の 許可・質問・締めの確認・付け替えの提案 は n-turn-ask.js（送り方は会話の中のカードと同じ）
 // 取り込み（§4.6 の N2d）: 押して入る画面 #/cc/<セッションの id>（話題のタブ・あなたの番の cc: の行から）。状態は n-take.js の createTake が持ち、開いた・閉じた（出の始まり）を routed で伝える。
 // 済んだ時に画面が出ていれば、#/cc/<id> を出来た話題の会話に置き換えて開く。離れている間の済んだ・失敗は、話題のタブに 1 行（今の画面のトーストと同じ字）
+// PC の 3 本柱（§4.6 の N6a）: 1024px 以上（page.wide）では、話題の面を左・あなたの番の面を右にいつも出し、真ん中は会話・タスク・通知（centerBase）。
+// 経路が #/topics・#/turn の時の真ん中は会話のタブと同じ（最後に開いていた会話。無ければ右腕）なので、幅を跨いでも経路はそのまま・同じ会話。
+// 真ん中のタスク・通知は「‹ 会話」か Esc で会話のタブへ戻る（タブと同じく履歴を置き換える）。Ctrl+K（Mac は ⌘K）は左の柱の探す欄へ
 import { answerNote, cardKeys, cardsView, closeNote, emptyDraft, moveNote, permitNote, pickLabel, pickOther, questionPicks } from "./n-ask.js";
 import { BAND_HOLD_MS, bandOf } from "./n-band.js";
 import { OLDER_PX, PINCH_RECHECK_MS, PINCH_SLACK, canMarkRead, handChannel, keepTop, lastRowId, nearEnd, newBelow, viewFit } from "./n-calc.js";
@@ -59,12 +62,13 @@ export const LIVE_TICK_MS = 1000;
 
 /**
  * env = { store, draw(props), nav: { hash, mark, push, replace, back, toOld, reopen }, keep: { get, set }, clock: { now, set, clear },
- * page: { visible, paint(attrs), holdFocus, backFocus, focusPush, focusTitle, talkBox, talkTo(top), touch, draft(text), grow(text), refocus(to), inInput, view, fit(f), pin } }（keep は投げない。読めなければ null。talkBox は会話の箱の { scrollTop, clientHeight, scrollHeight } か null、talkTo は "end" か数。
+ * page: { visible, paint(attrs), holdFocus, backFocus, focusPush, focusTitle, talkBox, talkTo(top), touch, draft(text), grow(text), refocus(to), inInput, view, fit(f), pin, wide, focusFind } }（keep は投げない。読めなければ null。talkBox は会話の箱の { scrollTop, clientHeight, scrollHeight } か null、talkTo は "end" か数。
  * touch はタッチが主の端末か、draft は入力欄の字と伸びの写しを書く・grow は写しだけ書く（どちらも入力欄が無ければ何もしない）。
  * refocus は焦点が失われている時だけ、"input" なら入力欄（無ければ題）・ほかは題へ送る。inInput は今 焦点が入力欄に在るか。
  * view は見えている所の { height, width, top, scale }（無ければ null）、fit は viewFit の答えを根に書く（null なら全部 外す）、pin はずらされたページを上へ戻す。
  * focusSel(sel, lost) は下のタブの面の中で sel に当たる最初の要素へ焦点を送る（無ければ何もしない。lost が真なら焦点が失われている時だけ））。focusPushSel(sel, lost) は押して入る画面の中で同じ事をする（取り込みの確かめの［やめる］・「この話題」）。
- * 返す口は start・on・routeChanged・keyDown(key, composing)・kept(key)・shown・schemeChanged・resized・viewport（n-app.js がイベントにつなぐ）
+ * wide は 1024px 以上か（測るだけ。§4.6 の N6a）、focusFind は左の柱の探す欄へ焦点を送る（無ければ何もしない）。
+ * 返す口は start・on・routeChanged・keyDown(key, composing, mod)・kept(key)・shown・schemeChanged・resized・viewport・widened（n-app.js がイベントにつなぐ）
  */
 export function createApp(env) {
   const { store, nav, keep, clock, page } = env;
@@ -156,13 +160,15 @@ export function createApp(env) {
     placeAsk: null,
     /** 「場所を替える」の 1 行（{ kind, text } か null） */
     placeMsg: null,
+    /** 1024px 以上の 3 本柱か（§4.6 の N6a。page.wide が無い env では偽） */
+    wide: wideNow(),
   };
   /** あなたの番のタブでその場で答える（§4.6 の N3b） */
   const turnAsk = createTurnAsk({
     store,
     clock,
     draw: () => draw(),
-    shown: () => baseOf(S.next || S.route, S.under).tab === "turn" && !pushed(),
+    shown: () => turnShown() && !pushed(),
     refocus: () => page.refocus("title"),
     answered: S.answered,
     confirming: S.confirming,
@@ -244,11 +250,39 @@ export function createApp(env) {
     draw();
   }
 
+  // ===== 柱（§4.6 の N6a） =====
+
+  /** 1024px 以上か（測るだけ） */
+  function wideNow() {
+    return typeof page.wide === "function" && page.wide() === true;
+  }
+
+  /** 画面の下に在るタブの経路（出の最中は出た後の経路の） */
+  function routeBase() {
+    return baseOf(S.next || S.route, S.under);
+  }
+
+  /** 真ん中に出るタブの経路。1024px 以上で話題・あなたの番の経路なら、会話のタブ（最後に開いていた会話。無ければ右腕）。ほかは routeBase と同じ */
+  function centerBase() {
+    const base = routeBase();
+    return S.wide && (base.tab === "topics" || base.tab === "turn") ? { kind: "tab", tab: "talk", id: S.talkId } : base;
+  }
+
+  /** 話題の面が出ているか（1024px 以上はいつも左の柱） */
+  function topicsShown() {
+    return S.wide || routeBase().tab === "topics";
+  }
+
+  /** あなたの番の面が出ているか（1024px 以上はいつも右の柱） */
+  function turnShown() {
+    return S.wide || routeBase().tab === "turn";
+  }
+
   // ===== 会話 =====
 
-  /** 下に在るタブが会話なら、その経路（ほかのタブなら null） */
+  /** 真ん中（スマホは下のタブ）に在るタブが会話なら、その経路（ほかのタブなら null） */
   function talkBase() {
-    const base = baseOf(S.next || S.route, S.under);
+    const base = centerBase();
     return base.tab === "talk" ? base : null;
   }
 
@@ -283,8 +317,8 @@ export function createApp(env) {
         S.near = back ? back.near : true;
       }
     }
-    const tasks = baseOf(S.next || S.route, S.under).tab === "tasks" ? TASKS_OPEN : TASKS_ALWAYS;
-    const topicsTab = baseOf(S.next || S.route, S.under).tab === "topics";
+    const tasks = centerBase().tab === "tasks" ? TASKS_OPEN : TASKS_ALWAYS;
+    const topicsTab = topicsShown();
     const models = startOpen() ? ["models"] : [];
     store.need(id === null ? ["status", "topics", ...(topicsTab ? ["running"] : []), ...tasks, ...NOTICES, ...models] : ["status", "topics", "running", "turns:" + id, ...tasks, ...NOTICES, ...models]);
     return base !== null && prev !== null && prev !== id && S.route.kind === "tab" && S.next === null;
@@ -681,7 +715,8 @@ export function createApp(env) {
     const form = shown === null ? null : shown.compose;
     const next = form !== null && form.kind === "input" ? form.id : null;
     if (next === null || pushed() || st.conn === "auth") S.typing = false;
-    const tasksBase = baseOf(S.next || S.route, S.under).tab === "tasks";
+    const center = centerBase();
+    const tasksBase = center.tab === "tasks";
     // 確かめ・押した行の 1 行・完了の節の数は、タスクのタブを離れたら戻す
     if (!tasksBase) {
       S.ask = null;
@@ -689,11 +724,12 @@ export function createApp(env) {
       S.doneShown = DONE_SHOWN;
     }
     const tasks = tasksOf(st);
-    const noticesBase = baseOf(S.next || S.route, S.under).tab === "notices";
+    const noticesBase = center.tab === "notices";
     if (!noticesBase) S.noteMsg = null;
     const notices = noticesOf(st, noticesBase);
-    const topicsBase = baseOf(S.next || S.route, S.under).tab === "topics";
-    if (baseOf(S.next || S.route, S.under).tab !== "turn") turnAsk.leave();
+    const topicsBase = topicsShown();
+    const turnBase = turnShown();
+    if (!turnBase) turnAsk.leave();
     pruneAnswered(st);
     const turn = turnView({ topics: st.topics, seen: st.seen, zone: st.status && typeof st.status.timeZone === "string" ? st.status.timeZone : null, now: clock.now(), ask: turnAsk.input(st) });
     // 話題を始めるの形は #/new に入った時に作り、出たら捨てる（出の動きの間は描き続ける）
@@ -721,7 +757,7 @@ export function createApp(env) {
     }
     env.draw({
       route: S.route,
-      base: baseOf(S.next || S.route, S.under),
+      base: center,
       leaving: S.next !== null,
       band: bandOf({ conn: st.conn, status: st.status, offlineMs }),
       gate: st.conn === "auth",
@@ -731,19 +767,20 @@ export function createApp(env) {
       tasks: tasksBase ? tasks : null,
       notices: noticesBase ? notices : null,
       topics: topicsBase ? topicsOf(st) : null,
-      turn: baseOf(S.next || S.route, S.under).tab === "turn" ? turn : null,
+      turn: turnBase ? turn : null,
       start: S.start === null ? null : startView({ topics: st.topics, status: st.status, models: modelsOf(st.models), form: S.start, busy: !!st.pending.start }),
       take: takeOf(st),
       ops: onOps ? opsOf(st, talk) : null,
       place: onPlace ? placeShape(st) : null,
       typing: S.typing,
+      wide: S.wide,
       on,
     });
     // 経過の字が出ているのは、今の会話の尾の行と、開いている一覧だけ
     // 保留の残り（カードの右の字）も 1 秒ごとに替わる
     const counting = shown !== null && Array.isArray(shown.cards) && shown.cards.some((c) => typeof c.left === "string" && c.left !== "");
     // あなたの番のカードの許可・質問の残りも同じ
-    const turnCounting = baseOf(S.next || S.route, S.under).tab === "turn" && turn.cards.some((c) => c.answer && typeof c.answer.left === "string" && c.answer.left !== "");
+    const turnCounting = turnBase && turn.cards.some((c) => c.answer && typeof c.answer.left === "string" && c.answer.left !== "");
     const ticking = (talk !== null && talk.id !== null && (runOf(st.running, talk.id) !== null || (S.liveOpen && Array.isArray(st.running) && st.running.length > 0) || counting)) || turnCounting;
     armTick(ticking && page.visible());
     shownForm = form;
@@ -1176,6 +1213,12 @@ export function createApp(env) {
       nav.replace(null, hashOf(next));
       S.route = next;
       routed();
+    },
+    /** 1024px 以上で真ん中のタスク・通知の「‹ 会話」（Esc も）: 会話のタブへ（押したボタンは消えるので、焦点が失われていれば PC は入力欄・タッチは題） */
+    talkBack() {
+      if (!talkBackable()) return;
+      on.tab("talk");
+      page.refocus(page.touch() ? "title" : "input");
     },
     open: openTalk,
     hand() {
@@ -1689,17 +1732,38 @@ export function createApp(env) {
     return true;
   }
 
+  /** 1024px 以上で、真ん中がタスク・通知で、押して入る画面もその出も無いか（「‹ 会話」で戻れる時） */
+  function talkBackable() {
+    if (!S.wide || pushed() || S.next !== null) return false;
+    const tab = centerBase().tab;
+    return tab === "tasks" || tab === "notices";
+  }
+
   /**
-   * キーを押した。Esc で `⋯` の一覧を閉じた・押して入る画面を閉じに行ったら true（一覧が先。つなぎ直しの面が出ている間は聞かない。裏の経路が押して入る画面のままでも、黙って戻らない）。
-   * composing は変換中か（変換を取り消す Esc で画面を閉じない）
+   * キーを押した。Esc で `⋯` の一覧を閉じた・押して入る画面を閉じに行った・1024px 以上で真ん中のタスク・通知から会話へ戻ったら true（一覧が先。つなぎ直しの面が出ている間は聞かない。裏の経路が押して入る画面のままでも、黙って戻らない）。
+   * composing は変換中か（変換を取り消す Esc で画面を閉じない）。mod は Ctrl か ⌘ を押しているか: 1024px 以上で押して入る画面が無い時の K は左の柱の探す欄へ焦点を送って true（§4.6 の N6a）
    */
-  function keyDown(key, composing) {
-    if (composing === true || key !== "Escape" || store.get().conn === "auth") return false;
+  function keyDown(key, composing, mod) {
+    if (composing === true || store.get().conn === "auth") return false;
+    if (mod === true && (key === "k" || key === "K")) {
+      if (!S.wide || pushed() || S.next !== null) return false;
+      if (S.menu !== null) {
+        S.menu = null;
+        draw();
+      }
+      page.focusFind();
+      return true;
+    }
+    if (key !== "Escape") return false;
     // `⋯` の一覧が開いていれば、先に閉じて `⋯` へ
     if (S.menu !== null) {
       S.menu = null;
       draw();
       page.focusSel(".n-more-btn");
+      return true;
+    }
+    if (talkBackable()) {
+      on.talkBack();
       return true;
     }
     if (!pushed()) return false;
@@ -1740,7 +1804,15 @@ export function createApp(env) {
     const counting = shownTalk !== null && talkBase() !== null && cardsOf(shownTalk.view, store.get(), clock.now()).some((c) => typeof c.left === "string" && c.left !== "");
     if (tickTimer === null && ((Array.isArray(running) && running.length > 0) || counting)) draw();
     // 通知のタブなら、裏の間に来た通知を見た事にする（一覧が前と同じなら描きが来ないので、ここで描く）
-    else if (baseOf(S.next || S.route, S.under).tab === "notices") draw();
+    else if (centerBase().tab === "notices") draw();
+  }
+
+  /** 1024px を跨いだ（§4.6 の N6a）: 柱の形を替え、真ん中の会話と読む種類を合わせて描く（経路は替えない） */
+  function widened() {
+    const wide = wideNow();
+    if (wide === S.wide) return;
+    S.wide = wide;
+    routed();
   }
 
   /** 窓の大きさ・向きが替わった（箱の高さが scroll 無しに替わる。近かった時だけ下端へ） */
@@ -1788,5 +1860,5 @@ export function createApp(env) {
     applyPref();
   }
 
-  return { start, on, routeChanged: reread, keyDown, kept, shown, schemeChanged, resized, viewport };
+  return { start, on, routeChanged: reread, keyDown, kept, shown, schemeChanged, resized, viewport, widened };
 }
