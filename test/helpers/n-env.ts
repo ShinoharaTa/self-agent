@@ -46,9 +46,10 @@ export const shellOf = (props: Obj): Tree[] => expand(Shell(props));
  * 入力欄（§4.6 の N1b-2）: touch はタッチが主か（page.touching を書き換えられる）。page.draft は欄の字（page.field）と写し（page.mirror）を、page.grow は写しだけを書き、log には字数だけを残す（本文は書かない）。
  * http.calls の各要素の body は POST の本文を解いた物（GET は null）。
  * 焦点（§4.6 の N1b-3）: page.refocus は log に "refocus <to>" を残し、page.lost（焦点が失われているか。書き換えられる）が真なら行き先へ移す（lost を偽に、"input" なら page.inside を真に）。page.inInput は page.inside を返す。
- * 見えている高さ（§4.6 の N1b-4）: page.view は page.vv（検査が決める。null なら visualViewport が無い）の写しを返す。page.fit は log に "fit <h> <top> <kb>"（null なら "fit null"）を残して page.fits に、page.pin は log に "pin" を残して page.pins を数える
+ * 見えている高さ（§4.6 の N1b-4）: page.view は page.vv（検査が決める。null なら visualViewport が無い）の写しを返す。page.fit は log に "fit <h> <top> <kb>"（null なら "fit null"）を残して page.fits に、page.pin は log に "pin" を残して page.pins を数える。
+ * 柱（§4.6 の N6a）: wide は 1024px 以上か（page.widening を書き換えられる）。page.focusFind は log に "focusFind" を残す
  */
-export function fakeEnv(o: { hash?: string; mark?: Mark; kept?: Record<string, string>; visible?: boolean; touch?: boolean } = {}) {
+export function fakeEnv(o: { hash?: string; mark?: Mark; kept?: Record<string, string>; visible?: boolean; touch?: boolean; wide?: boolean } = {}) {
   // ===== 通信 =====
   const http = {
     routes: new Map<string, Route>(),
@@ -205,6 +206,8 @@ export function fakeEnv(o: { hash?: string; mark?: Mark; kept?: Record<string, s
     box: { scrollTop: 0, clientHeight: 600, scrollHeight: 600 } as Box | null | (() => Box | null),
     tos: [] as Array<number | "end">,
     touching: o.touch ?? false,
+    /** 1024px 以上か（§4.6 の N6a。書き換えてから app.widened を呼ぶ） */
+    widening: o.wide ?? false,
     /** 入力欄の字（page.draft だけが書く）と、伸びの写し（draft と grow が書く） */
     field: "",
     mirror: "",
@@ -228,6 +231,10 @@ export function fakeEnv(o: { hash?: string; mark?: Mark; kept?: Record<string, s
     },
     visible: (): boolean => page.shown,
     touch: (): boolean => page.touching,
+    wide: (): boolean => page.widening,
+    focusFind(): void {
+      log.push("focusFind");
+    },
     draft(text: string): void {
       log.push(`draft ${text.length}`);
       page.field = text;

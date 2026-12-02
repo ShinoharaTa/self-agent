@@ -10,6 +10,8 @@ const root = document.documentElement;
 const box = document.getElementById("n-root");
 /** 押して入る画面を開く前に焦点が在った要素 */
 let focusBack = null;
+/** 3 本柱の幅（§4.6 の N6a。n-shell.css の n-shell-wide はこの答えで付く） */
+const wideQuery = matchMedia("(min-width: 1024px)");
 
 const store = createStore({
   http: (path, init) => fetch(path, init),
@@ -155,6 +157,15 @@ const app = createApp({
       const el = document.querySelector(".n-push " + sel);
       if (el) el.focus();
     },
+    /** 1024px 以上か（測るだけ） */
+    wide: () => wideQuery.matches,
+    /** 左の柱の探す欄へ焦点を送り、字を選ぶ（無ければ何もしない。Ctrl+K） */
+    focusFind() {
+      const q = document.querySelector(".n-col-l .n-tp-q");
+      if (!q) return;
+      q.focus();
+      q.select();
+    },
     /** 今 焦点が入力欄に在るか（測るだけ） */
     inInput() {
       const el = document.activeElement;
@@ -189,10 +200,11 @@ if (app.start()) {
   addEventListener("popstate", app.routeChanged);
   addEventListener("hashchange", app.routeChanged);
   addEventListener("keydown", (event) => {
-    if (app.keyDown(event.key, event.isComposing || event.keyCode === 229)) event.preventDefault();
+    if (app.keyDown(event.key, event.isComposing || event.keyCode === 229, event.ctrlKey || event.metaKey)) event.preventDefault();
   });
   addEventListener("storage", (event) => app.kept(event.key));
   addEventListener("resize", app.resized);
+  wideQuery.addEventListener("change", app.widened);
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", app.schemeChanged);
   document.addEventListener("visibilitychange", app.shown);
   // スマホのキーボード（今の画面の bindViewport と同じ。在る時だけつなぎ、起動の時に 1 回 見る）

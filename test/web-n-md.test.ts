@@ -49,10 +49,10 @@ test("n-md・n-time: hook・html の字の口を使わず、n-time は今の時�
   assert.doesNotMatch(time, /\b(?:import|from)\b/);
 });
 
-test("n-md.css: @media の条件は (min-width: 1024px) だけ（n-shell.css の広い幅と同じ値）", () => {
+test("n-md.css: @media の条件は (min-width: 1024px) だけ（n-app.js が 3 本柱にする幅と同じ値。§4.6 の N6a）", () => {
   const css = read("n-md.css");
   assert.deepEqual([...new Set([...stripCssComments(css).matchAll(/@[a-z-]+[^{]*/g)].map((m) => m[0].trim()))], ["@media (min-width: 1024px)"]);
-  assert.ok(parseCss(read("n-shell.css")).some((r) => r.at.includes("@media (min-width: 1024px)")));
+  assert.match(read("n-app.js"), /matchMedia\("\(min-width: 1024px\)"\)/);
   // 広い幅だけがふつうの表（狭い幅の行の積みは @media の外）
   const wide = parseCss(css).filter((r) => r.at.length > 0);
   assert.ok(wide.length > 0 && wide.every((r) => r.selectors.every((s) => s.startsWith(".n-md-t"))));

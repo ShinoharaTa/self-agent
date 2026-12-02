@@ -1133,3 +1133,49 @@ test("web n-shell: 部品は hook を使わず、画面の語に「！」と英�
   assert.deepEqual(literalTexts(sample), ["はい！", "<p>", "OK", "<i>あ!</i>", "</p>", "末尾"]);
   assert.match("useState(0)", HOOK);
 });
+
+test("Shell: wide（1024px 以上。§4.6 の N6a）は 左 = 話題と足元の 通知・タスク、真ん中 = base の面、右 = あなたの番。下のタブは無い", () => {
+  const calls: string[] = [];
+  const on = Object.fromEntries(["tab", "talkBack", "open", "start"].map((k) => [k, (...args: unknown[]) => calls.push([k, ...args].join(" "))]));
+  const badges = { turn: { count: 2 }, tasks: { count: 3 }, notices: { count: 0 } };
+  const root = one(shellOf({ wide: true, badges, on }).tree as unknown);
+  assert.deepEqual(classOf(root), ["n-shell", "n-shell-wide"]);
+  assert.deepEqual(root.children.map((c) => (typeof c === "string" ? c : classOf(c).join("."))), ["n-col.n-col-l", "n-main", "n-col.n-col-r"]);
+  assert.deepEqual(find(root, "n-tabs"), []);
+  const [left, main, right] = root.children as El[];
+  assert.equal(left?.type, "aside");
+  assert.equal(right?.type, "aside");
+  assert.equal(textOf(find(left as El, "n-view-title")), "話題");
+  assert.equal(textOf(find(main as El, "n-view-title")), "会話");
+  assert.equal(textOf(find(right as El, "n-view-title")), "あなたの番");
+  // 会話の真ん中に「‹ 会話」は無い
+  assert.deepEqual(find(root, "n-col-back"), []);
+  // 足元: 通知・タスク の順で、数は 1 以上だけ（aria-label にも）。押すと tab(id)
+  const go = find(left as El, "n-col-go");
+  assert.deepEqual(go.map((b) => textOf(b)), ["通知", "タスク3"]);
+  assert.deepEqual(go.map((b) => b.props["aria-label"] ?? null), [null, "タスク 3 件"]);
+  assert.deepEqual(go.map((b) => b.props["aria-current"] ?? null), [null, null]);
+  press(go[0]);
+  press(go[1]);
+  assert.deepEqual(calls, ["tab notices", "tab tasks"]);
+  // 真ん中がタスク・通知: 頭の題の左に「‹ 会話」（押すと talkBack）。足元の今の行に aria-current
+  for (const id of ["tasks", "notices"]) {
+    calls.length = 0;
+    const w = one(shellOf({ wide: true, route: tab(id), base: tab(id), on }).tree as unknown);
+    const m = find(w, "n-main")[0] as El;
+    assert.equal(textOf(find(m, "n-view-title")), TAB_TITLE[id]);
+    const head = find(m, "n-view-head")[0] as El;
+    assert.deepEqual(head.children.map((c) => (typeof c === "string" ? c : classOf(c)[0])), ["n-col-back", "n-view-title"]);
+    assert.equal(textOf(find(m, "n-col-back")), "会話");
+    press(find(m, "n-col-back")[0]);
+    assert.deepEqual(calls, ["talkBack"]);
+    assert.deepEqual(find(w, "n-col-go").map((b) => b.props["aria-current"] ?? null), id === "notices" ? ["page", null] : [null, "page"]);
+  }
+  // 押して入る画面: 3 本とも inert で、画面は根の最後
+  const look = one(shellOf({ wide: true, route: push("look"), base: tab("talk"), on }).tree as unknown);
+  const kids = look.children as El[];
+  assert.deepEqual(kids.map((c) => c.props.inert ?? null), [true, true, true, null]);
+  assert.deepEqual(classOf(kids[3] as El), ["n-push"]);
+  // wide でない時は今までどおり（柱は無い）
+  assert.deepEqual(find(shellOf({}).tree, "n-col"), []);
+});

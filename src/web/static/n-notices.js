@@ -54,16 +54,16 @@ function noteRow(r, call) {
   </li>`;
 }
 
-/** 通知のタブの面。view は noticesView の結果（無ければ読み込み中）、on = { act(id), open(channelId), hand() } */
-export function Notices({ view, on }) {
+/** 通知のタブの面。view は noticesView の結果（無ければ読み込み中）、on = { act(id), open(channelId), hand() }、lead は頭の題の左（1024px 以上の「‹ 会話」。§4.6 の N6a） */
+export function Notices({ view, on, lead }) {
   const v = view && typeof view === "object" ? view : { state: "wait" };
   const h = on || {};
   const call = (name, ...args) => {
     if (typeof h[name] === "function") h[name](...args);
   };
-  if (v.state !== "ready") return html`<${View} title="通知"><div class="n-notes"><p class="n-tasks-msg" aria-busy="true">読み込み中</p></div><//>`;
+  if (v.state !== "ready") return html`<${View} title="通知" lead=${lead}><div class="n-notes"><p class="n-tasks-msg" aria-busy="true">読み込み中</p></div><//>`;
   const rows = Array.isArray(v.rows) ? v.rows : [];
-  return html`<${View} title="通知">
+  return html`<${View} title="通知" lead=${lead}>
     <div class="n-notes">
       ${rows.length === 0 ? html`<p class="n-tasks-msg">通知はありません。</p>` : html`<ul class="n-tasks-list">${rows.map((r) => noteRow(r, call))}</ul>`}
     </div>

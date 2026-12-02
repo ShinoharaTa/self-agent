@@ -29,9 +29,9 @@ export function Compose({ view, on }) {
     <div class="n-compose-in">
       ${view.note ? html`<p class="n-compose-note" role="alert">${view.note}</p>` : null}
       <div class="n-compose-box">
-        <label class="n-vh" for="n-compose-ta">${view.label}</label>
+        <label class="n-vh" for=${"n-compose-ta-" + id}>${view.label}</label>
         <div class="n-compose-grow">
-          <textarea id="n-compose-ta" class="n-compose-ta" rows="1" maxlength=${INPUT_HARD_MAX} placeholder=${view.placeholder} enterkeyhint=${view.hint} autocomplete="off"
+          <textarea id=${"n-compose-ta-" + id} class="n-compose-ta" rows="1" maxlength=${INPUT_HARD_MAX} placeholder=${view.placeholder} enterkeyhint=${view.hint} autocomplete="off"
             onInput=${(event) => call("input", id, event.currentTarget.value)}
             onKeyDown=${keyDown}
             onFocus=${() => call("focus")}

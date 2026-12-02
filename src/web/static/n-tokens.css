@@ -101,13 +101,16 @@
   /* 会話の頭の `⋯` の小さい一覧の幅（§4.6 の N2c） */
   --w-menu: 220px;
   --w-read: 640px;
-  --w-app: 640px;
+  /* 1024px 以上の 3 本柱の左と右の幅（§4.6 の N6a。案 D の PC の形） */
+  --w-col-l: 288px;
+  --w-col-r: 380px;
   --ol: 3px;
   --ol-off: 2px;
   --py-in: 10px;
   /* 線（box-shadow に渡す） */
   --rule-top: 0 -1px 0 var(--line);
   --rule-bottom: 0 1px 0 var(--line);
+  --rule-x: -1px 0 0 var(--line), 1px 0 0 var(--line);
   /* 動き */
   --eo: cubic-bezier(.23,1,.32,1);
   --ed: cubic-bezier(.32,.72,0,1);
