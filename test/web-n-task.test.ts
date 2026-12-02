@@ -252,7 +252,7 @@ function boot(hash: string) {
 test("n-run: 下のタブの数はいつも、完了とリマインドはタスクのタブの間だけ読む", async () => {
   const t = boot("");
   await flush();
-  assert.deepEqual(t.last().badges, { tasks: { count: 3 } });
+  assert.deepEqual(t.last().badges.tasks, { count: 3 });
   assert.equal(t.last().tasks, null);
   assert.equal(t.http.gets("/api/reminders"), 0);
   assert.equal(t.http.calls.filter((c) => c.path === "/api/tasks?status=done").length, 0);

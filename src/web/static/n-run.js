@@ -21,6 +21,7 @@
 import { BAND_HOLD_MS, bandOf } from "./n-band.js";
 import { OLDER_PX, PINCH_RECHECK_MS, PINCH_SLACK, canMarkRead, handChannel, keepTop, lastRowId, nearEnd, newBelow, viewFit } from "./n-calc.js";
 import { contNote, liveTitle, liveView, pruneStopping, runOf, stopNote, tailView } from "./n-live.js";
+import { NOTICES_SEEN_KEY, actNote, actResult, nextSeen, noticesView } from "./n-notice.js";
 import { COLOR_KEY, THEME_KEY, colorOf, rootAttrs, themeOf } from "./n-pref.js";
 import { baseOf, hashOf, parseRoute } from "./n-route.js";
 import { DRAFTS_KEY, composeView, readDrafts, restoreDraft, sendGate, sendKey, sendNote, writeDrafts } from "./n-send.js";
@@ -92,6 +93,10 @@ export function createApp(env) {
     taskMsg: null,
     /** 完了の節に出す数 */
     doneShown: DONE_SHOWN,
+    /** 通知のタブの押した行の 1 行（n-notice.js の noticesView の msg。無ければ null） */
+    noteMsg: null,
+    /** 見た通知の時刻（端末ごとに覚える。ISO か null） */
+    seenAt: keep.get(NOTICES_SEEN_KEY),
   };
   /** 会話ごとの下書き（会話の id → 字。空は持たない）。覚えるのは今の画面と同じ鍵 */
   let drafts = readDrafts(keep.get(DRAFTS_KEY));
@@ -126,6 +131,8 @@ export function createApp(env) {
   /** タスクのために読む種類（いつも・タスクのタブが下に在る間） */
   const TASKS_ALWAYS = ["today", "tasks"];
   const TASKS_OPEN = ["today", "tasks", "tasks:done", "reminders"];
+  /** 通知のために読む種類（下のタブの数のためにいつも。GitHub は有効な時だけデータ層が読む） */
+  const NOTICES = ["notices", "github"];
 
   const sameRoute = (a, b) => hashOf(a) === hashOf(b) && a.kind === b.kind;
   const pushed = () => S.route.kind === "push";
@@ -189,7 +196,7 @@ export function createApp(env) {
       }
     }
     const tasks = baseOf(S.next || S.route, S.under).tab === "tasks" ? TASKS_OPEN : TASKS_ALWAYS;
-    store.need(id === null ? ["status", "topics", ...tasks] : ["status", "topics", "running", "turns:" + id, ...tasks]);
+    store.need(id === null ? ["status", "topics", ...tasks, ...NOTICES] : ["status", "topics", "running", "turns:" + id, ...tasks, ...NOTICES]);
     return base !== null && prev !== null && prev !== id && S.route.kind === "tab" && S.next === null;
   }
 
@@ -429,6 +436,9 @@ export function createApp(env) {
       S.doneShown = DONE_SHOWN;
     }
     const tasks = tasksOf(st);
+    const noticesBase = baseOf(S.next || S.route, S.under).tab === "notices";
+    if (!noticesBase) S.noteMsg = null;
+    const notices = noticesOf(st, noticesBase);
     env.draw({
       route: S.route,
       base: baseOf(S.next || S.route, S.under),
@@ -436,9 +446,10 @@ export function createApp(env) {
       band: bandOf({ conn: st.conn, status: st.status, offlineMs }),
       gate: st.conn === "auth",
       pref: S.pref,
-      badges: { tasks: { count: tasks.count } },
+      badges: { tasks: { count: tasks.count }, notices: { count: notices.count } },
       talk: shown,
       tasks: tasksBase ? tasks : null,
+      notices: noticesBase ? notices : null,
       typing: S.typing,
       on,
     });
@@ -526,6 +537,24 @@ export function createApp(env) {
     const place = placeOf(tasksOf(store.get()), key);
     return place ? place.title : "";
   };
+
+  // ===== 通知 =====
+
+  /**
+   * 通知の面の形。見た印は、まだ無ければ読めた時の一番新しい時刻に（初めての端末で全部を数えない）、通知のタブが表に出ている間は一番新しい時刻まで進める（§4.6 の N4b。タブを開くと数が消える）。
+   * 進めたら覚える（keep は投げない）
+   */
+  function noticesOf(st, open) {
+    const zone = st.status && typeof st.status.timeZone === "string" ? st.status.timeZone : null;
+    const githubOn = !!(st.status && st.status.github && st.status.github.enabled === true);
+    const input = { notices: st.notices, github: st.github, githubOn, topics: st.topics, seen: st.seen, zone, now: clock.now(), pending: st.pending, msg: S.noteMsg };
+    const v = noticesView({ ...input, seenAt: S.seenAt });
+    const mark = nextSeen(v, S.seenAt, clock.now(), open && page.visible());
+    if (mark === null) return v;
+    S.seenAt = mark;
+    keep.set(NOTICES_SEEN_KEY, mark);
+    return noticesView({ ...input, seenAt: S.seenAt });
+  }
 
   /** 上端の行にボタンが在るか（読み足せる・読み足している最中） */
   const hasOlder = (view) => view.older === "more" || view.older === "busy";
@@ -821,6 +850,30 @@ export function createApp(env) {
       const zone = st.status && typeof st.status.timeZone === "string" ? st.status.timeZone : null;
       taskAct(key, () => store.reminderSkip(id), (data) => skipText(data && data.next, zone), false, '[data-k="' + key + '"] .n-rem-btn');
     },
+    /**
+     * ［対応］: その通知の PR・Issue の話題を作る（今の口。押している間は押せない）。結果はサーバーの文をその行の下に 1 行（話題が出来た・もう在る時は［開く］。時間では消えず、
+     * 次の操作かタブを離れると消える）。通らなかったら理由を 1 行。焦点は失われていればその行のボタン（［開く］か［対応］）へ
+     */
+    noteAct(id) {
+      const key = "gh:" + id;
+      S.noteMsg = null;
+      const p = store.githubAct(id);
+      draw();
+      p.then(
+        (data) => {
+          const r = actResult(data);
+          S.noteMsg = { key, kind: "ok", text: r.text, open: r.open };
+          draw();
+          refocusTo('[data-k="' + key + '"] button');
+        },
+        (err) => {
+          const text = actNote(err);
+          S.noteMsg = text === null ? null : { key, kind: "err", text, open: null };
+          draw();
+          refocusTo('[data-k="' + key + '"] button');
+        },
+      );
+    },
     /** 完了の節を DONE_MORE 件足す。焦点は新しく出た最初の行の印へ */
     taskMore() {
       const before = tasksOf(store.get()).done.filter((r) => r.ghost !== true).length;
@@ -907,6 +960,8 @@ export function createApp(env) {
     });
     // タスク（下のタブの数・タスクの面）
     for (const kind of TASKS_OPEN) store.subscribe(kind, draw);
+    // 通知（下のタブの数・通知の面）
+    for (const kind of NOTICES) store.subscribe(kind, draw);
     // 既読が進んだ（ここで送った・ほかの窓や端末で読んだ）:「↓ 新しい返事」を消す
     store.subscribe("seen", draw);
     // 一覧が届いた: 空の経路なら、ここで右腕に決める
@@ -939,6 +994,10 @@ export function createApp(env) {
         else drafts.set(shownCompose, mine);
       }
     }
+    if (key === null || key === NOTICES_SEEN_KEY) {
+      S.seenAt = keep.get(NOTICES_SEEN_KEY);
+      if (key !== null) draw();
+    }
     if (key !== null && key !== THEME_KEY && key !== COLOR_KEY) return;
     S.pref = readPref();
     applyPref();
@@ -953,6 +1012,8 @@ export function createApp(env) {
     // 裏の間に止めた経過の予約を掛け直す（running が前と同じなら描きが来ないので、ここで描く）
     const running = store.get().running;
     if (tickTimer === null && Array.isArray(running) && running.length > 0) draw();
+    // 通知のタブなら、裏の間に来た通知を見た事にする（一覧が前と同じなら描きが来ないので、ここで描く）
+    else if (baseOf(S.next || S.route, S.under).tab === "notices") draw();
   }
 
   /** 窓の大きさ・向きが替わった（箱の高さが scroll 無しに替わる。近かった時だけ下端へ） */
