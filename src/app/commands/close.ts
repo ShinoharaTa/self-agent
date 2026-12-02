@@ -1,5 +1,6 @@
 import type { ButtonDef, ComponentRow, InteractionResponder, OutgoingMessage } from "../../discord/gateway.ts";
 import type { HistoryStore } from "../../store/history.ts";
+import type { LimitRetryStore } from "../../store/limit-retries.ts";
 import type { ProjectStore } from "../../store/projects.ts";
 import type { TaskStore } from "../../store/tasks.ts";
 import type { CloseDraft, TopicSessionStore } from "../../store/topic-sessions.ts";
@@ -45,6 +46,8 @@ export type CloseDeps = {
   projectsDir: string;
   /** Web UI のためのターンの記録（Web UI が有効なときだけ渡す）。閉じたら区切りの行を書く。無ければ書かない */
   history?: Pick<HistoryStore, "add">;
+  /** 利用枠待ちの自動のやり直しの予約（#483。docs/plan/rate-limit-retry.md §4.5）。/close を受け付けたら取り消す。無ければ取り消さない */
+  limitRetries?: Pick<LimitRetryStore, "remove">;
   log: (message: string) => void;
 };
 

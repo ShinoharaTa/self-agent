@@ -1,5 +1,7 @@
-// 実行中のターンの [中断] と、手順の上限で止まったターンの [続ける]、失敗で止まったターンの [もう一度送る]（名前空間 `turn:`）。どちらもセッションのチャンネルの発言のターンにだけ付く
+// 実行中のターンの [中断] と、手順の上限で止まったターンの [続ける]、失敗で止まったターンの [もう一度送る]（名前空間 `turn:`）。どれもセッションのチャンネルの発言のターンにだけ付く。
+// 利用枠の上限で止まって自動で待つターンの［やり直さない］（#483）も同じ名前空間で、#inbox・#tasks にも付く
 import type { ButtonDef } from "../../discord/gateway.ts";
+import { LIMIT_RETRY_DROPPED_TEXT } from "../limit-retry.ts";
 import { FAILURE_REPLY } from "../turn-replies.ts";
 import type { ResolveChannel } from "../access.ts";
 import type { Handler } from "../handler.ts";
@@ -16,14 +18,14 @@ export { FAILURE_REPLY };
  */
 export const STALE_TURN_REPLY = "この操作は古くなっています";
 
-/** ボタンの custom_id の名前空間（`turn:abort:<channelId>:<turnSeq>`・`turn:continue:<channelId>`・`turn:resend:<channelId>`） */
+/** ボタンの custom_id の名前空間（`turn:abort:<channelId>:<turnSeq>`・`turn:continue:<channelId>`・`turn:resend:<channelId>`・`turn:noretry:<channelId>`） */
 const NAMESPACE = "turn";
 
 export type TurnControlsDeps = {
   /** [続ける] のチャンネルが今も受け付けるセッションか */
   resolveChannel: ResolveChannel;
   /** 実行中のターンの中断と、[続ける]・[もう一度送る] のターンの投入（handler.ts） */
-  turns: Pick<Handler, "abortTurn" | "continueTurn" | "resendTurn">;
+  turns: Pick<Handler, "abortTurn" | "continueTurn" | "resendTurn" | "dropLimitRetry">;
   log: (message: string) => void;
 };
 
@@ -42,10 +44,16 @@ export function resendTurnButton(channelId: string): ButtonDef {
   return { customId: `${NAMESPACE}:resend:${channelId}`, label: "もう一度送る" };
 }
 
+/** 利用枠の上限で止まって自動で待つ返信に付ける［やり直さない］（`turn:noretry:<channelId>`。#483） */
+export function noRetryButton(channelId: string): ButtonDef {
+  return { customId: `${NAMESPACE}:noretry:${channelId}`, label: "やり直さない", style: "secondary" };
+}
+
 /**
  * [中断]（`turn:abort:<channelId>:<turnSeq>`）: そのチャンネルで実行中のターンが turnSeq のものなら abort して deferUpdate する（表示はターンの終わりに handler が書き換える）。
  * [続ける]（`turn:continue:<channelId>`）: ボタンを外し、そのチャンネルに「続けてください」をオーナーの発言と同じ経路で 1 ターン入れる。
  * [もう一度送る]（`turn:resend:<channelId>`）: 最後のターンが失敗なら、その依頼を同じ会話へもう一度入れ、ボタンを外す（handler.ts の resendTurn）。
+ * ［やり直さない］（`turn:noretry:<channelId>`）: 利用枠待ちの予約を消し、待つ間の文を書き換えてボタンを外す（handler.ts の dropLimitRetry）。
  * どれも古ければ（実行中のターンが無い・番号が違う・番号が無い・受け付けるセッションでない）本人にだけ「この操作は古くなっています」と返す
  */
 export function createTurnControlsComponent(deps: TurnControlsDeps): ComponentHandler {
@@ -55,7 +63,7 @@ export function createTurnControlsComponent(deps: TurnControlsDeps): ComponentHa
     async handle(interaction, responder) {
       const [, action, channelId, turnSeqText] = interaction.customId.split(":");
       if (channelId === undefined || channelId === "") throw new Error("turn の custom_id にチャンネルがありません");
-      if (interaction.kind !== "button" || (action !== "abort" && action !== "continue" && action !== "resend")) {
+      if (interaction.kind !== "button" || (action !== "abort" && action !== "continue" && action !== "resend" && action !== "noretry")) {
         throw new Error(`turn の不明な操作です（${interaction.kind} ${action ?? ""}）`);
       }
       // 許可サーバー以外（DM を含む）は interactions.ts で弾いている
@@ -70,6 +78,16 @@ export function createTurnControlsComponent(deps: TurnControlsDeps): ComponentHa
         }
         log(`[中断] でターンを中断しました（guild=${guildId}）`);
         await responder.deferUpdate();
+        return;
+      }
+      if (action === "noretry") {
+        // 予約がもう無い（放った・取り消した・諦めた）なら古い
+        if (!turns.dropLimitRetry(guildId, channelId)) {
+          await responder.reply({ text: STALE_TURN_REPLY, ephemeral: true });
+          return;
+        }
+        await responder.update({ text: LIMIT_RETRY_DROPPED_TEXT, components: [] });
+        log(`［やり直さない］で利用枠待ちの依頼を取り消しました（guild=${guildId}）`);
         return;
       }
       if (action === "resend") {

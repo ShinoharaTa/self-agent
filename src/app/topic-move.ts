@@ -7,6 +7,7 @@ import { ensureGeneralDir, projectDir } from "../cc/starter.ts";
 import { DEFAULT_PERSONA_ID } from "../config.ts";
 import { escapeDiscordText } from "../discord/escape.ts";
 import { type HistoryStore, recordHistory } from "../store/history.ts";
+import type { LimitRetryStore } from "../store/limit-retries.ts";
 import type { TopicMoveStore } from "../store/topic-moves.ts";
 import { RENEW_SUMMARY_MAX_LENGTH, type TopicSession, type TopicSessionStore } from "../store/topic-sessions.ts";
 import type { KeyedSerialQueue } from "./queue.ts";
@@ -55,6 +56,8 @@ export type MoveDeps = {
   history?: Pick<HistoryStore, "add">;
   /** Discord の topic の書き換え（gateway.setChannelTopic）。無ければ書き換えない */
   setChannelTopic?: (channelId: string, topic: string) => Promise<void>;
+  /** 利用枠待ちの自動のやり直しの予約（#483。docs/plan/rate-limit-retry.md §4.5）。付け替えたら取り消す。無ければ取り消さない */
+  limitRetries?: Pick<LimitRetryStore, "remove">;
   log: (message: string) => void;
 };
 
@@ -239,6 +242,8 @@ export async function moveTopic(
       deps.log(`場所の付け替えの受け付けの知らせに失敗しました（${errorName(error)}）`);
     }
     const outcome = await queued;
+    // 場所を付け替えたら、利用枠待ちの自動のやり直しは取り消す（知らせは出さない。#483）
+    if (outcome.result === "moved") deps.limitRetries?.remove(input.channelId);
     // (4) topic の書き換えは待たない（回数の制限で待たされることがある）。失敗は log だけ
     if (outcome.result === "moved" && deps.setChannelTopic !== undefined) {
       const title = deps.topicSessions.get(input.channelId)?.title;
