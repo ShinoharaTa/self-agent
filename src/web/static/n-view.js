@@ -26,9 +26,9 @@ const PUSH = { in: { class: "n-push" }, out: { class: "n-push n-push-out" } };
 
 /**
  * 押して入る画面。戻るボタンはアイコンだけ（名前は aria-label）。leaving が真なら出の動きにし、その動きが終わったら onGone()
- * （入りの動きの終わりでは呼ばない。中の要素の動きの終わりも見ない）
+ * （入りの動きの終わりでは呼ばない。中の要素の動きの終わりも見ない）。foot は中身の下・送る箱の外に置く節（話題を始めるの［始める］。在る時だけ）
  */
-export function Push({ title, leaving, onBack, onGone, children }) {
+export function Push({ title, leaving, onBack, onGone, foot, children }) {
   const out = leaving === true;
   const end = (event) => {
     if (out && event && event.target === event.currentTarget && onGone) onGone();
@@ -39,5 +39,6 @@ export function Push({ title, leaving, onBack, onGone, children }) {
       <h1 id="n-push-title" class="n-view-title">${title}</h1>
     </header>
     <div class="n-view-body"><div class="n-view-in">${children}</div></div>
+    ${foot || null}
   </section>`;
 }

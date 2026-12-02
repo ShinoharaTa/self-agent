@@ -406,9 +406,10 @@ test("web n-shell: 選ぶ札はラジオで、選んだ物だけ checked、押�
   assert.deepEqual(find(odd, "n-pick-sw"), []);
   assert.deepEqual(byType(odd, "input").map((e) => e.props.checked), [true]);
   press(byType(odd, "input")[0], "onChange");
-  // swatch が真でなければ丸を出さない。列は 2 のときだけ 2 列
+  // swatch が真でなければ丸を出さない。列は 2・3 のときだけ 2 列・3 列
   assert.deepEqual(find(one(Picks({ legend: "x", name: "x", value: "ai", options, swatch: 1 })), "n-pick-sw"), []);
-  for (const columns of [1, undefined, 3, "2"]) assert.deepEqual(find(one(Picks({ legend: "x", name: "x", options, columns })), "n-picks-in").map(classOf), [["n-picks-in", "n-picks-1"]], String(columns));
+  assert.deepEqual(find(one(Picks({ legend: "x", name: "x", options, columns: 3 })), "n-picks-in").map(classOf), [["n-picks-in", "n-picks-3"]]);
+  for (const columns of [1, undefined, 4, "2"]) assert.deepEqual(find(one(Picks({ legend: "x", name: "x", options, columns })), "n-picks-in").map(classOf), [["n-picks-in", "n-picks-1"]], String(columns));
   for (const bad of [null, undefined, "x", {}]) assert.deepEqual(find(one(Picks({ legend: "x", name: "x", options: bad })), "n-pick"), [], String(bad));
   // 値に合う札が無ければ、どれも checked でない
   assert.deepEqual(byType(one(Picks({ legend: "x", name: "x", value: "none", options })), "input").map((e) => e.props.checked), [false, false, false, false]);
@@ -1009,7 +1010,7 @@ test("web n-shell: アイコンの id の表と n-icons.svg の symbol が同じ
   const ids = [...svg.matchAll(/<symbol id="([^"]+)"/g)].map((m) => m[1] ?? "");
   assert.deepEqual([...ids].sort(), [...ICON_NAMES].sort());
   assert.equal(new Set(ids).size, ids.length, "同じ id が 2 つ");
-  assert.deepEqual([...ICON_NAMES], ["conv", "list", "next", "task", "bell", "back", "check", "send", "down", "search", "pin"]);
+  assert.deepEqual([...ICON_NAMES], ["conv", "list", "next", "task", "bell", "back", "check", "send", "down", "search", "pin", "plus"]);
   // 中身: symbol は 24 の格子で、色と太さを書かない。script・on…=・外を指す href が無い
   assert.equal(svg.match(/<symbol\b/g)?.length, ids.length);
   for (const m of svg.matchAll(/<symbol\b[^>]*>/g)) assert.match(m[0], /^<symbol id="[a-z]+" viewBox="0 0 24 24">$/, m[0]);

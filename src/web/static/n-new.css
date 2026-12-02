@@ -1,0 +1,128 @@
+/* 新しい入口の「話題を始める」（n-new.js。docs/plan/web-ui-home.md §4.6 の N2b）。札は n-pick.css。数と色は n-tokens.css のトークンだけ */
+.n-new {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s5);
+}
+
+.n-new-hint {
+  margin: var(--s2) 0 0;
+  font-size: var(--t-s);
+  color: var(--mute);
+}
+
+.n-new-field {
+  display: flex;
+  flex-direction: column;
+}
+
+/* 見出しは札の組の legend（.n-picks-legend）と同じ形 */
+.n-new-lb {
+  margin-bottom: var(--s2);
+  font-size: var(--t-s);
+  font-weight: 700;
+}
+
+/* 16px（--t-b）で iOS の拡大を防ぐ */
+.n-new-ta {
+  width: 100%;
+  min-height: calc(var(--hit) * 2.5);
+  margin: 0;
+  padding: var(--s3) var(--s4);
+  border: 0;
+  border-radius: var(--r1);
+  background: var(--surface);
+  color: var(--ink);
+  caret-color: var(--accent);
+  resize: none;
+  overflow-wrap: anywhere;
+  font-family: var(--f-jp);
+  font-size: var(--t-b);
+  line-height: 1.6;
+}
+
+.n-new-ta::placeholder {
+  color: var(--mute);
+}
+
+/* 焦点の輪は入力欄と同じ（箱の外に accent の線） */
+.n-new-ta:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 var(--ol-off) var(--accent);
+}
+
+.n-new-ta[aria-invalid="true"] {
+  box-shadow: 0 0 0 var(--ol-off) var(--stop);
+}
+
+.n-new-ta[aria-invalid="true"]:focus-visible {
+  box-shadow: 0 0 0 var(--ol-off) var(--accent);
+}
+
+.n-new-count {
+  margin: var(--s1) 0 0;
+  text-align: right;
+  font-size: var(--t-xs);
+  color: var(--mute);
+}
+
+/* 超えた時（--stop は印だけなので字に使わない） */
+.n-new-over {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+/* 理由の 1 行（印の丸は --stop、字は --ink） */
+.n-new-err {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s2);
+  margin: var(--s2) 0 0;
+  font-size: var(--t-s);
+  color: var(--ink);
+}
+
+.n-new-err::before {
+  content: "";
+  flex: none;
+  width: var(--card-mk);
+  height: var(--card-mk);
+  border-radius: 50%;
+  background: var(--stop);
+}
+
+/* 下の帯（送る箱の外。キーボードが出ても見えている所の下に付く） */
+.n-new-foot {
+  flex: none;
+  padding: var(--s2) var(--gr) var(--s2) var(--gl);
+  box-shadow: var(--rule-top);
+  background: var(--ground);
+}
+
+/* accent の塗りは 1 画面にこれだけ */
+.n-new-go {
+  display: block;
+  width: 100%;
+  max-width: var(--w-read);
+  min-height: var(--hit);
+  margin: 0 auto;
+  border-radius: var(--r1);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: var(--t-m);
+  font-weight: 700;
+  transition: transform var(--d-fast) var(--eo);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .n-new-go:enabled:active {
+    transform: scale(.97);
+  }
+}
+
+/* 押せない間は N4b の［対応］と同じ形（地 --surface-2・字 --mute。薄めない） */
+.n-new-go:disabled {
+  background: var(--surface-2);
+  color: var(--mute);
+  cursor: default;
+}

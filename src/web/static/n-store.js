@@ -29,7 +29,7 @@ const AFTER_MAX = 4;
 const ID_RE = /^\d{1,25}$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 /** 決まった口を持つ種類（ほかは turns:<channelId>） */
-const KINDS = Object.freeze(["status", "today", "topics", "running", "tasks", "tasks:done", "reminders", "notices", "github"]);
+const KINDS = Object.freeze(["status", "today", "topics", "running", "tasks", "tasks:done", "reminders", "notices", "github", "models"]);
 const LISTS = Object.freeze(["tasks", "reminders", "notices", "github"]);
 const DECISIONS = Object.freeze(["allow", "always", "deny"]);
 const MOVE_ACTIONS = Object.freeze(["accept", "keep"]);
@@ -80,6 +80,8 @@ export function createStore(env) {
     today: null,
     topics: null,
     topicsDone: null,
+    /** GET /api/models の応答（§4.6 の N2b。読み直しは予約せず、need に入った時に 1 回読む。読めなければ null のまま） */
+    models: null,
     seen: {},
     running: [],
     turns: {},
@@ -507,6 +509,11 @@ export function createStore(env) {
         handoff: !!(data && data.handoff),
       };
       patch({ github }, ["github"]);
+      return true;
+    },
+    async models() {
+      const data = await get("/api/models", "models");
+      patch({ models: data && typeof data === "object" ? data : null }, ["models"]);
       return true;
     },
   };
