@@ -268,6 +268,10 @@ export function fakeEnv(o: { hash?: string; mark?: Mark; kept?: Record<string, s
       log.push(`focusSel ${sel}${lost === true ? " lost" : ""}`);
       if (lost === true && page.lost) page.lost = false;
     },
+    focusPushSel(sel: string, lost?: boolean): void {
+      log.push(`focusPushSel ${sel}${lost === true ? " lost" : ""}`);
+      if (lost === true && page.lost) page.lost = false;
+    },
     talkBox(): Box | null {
       log.push("talkBox");
       const b = typeof page.box === "function" ? page.box() : page.box;

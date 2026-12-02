@@ -6,11 +6,13 @@
 // §4.6 の N1c: 読めた会話の行の後ろに尾（「動いている」行と［止める］・順番待ちの文・［続ける］）。頭の題の右に「動いている N · 待ち N」（押すと on.live()）、開いている間は頭の下に一覧（行は on.goLive(id)、［止める］は on.stop(id)）。
 // ［止める］・［続ける］は押している間 disabled。経過の字は 1 秒ごとに替わるので aria-live を付けない
 // §4.6 の N1d: 行と尾の間にカード（n-card.js の Cards。view.cards）。押す・選ぶは on.card(name, ...args) へ
+// §4.6 の N2c: 読めた会話の頭の右端に `⋯`（n-more.js の More。view.more）。押すと on.more()、一覧の外は on.moreOff()、行は on.moreGo(key)
 import { html } from "./c-lib.js";
 import { Cards } from "./n-card.js";
 import { Compose } from "./n-compose.js";
 import { Icon } from "./n-icon.js";
 import { Md } from "./n-md.js";
+import { More } from "./n-more.js";
 import { View } from "./n-view.js";
 
 /** 知らせの行のクラス（改行を含む知らせは左寄せ。字をつないで作らない） */
@@ -166,7 +168,7 @@ function intro(i) {
 
 /**
  * 会話の面。view は talkView の結果に配線が below・compose・live・tail を足した物（無ければ読み込み中）、
- * on = { open(id), hand(), older(), end(), scroll(box), input(id, text), send(id), key(id, k) → boolean, focus(), blur(), live(), goLive(id), stop(id), cont(id), card(name, ...args) }
+ * on = { open(id), hand(), older(), end(), scroll(box), input(id, text), send(id), key(id, k) → boolean, focus(), blur(), live(), goLive(id), stop(id), cont(id), card(name, ...args), more(), moreOff(), moreGo(key) }
  */
 export function Conv({ view, on }) {
   const v = view && typeof view === "object" ? view : { state: "wait", title: "会話" };
@@ -194,7 +196,8 @@ export function Conv({ view, on }) {
     const compose = v.compose && typeof v.compose === "object"
       ? html`<${Compose} view=${v.compose} on=${{ input: (id, text) => call("input", id, text), send: (id) => call("send", id), key: (id, k) => typeof h.key === "function" && h.key(id, k) === true, focus: () => call("focus"), blur: () => call("blur") }} />`
       : null;
-    return html`<${View} title=${v.title || "会話"} onScroll=${(event) => call("scroll", boxOf(event))} over=${over} foot=${compose} tools=${liveToggle(v.live, call)} drop=${liveList(v.live, call)}>${body}<//>`;
+    const tools = html`${liveToggle(v.live, call)}<${More} more=${v.more} on=${{ toggle: () => call("more"), off: () => call("moreOff"), go: (key) => call("moreGo", key) }} />`;
+    return html`<${View} title=${v.title || "会話"} onScroll=${(event) => call("scroll", boxOf(event))} over=${over} foot=${compose} tools=${tools} drop=${liveList(v.live, call)}>${body}<//>`;
   } else if (v.state === "missing") {
     body = html`<div class="n-conv">
       <p class="n-conv-msg">${v.id === null ? "開ける会話がありません。" : "この話題は開けません。"}</p>

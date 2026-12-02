@@ -1,0 +1,102 @@
+/* 新しい入口の会話の頭の `⋯` と小さい一覧（n-more.js。docs/plan/web-ui-home.md §2.1・§4.6 の N2c）。押した所のすぐ下に重ねる（下から出るシートにしない）。数と色は n-tokens.css のトークンだけ */
+/* 一覧と幕を頭の中で重ねる基準 */
+.n-more {
+  position: relative;
+  z-index: 3;
+  flex: none;
+  margin-inline-end: calc(var(--s3) * -1);
+}
+
+/* 「動いている N · 待ち N」の右に並ぶ時は、その右の引き込みを戻す */
+.n-view-head > .n-live-tog:has(+ .n-more) {
+  margin-inline-end: 0;
+}
+
+.n-more-btn {
+  display: grid;
+  place-items: center;
+  min-width: var(--hit);
+  min-height: var(--hit);
+  border-radius: var(--r1);
+  color: var(--ink);
+  transition: background-color var(--d-fast), transform var(--d-fast) var(--eo);
+}
+
+.n-more-btn:active,
+.n-more-btn[aria-expanded="true"] {
+  background: var(--surface-2);
+}
+
+.n-more-btn:active {
+  transform: scale(.95);
+}
+
+/* 一覧の外を押すと閉じる幕（見えない） */
+.n-more-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+}
+
+/* 一覧: ボタンのすぐ下。右端は面の右の空き（ボタンの引き込みの分を戻す）に揃える。影はここだけ（案 D の見本と同じ） */
+.n-more-list {
+  position: absolute;
+  top: calc(100% + var(--s1));
+  right: var(--s3);
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: var(--w-menu);
+  padding: var(--s1);
+  border-radius: var(--r2);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  transform-origin: top right;
+  animation: n-more-in var(--d-mid) var(--eo);
+}
+
+@keyframes n-more-in {
+  from {
+    opacity: 0;
+    transform: scale(.96) translateY(calc(var(--s1) * -1));
+  }
+}
+
+.n-more-row {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: flex-start;
+  min-height: var(--hit);
+  padding: var(--s1) var(--s3);
+  border-radius: var(--r1);
+  font-size: var(--t-m);
+  text-align: start;
+  color: var(--ink);
+  transition: background-color var(--d-fast);
+}
+
+.n-more-row:active:not(:disabled) {
+  background: var(--surface-2);
+}
+
+/* 押せない行は名前を薄くし、理由を下に小さく */
+.n-more-off {
+  cursor: default;
+}
+
+.n-more-off .n-more-lb {
+  color: var(--mute);
+}
+
+.n-more-why {
+  font-size: var(--t-xs);
+  color: var(--mute);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .n-more-btn:hover,
+  .n-more-row:hover:not(:disabled) {
+    background: var(--surface-2);
+  }
+}

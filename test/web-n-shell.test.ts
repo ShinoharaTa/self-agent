@@ -76,11 +76,12 @@ test("web n-shell: 経路の読み方（表のとおり。知らない物は leg
     ["#/new/p/My_App2", push("new", "p:My_App2")],
     ["#/look", push("look")],
     ["#/ch/42/place", push("place", "42")],
+    ["#/ch/42/topic", push("topic", "42")],
     ...[
       "#/settings", "#/usage", "#/files/x", "#/cc/1", "#/knowledge", "#/memories", "#/devlog", "#/status", "#/reminders", "#/github",
-      "#/ch/abc", "#/ch/", "#/ch/1/x", "#/ch/1/", "#/ch/1/place/", "#/ch/12345678901234567890123456", "#/ch/-1", "#/ch/1.5",
+      "#/ch/abc", "#/ch/", "#/ch/1/x", "#/ch/1/", "#/ch/1/place/", "#/ch/1/topic/", "#/ch/1/Topic", "#/ch/12345678901234567890123456", "#/ch/-1", "#/ch/1.5",
       "#/new/", "#/new/other", "#/new/p", "#/new/p/", "#/new/p/a.b", "#/new/p/a/b", "#/new/general/", "#/new/p:a", "#/new/x/a",
-      "#/topics/", "#/TOPICS", "#/Look", "#/new?x", "#/look#", "#/talk", "#/place", "#topics", "##/topics", "#//topics", "#/ ", " #/topics",
+      "#/topics/", "#/TOPICS", "#/Look", "#/new?x", "#/look#", "#/talk", "#/place", "#/topic", "#topics", "##/topics", "#//topics", "#/ ", " #/topics",
     ].map((h): [string, Route] => [h, LEGACY]),
   ];
   for (const [hash, want] of cases) {
@@ -90,7 +91,7 @@ test("web n-shell: 経路の読み方（表のとおり。知らない物は leg
   }
   // 字でない物
   for (const v of [null, undefined, 1, {}, ["#/topics"]]) assert.deepEqual(route.parseRoute(v), LEGACY, String(v));
-  assert.deepEqual(route.PUSH_TITLE, { new: "話題を始める", look: "設定", place: "場所を替える" });
+  assert.deepEqual(route.PUSH_TITLE, { new: "話題を始める", look: "設定", place: "場所を替える", topic: "この話題" });
 });
 
 test("web n-shell: 経路は往復する", () => {
@@ -106,6 +107,7 @@ test("web n-shell: 経路は往復する", () => {
     [push("new", "p:blog"), "#/new/p/blog"],
     [push("look"), "#/look"],
     [push("place", "9"), "#/ch/9/place"],
+    [push("topic", "9"), "#/ch/9/topic"],
   ];
   for (const [r, hash] of cases) {
     assert.equal(route.hashOf(r), hash, JSON.stringify(r));
@@ -126,6 +128,9 @@ test("web n-shell: baseOf は、直に開いた押して入る画面の下のタ
   // 場所を替える画面を直に開いた（under が無い・正しくない）→ その会話
   assert.deepEqual(route.baseOf(push("place", "5")), tab("talk", "5"));
   assert.deepEqual(route.baseOf(push("place", "5"), { kind: "tab", tab: "x", id: null }), tab("talk", "5"));
+  // 「この話題」も同じ（§4.6 の N2c）
+  assert.deepEqual(route.baseOf(push("topic", "5")), tab("talk", "5"));
+  assert.deepEqual(route.baseOf(push("topic", "5"), tab("talk")), tab("talk"));
   // ほかの押して入る画面を直に開いた → 会話（id 無し）
   for (const under of [undefined, null, {}, LEGACY, push("new"), tab("talk", "abc"), tab("topics", "1")]) {
     assert.deepEqual(route.baseOf(push("look"), under), tab("talk"), JSON.stringify(under));
@@ -1016,7 +1021,7 @@ test("web n-shell: アイコンの id の表と n-icons.svg の symbol が同じ
   const ids = [...svg.matchAll(/<symbol id="([^"]+)"/g)].map((m) => m[1] ?? "");
   assert.deepEqual([...ids].sort(), [...ICON_NAMES].sort());
   assert.equal(new Set(ids).size, ids.length, "同じ id が 2 つ");
-  assert.deepEqual([...ICON_NAMES], ["conv", "list", "next", "task", "bell", "back", "check", "send", "down", "search", "pin", "plus"]);
+  assert.deepEqual([...ICON_NAMES], ["conv", "list", "next", "task", "bell", "back", "check", "send", "down", "search", "pin", "plus", "more", "out"]);
   // 中身: symbol は 24 の格子で、色と太さを書かない。script・on…=・外を指す href が無い
   assert.equal(svg.match(/<symbol\b/g)?.length, ids.length);
   for (const m of svg.matchAll(/<symbol\b[^>]*>/g)) assert.match(m[0], /^<symbol id="[a-z]+" viewBox="0 0 24 24">$/, m[0]);

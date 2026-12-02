@@ -135,6 +135,13 @@ const app = createApp({
       const el = document.querySelector(".n-main " + sel);
       if (el) el.focus();
     },
+    /** 押して入る画面の中で sel に当たる最初の要素へ焦点を送る（無ければ何もしない。lost が真なら焦点が失われている時だけ。§4.6 の N2c） */
+    focusPushSel(sel, lost) {
+      const now = document.activeElement;
+      if (lost === true && now && now !== document.body && now.isConnected) return;
+      const el = document.querySelector(".n-push " + sel);
+      if (el) el.focus();
+    },
     /** 今 焦点が入力欄に在るか（測るだけ） */
     inInput() {
       const el = document.activeElement;

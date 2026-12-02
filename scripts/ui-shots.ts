@@ -235,6 +235,8 @@ const NEXT_SHOTS: readonly string[] = [
   "phone-dark-next-topics", "phone-dark-next-topics-find", "phone-dark-next-topics-done", "phone-light-next-topics",
   // 話題を始める（§4.6 の N2b）
   "phone-dark-next-new", "phone-dark-next-new-typing", "phone-dark-next-new-model", "phone-dark-next-new-error", "phone-light-next-new",
+  // `⋯` の小さい一覧と「この話題」（§4.6 の N2c）
+  "phone-dark-next-more", "phone-dark-next-topic", "phone-dark-next-topic-ask", "phone-dark-next-topic-done", "phone-light-next-more", "phone-light-next-topic",
   // 会話の中のカード（§4.6 の N1d）: 種類ごとに明暗 1 組
   ...(["dark", "light"] as const).flatMap((theme) => ["permission", "question", "close", "move", "stop"].map((kind) => `phone-${theme}-next-card-${kind}`)),
 ];
@@ -9562,6 +9564,197 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
           } finally {
             await off();
             await offTopics();
+          }
+          finish(label, from, problems);
+        });
+      } finally {
+        await ctx.close();
+      }
+    }
+
+    // ===== `⋯` と「この話題」（§4.6 の N2c）: 話題 T.open をプロジェクトのセッションに見立て（モード・ページの URL を足す）、書く操作は作り物で返す =====
+    /** 会話 T.open の channel にモードとページを足し、待ち・閉じる・新しくする・モードを作り物で受ける（posts に道を積む）。返す関数で外す */
+    async function fakeOps(page: Page, posts: string[]): Promise<() => Promise<void>> {
+      const state = { value: "active", mode: "default" };
+      const turns = async (route: Route): Promise<void> => {
+        const response = await route.fetch();
+        const json = (await response.json()) as { channel?: Record<string, unknown> | null };
+        const ch = json.channel;
+        if (!ch || ch.id !== T.open) {
+          await route.fulfill({ response, json });
+          return;
+        }
+        await route.fulfill({ response, json: { ...json, channel: { ...ch, state: state.value, project: { slug: "kakeibo-app", url: "https://example.test/kakeibo-app" }, projectDir: { dir: "kakeibo-app", permissionMode: state.mode } } } });
+      };
+      const ops = async (route: Route): Promise<void> => {
+        const url = new URL(route.request().url());
+        posts.push(url.pathname);
+        if (url.pathname.endsWith("/wait")) {
+          state.value = "waiting";
+          await route.fulfill({ status: 200, json: { state: "waiting" } });
+          return;
+        }
+        if (url.pathname.endsWith("/mode")) {
+          const body = route.request().postDataJSON() as { mode?: string };
+          state.mode = typeof body.mode === "string" ? body.mode : state.mode;
+          await route.fulfill({ status: 200, json: { mode: state.mode } });
+          return;
+        }
+        await route.fulfill({ status: 202, json: { accepted: true } });
+      };
+      const turnsUrl = (url: URL): boolean => url.pathname === `/api/channels/${T.open}/turns`;
+      const opsUrl = (url: URL): boolean =>
+        [`/api/sessions/${T.open}/wait`, `/api/sessions/${T.open}/close`, `/api/channels/${T.open}/renew`, `/api/topics/ch:${T.open}/mode`].includes(url.pathname);
+      await page.route(turnsUrl, turns);
+      await page.route(opsUrl, ops);
+      return async () => {
+        await page.unroute(turnsUrl, turns);
+        await page.unroute(opsUrl, ops);
+      };
+    }
+    /** `⋯` と「この話題」の今（一覧の行・押して入る画面の題・行・理由・1 行・確かめ・モード・リンク・当たり・はみ出し） */
+    const opsNow = (page: Page) =>
+      page.evaluate(() => {
+        const rect = (e: Element | null) => (e ? e.getBoundingClientRect() : null);
+        const push = document.querySelector(".n-push");
+        const body = push?.querySelector(".n-view-body") ?? null;
+        const list = document.querySelector(".n-more-list");
+        const btn = document.querySelector(".n-more-btn");
+        const lr = rect(list);
+        const br = rect(btn);
+        return {
+          expanded: btn?.getAttribute("aria-expanded") ?? null,
+          rows: [...document.querySelectorAll(".n-more-row")].map((e) => (e.textContent ?? "").trim()),
+          list: lr && br ? { top: lr.top - br.bottom, right: Math.round(br.right - lr.right), left: lr.left, width: lr.width } : null,
+          title: push?.querySelector(".n-view-title")?.textContent ?? null,
+          acts: [...(push?.querySelectorAll(".n-ops-list > li > .n-ops-btn") ?? [])].map((e) => `${(e.textContent ?? "").trim()}${(e as HTMLButtonElement).disabled ? " off" : ""}`),
+          whys: [...(push?.querySelectorAll(".n-ops-why") ?? [])].map((e) => (e.textContent ?? "").trim()),
+          msgs: [...(push?.querySelectorAll(".n-ops-msg") ?? [])].map((e) => (e.textContent ?? "").trim()),
+          ask: push?.querySelector(".n-ops-q")?.textContent ?? null,
+          mode: (push?.querySelector('input[name="n-ops-mode"]:checked') as HTMLInputElement | null)?.value ?? null,
+          links: [...(push?.querySelectorAll(".n-ops-link") ?? [])].map((e) => `${(e.textContent ?? "").trim()} ${e.getAttribute("href") ?? ""}`),
+          hits: [...document.querySelectorAll(".n-more-btn, .n-more-row, .n-push .n-ops-btn, .n-push .n-ops-link, .n-push .n-pick")].map((e) => {
+            const r = e.getBoundingClientRect();
+            return { what: (e.textContent ?? "").trim() || e.className, width: r.width, height: r.height };
+          }),
+          body: body ? { scrollWidth: body.scrollWidth, clientWidth: body.clientWidth } : null,
+          view: document.documentElement.clientWidth,
+          // 押して入る画面が出ている間、裏の `⋯` の所を押すと当たるのは押して入る画面の物
+          under: push && br ? !(document.elementFromPoint(br.left + br.width / 2, br.top + br.height / 2)?.closest(".n-push") ?? null) : false,
+        };
+      });
+    type OpsNow = Awaited<ReturnType<typeof opsNow>>;
+    const opsProblems = (n: OpsNow, where: string): string[] => [
+      ...n.hits.filter((r) => r.height < HIT_MIN.phone || r.width < HIT_MIN.phone).map((r) => `${where}: ${r.what} の当たりが ${Math.round(r.width)}×${Math.round(r.height)}`),
+      ...(n.body !== null && n.body.scrollWidth > n.body.clientWidth ? [`d ${where}: 「この話題」の箱が横にはみ出す（${JSON.stringify(n.body)}）`] : []),
+      ...(n.list !== null && (n.list.left < 0 || n.list.left + n.list.width > n.view) ? [`d ${where}: 一覧が画面の外（${JSON.stringify(n.list)}）`] : []),
+      ...(n.under ? [`${where}: 裏の会話の \`⋯\` が押して入る画面の上に出ている`] : []),
+    ];
+    const opsNames = ["phone-dark-next-more", "phone-dark-next-topic", "phone-dark-next-topic-ask", "phone-dark-next-topic-done"];
+    if (opsNames.some(wanted)) {
+      const label = "next-phone-dark-ops";
+      const { ctx, page } = await contextFor("phone", "dark", label);
+      try {
+        await step("next-ops", opsNames, async () => {
+          const from = logLines.length;
+          const problems: string[] = [];
+          const posts: string[] = [];
+          const off = await fakeOps(page, posts);
+          try {
+            await open(page, `#/ch/${T.open}`);
+            // `⋯` を押すと、ボタンのすぐ下・右端を面の右の空きに揃えて一覧（この話題・設定）
+            await page.locator(".n-more-btn").click();
+            await settled(page);
+            const menu = await opsNow(page);
+            problems.push(...opsProblems(menu, "一覧"));
+            if (menu.expanded !== "true" || menu.rows.join(",") !== "この話題,設定") problems.push(`一覧: ${String(menu.expanded)}・${menu.rows.join(",")}`);
+            if (menu.list === null || menu.list.top < 0 || menu.list.top > 12 || Math.abs(menu.list.right - 12) > 1) problems.push(`一覧の置き場所: ${JSON.stringify(menu.list)}（ボタンのすぐ下・右端は面の右の空きのはず）`);
+            await blurAll(page);
+            if (problems.length === 0) await shot(page, "phone-dark-next-more");
+            // Esc で閉じる
+            await page.keyboard.press("Escape");
+            await settled(page);
+            if ((await opsNow(page)).rows.length !== 0) problems.push("Esc: 一覧が閉じない");
+            // 外を押すと閉じる
+            await page.locator(".n-more-btn").click();
+            await settled(page);
+            await page.mouse.click(20, 400);
+            await settled(page);
+            if ((await opsNow(page)).rows.length !== 0) problems.push("外を押す: 一覧が閉じない");
+            // 「この話題」で押して入る（履歴に積む）
+            const before = await lookOf(page);
+            await page.locator(".n-more-btn").click();
+            await settled(page);
+            await page.locator(".n-more-row", { hasText: "この話題" }).click();
+            await settled(page);
+            const opened = await lookOf(page);
+            if (opened.hash !== `#/ch/${T.open}/topic` || opened.history !== before.history + 1 || opened.dialogs !== 1) problems.push(`この話題: ${opened.hash}・履歴 ${before.history} → ${opened.history}・dialog ${opened.dialogs}`);
+            const sheet = await opsNow(page);
+            problems.push(...opsProblems(sheet, "この話題"));
+            if (sheet.title !== "この話題" || sheet.acts.join(",") !== "待ちにする,閉じる,会話を新しくする" || sheet.mode !== "default") problems.push(`この話題: ${JSON.stringify([sheet.title, sheet.acts, sheet.mode])}`);
+            const discord = new RegExp(`^Discord で開く https://discord\\.com/channels/\\d+/${T.open}$`);
+            if (sheet.links.length !== 2 || sheet.links[0] !== "ページを開く https://example.test/kakeibo-app" || !discord.test(sheet.links[1] ?? "")) problems.push(`リンク: ${sheet.links.join(",")}`);
+            await blurAll(page);
+            if (problems.length === 0) await shot(page, "phone-dark-next-topic");
+            // 閉じるは確かめ（送らない）。［やめる］で戻る
+            await page.locator(".n-ops-btn", { hasText: "閉じる" }).click();
+            await settled(page);
+            const ask = await opsNow(page);
+            if (ask.ask !== "閉じますか" || posts.length !== 0) problems.push(`閉じる: 確かめ ${String(ask.ask)}・送り ${posts.join(",")}`);
+            problems.push(...opsProblems(ask, "確かめ"));
+            await blurAll(page);
+            if (problems.length === 0) await shot(page, "phone-dark-next-topic-ask");
+            await page.locator(".n-ops-ask .n-ops-btn", { hasText: "やめる" }).click();
+            await settled(page);
+            if ((await opsNow(page)).ask !== null) problems.push("［やめる］: 確かめが消えない");
+            // 待ちにする（すぐ送る）→ 1 行と、押せない理由
+            await page.locator(".n-ops-btn", { hasText: "待ちにする" }).click();
+            await settled(page);
+            // モードを plan に
+            await page.locator(".n-push .n-pick", { hasText: "plan" }).click();
+            await settled(page);
+            const done = await opsNow(page);
+            if (posts.join(",") !== `/api/sessions/${T.open}/wait,/api/topics/ch:${T.open}/mode`) problems.push(`送り: ${posts.join(",")}`);
+            if (!done.acts.includes("待ちにする off") || !done.whys.includes("進行中のときだけ")) problems.push(`待ちの後: ${done.acts.join(",")}・${done.whys.join(",")}`);
+            if (done.mode !== "plan" || !done.msgs.includes("許可のモードを plan にしました")) problems.push(`モードの後: ${String(done.mode)}・${done.msgs.join(",")}`);
+            problems.push(...opsProblems(done, "押した後"));
+            await blurAll(page);
+            if (problems.length === 0) await shot(page, "phone-dark-next-topic-done");
+            // 戻ると会話
+            await page.goBack();
+            await settled(page);
+            if ((await lookOf(page)).hash !== `#/ch/${T.open}`) problems.push(`戻る: ${(await lookOf(page)).hash}`);
+          } finally {
+            await off();
+          }
+          finish(label, from, problems);
+        });
+      } finally {
+        await ctx.close();
+      }
+    }
+    if (["phone-light-next-more", "phone-light-next-topic"].some(wanted)) {
+      const label = "next-phone-light-ops";
+      const { ctx, page } = await contextFor("phone", "light", label);
+      try {
+        await step("next-ops-light", ["phone-light-next-more", "phone-light-next-topic"], async () => {
+          const from = logLines.length;
+          const problems: string[] = [];
+          const off = await fakeOps(page, []);
+          try {
+            await open(page, `#/ch/${T.open}`);
+            await page.locator(".n-more-btn").click();
+            await settled(page);
+            problems.push(...metaProblems(await lookOf(page), "light"), ...opsProblems(await opsNow(page), "明るい一覧"));
+            await blurAll(page);
+            if (problems.length === 0) await shot(page, "phone-light-next-more");
+            await page.locator(".n-more-row", { hasText: "この話題" }).click();
+            await settled(page);
+            problems.push(...opsProblems(await opsNow(page), "明るいこの話題"));
+            await blurAll(page);
+            if (problems.length === 0) await shot(page, "phone-light-next-topic");
+          } finally {
+            await off();
           }
           finish(label, from, problems);
         });
