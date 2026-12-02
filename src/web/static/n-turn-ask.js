@@ -2,12 +2,13 @@
 // 送る口・本文（requestHash・answers・selected）・二重送信の止め（データ層の pending の鍵）・受け付けたら消える条件・通らなかった時の字は、会話の中のカード（n-run.js の cardOn。§4.6 の N1d）と同じ。
 // 押した時のサーバーの読み（一覧の turn）に、押したカードと同じ key の物が在って送っている最中でない時だけ送る（読み直しの間に他の端末で答えられて要求が替わっていれば送らない）。
 // 問い 6 = c: ［元に戻す］は出さず、押したらすぐ送る。通らなかったら押せる形のまま、そのカードの下に理由を 1 行（次にそのカードを押すか、タブを離れるまで）。
-// 質問の選びと締めの候補の選びはこの画面の間だけ持つ（会話の中のカードの選びとは別）
+// 質問の選びと締めの候補の選びはこの画面の間だけ持つ（会話の中のカードの選びとは別）。受け付けた印と締めを送っている印は会話の中のカードと共通（配線が渡す。外すのも配線）
 import { answerNote, closeNote, emptyDraft, moveNote, permitNote, pickLabel, pickOther, questionPicks } from "./n-ask.js";
 import { answerOf } from "./n-turn.js";
 
 /**
- * env = { store, clock: { now }, draw(), shown()（あなたの番のタブが出ていて、押して入る画面が重なっていない間）, refocus()（焦点が失われていれば題へ） }。
+ * env = { store, clock: { now }, draw(), shown()（あなたの番のタブが出ていて、押して入る画面が重なっていない間）, refocus()（焦点が失われていれば題へ）,
+ * answered（受け付けたカードの key → 会話の id。会話の中のカードと同じ Map）, confirming（締めの確認から送っている会話の id。同じ Set） }。
  * 返す口: input(st)（turnView の ask）・on(channelId, name, ...args)・leave()（タブを離れた）
  */
 export function createTurnAsk(env) {
@@ -16,10 +17,10 @@ export function createTurnAsk(env) {
   const asks = new Map();
   /** 締めの確認の候補の選んだ番号（会話の id → Set） */
   const picks = new Map();
-  /** 受け付けたカード（key → 会話の id）。一覧の読みからカードが消えるまで、その番を出さない */
-  const answered = new Map();
+  /** 受け付けたカード（key → 会話の id）。読みからカードが消えるまで、その番を出さない */
+  const answered = env.answered;
   /** 締めの確認から close/confirm を送っている会話の id */
-  const confirming = new Set();
+  const confirming = env.confirming;
   /** 通らなかった時の 1 行（カードの key → 字） */
   const notes = new Map();
 
@@ -30,16 +31,7 @@ export function createTurnAsk(env) {
     return list.find((t) => t && t.id === key && t.turn && typeof t.turn === "object") || null;
   }
 
-  /** 受け付けた印のうち、今の読みにもうカードの無い分を外す */
-  function prune(st) {
-    for (const [key, id] of answered) {
-      const card = answerOf("ch:" + id, srcOf(st.topics, id), { pending: st.pending, confirming, answered: null }, clock.now());
-      if (card === null || card.key !== key) answered.delete(key);
-    }
-  }
-
   function input(st) {
-    if (answered.size > 0) prune(st);
     return { pending: st.pending, drafts: asks, picks, answered: new Set(answered.keys()), confirming, notes };
   }
 

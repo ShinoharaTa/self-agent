@@ -355,3 +355,67 @@ test("n-run: 番のカードの質問は選んで［答える］で answers、�
   assert.deepEqual(t.last().turn.cards.map((c: Obj) => c.key), ["turn:ch:1", "turn:ch:4"]);
   assert.deepEqual(t.last().badges.turn, { count: 2 });
 });
+
+test("n-turns: 番のカードの許可・質問は先頭に残り時間の 1 行（60 秒を切ったら印）。締め・付け替えは出さない", () => {
+  const near = Date.parse("2026-11-29T03:04:30.000Z");
+  const v = turnView({ topics: askTopics(), seen: {}, zone: ZONE, now: near });
+  assert.deepEqual(v.cards.map((c: Obj) => c.answer?.left ?? null), [null, "残り 30 秒", "残り 30 秒", null, null]);
+  const t = tree(v);
+  const lefts = find(t, "n-card-left");
+  assert.deepEqual(lefts.map((e) => [textOf(e), e.props["data-urgent"]]), [["残り 30 秒", "true"], ["残り 30 秒", "true"]]);
+  const far = tree(view({ topics: askTopics() }));
+  assert.deepEqual(find(far, "n-card-left").map(textOf), ["残り 5 分 0 秒", "残り 5 分 0 秒"]);
+});
+
+test("n-run: あなたの番のタブで許可・質問の残りが出ている間は 1 秒ごとに描き直す（ほかのタブ・残りの無い番だけなら掛けない）", async () => {
+  // 作り物の時計の今は 2026-11-29T00:00Z
+  const soon = "2026-11-29T00:05:00.000Z";
+  const t = askBoot(askTopics({ p: perm({ expiresAt: soon }), q: quest({ expiresAt: soon }) }));
+  await flush();
+  const tickSets = (): number => t.clock.app.sets.filter((j: { id: number; ms: number }) => j.ms === 1000 && t.clock.pending(j.id)).length;
+  assert.equal(cardOfKey(t, "turn:ch:1")?.answer.left, "残り 5 分 0 秒");
+  assert.equal(tickSets(), 1);
+  t.clock.late(2000);
+  const id = t.clock.app.sets.find((j: { id: number; ms: number }) => j.ms === 1000 && t.clock.pending(j.id))?.id ?? -1;
+  await t.clock.ring(id);
+  assert.equal(cardOfKey(t, "turn:ch:1")?.answer.left, "残り 4 分 58 秒");
+  assert.equal(tickSets(), 1);
+  t.last().on.tab("tasks");
+  assert.equal(tickSets(), 0);
+  const none = askBoot(askTopics({ p: null, q: null }));
+  await flush();
+  assert.equal(none.clock.app.sets.filter((j: { id: number; ms: number }) => j.ms === 1000 && none.clock.pending(j.id)).length, 0);
+});
+
+test("n-run: 会話の中のカードで答えた直後は、同じ要求の番のカードを出さない（受け付けた印は共通。一覧からも会話からも消えたら外す）", async () => {
+  const f = fakeEnv({ hash: "#/ch/1" });
+  f.http.routes.set("/api/status", { status: 200, body: { stopping: false, github: { enabled: false }, timeZone: ZONE } });
+  f.http.routes.set("/api/topics", { status: 200, body: askTopics() });
+  let pending: Obj | null = perm();
+  f.http.routes.set("/api/channels/1/turns", () => ({ status: 200, body: { channel: { id: "1", kind: "session", name: "ch-1", title: "", state: "active", permission: pending, closeDraft: null, moveProposal: null }, turns: [], hasMore: false } }));
+  f.http.routes.set("/api/topics/ch:1/read", { status: 200, body: { ok: true } });
+  f.http.routes.set("/api/cc/permissions/41/allow", { status: 200, body: { ok: true } });
+  const app = createApp(f.env);
+  app.start();
+  await flush();
+  const last = (): Obj => f.draws.at(-1) as Obj;
+  assert.deepEqual(last().talk.cards.map((c: Obj) => c.key), ["permit:41"]);
+  app.on.card("permit", 41, "allow");
+  await flush();
+  assert.deepEqual(last().talk.cards, []);
+  // 一覧はまだ古い（許可の番が在る）が、番のカードは出さず、押しても送らない
+  last().on.tab("turn");
+  await flush();
+  assert.equal(last().turn.cards.find((c: Obj) => c.key === "turn:ch:1"), undefined);
+  app.on.turnCard("1", "permit", 41, "deny");
+  assert.equal(f.http.calls.filter((c) => c.method === "POST" && c.path.startsWith("/api/cc/")).length, 1);
+  // 一覧からも消えたら印を外す（同じ key の要求が後で来ても出る）
+  pending = null;
+  f.http.routes.set("/api/topics", { status: 200, body: askTopics({ p: null }) });
+  f.store.refresh("topics");
+  await f.clock.advance(2000);
+  f.http.routes.set("/api/topics", { status: 200, body: askTopics() });
+  f.store.refresh("topics");
+  await f.clock.advance(2000);
+  assert.equal(last().turn.cards.find((c: Obj) => c.key === "turn:ch:1")?.answer.key, "permit:41");
+});

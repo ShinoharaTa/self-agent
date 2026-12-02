@@ -2,7 +2,7 @@
 // 種類は 許可（［許可］［いつも許可］［断る］。［いつも許可］はルールが在る時だけ）・質問（問ごとの選択肢と「その他」・［答える］［やめる］）・締めの確認（候補を選ぶ・［全部登録］［選んだものを登録］［登録しない］）・
 // 付け替えの提案（［替える］［このまま］）。止まったターンはカードにしない（今の画面と同じ）。一番上のカードだけ強い色（strong）。
 // 押す・選ぶは on へ（送るか・押せるかは配線が決める）。送っている間（busy）はボタンも選びも disabled。「その他」の欄は制御しない（最初の字だけ defaultValue で入れ、いつも木に置いて hidden で隠す）
-// あなたの番のカードの中（§4.6 の N3b）は CardBody: 頭の行（種類・残り時間）を描かず、中身とボタンだけ（種類・場所・待ち始めは番のカードの頭が持つ）
+// あなたの番のカードの中（§4.6 の N3b）は CardBody: 頭の行を描かず、中身とボタンだけ（種類・場所・待ち始めは番のカードの頭が持つ）。許可・質問の残り時間だけは先頭に 1 行（今の殻と同じ。締め・付け替えの右の字は出さない）
 import { html } from "./c-lib.js";
 import { BOTH_PLACES, MOVE_TEXT, OTHER_MAX, PERMISSION_NOTE, QUESTION_NOTE } from "./n-ask.js";
 
@@ -28,7 +28,10 @@ function Btn({ kind, label, busy, off, reason, press }) {
 
 /** 枠（頭の行: 種類 · あなたの番 と右の字。urgent なら右の字に印）。card.bare なら頭の行を描かない */
 function Frame({ card, label, side, urgent, children }) {
-  if (card.bare === true) return html`<div class=${card.strong === true ? BARE.strong.class : BARE.plain.class} data-kind=${card.kind}>${children}</div>`;
+  if (card.bare === true) {
+    const left = (card.kind === "permission" || card.kind === "question") && side ? html`<p class="n-card-left" data-urgent=${urgent ? "true" : undefined}>${side}</p>` : null;
+    return html`<div class=${card.strong === true ? BARE.strong.class : BARE.plain.class} data-kind=${card.kind}>${left}${children}</div>`;
+  }
   return html`<section class=${card.strong === true ? BOX.strong.class : BOX.plain.class} aria-label=${label} data-kind=${card.kind}>
     <p class="n-card-h">
       <span class="n-card-kd">${KIND[card.kind] || ""}</span>

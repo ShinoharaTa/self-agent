@@ -26,6 +26,19 @@
   min-width: 0;
 }
 
+/* 番のカードの中の残り時間の 1 行（頭の行の右の字と同じ形） */
+.n-card-left {
+  margin: 0;
+  font-size: var(--t-s);
+  color: var(--mute);
+  font-variant-numeric: tabular-nums;
+}
+
+.n-card-left[data-urgent="true"] {
+  font-weight: 700;
+  color: var(--ink);
+}
+
 .n-card-strong {
   background: var(--accent);
   color: var(--on-accent);
@@ -82,6 +95,11 @@
   background: var(--on-accent);
 }
 
+.n-card-strong .n-card-left {
+  color: var(--on-accent-3);
+}
+
+.n-card-strong .n-card-left[data-urgent="true"],
 .n-card-strong .n-card-side[data-urgent="true"] {
   color: var(--on-accent);
 }
@@ -304,11 +322,18 @@
 }
 
 /* 押せない間は N4b の［対応］と同じ形（地 --surface-2・字 --mute。薄めない） */
-.n-card-btn:disabled,
-.n-card-strong .n-card-btn:disabled {
+.n-card-btn:disabled {
   transform: none;
   background: var(--surface-2);
   color: var(--mute);
+  cursor: default;
+}
+
+/* 強い地の上で押せない間は地を付けず、字を --on-accent の薄い形に（押せる時より目立たせない） */
+.n-card-strong .n-card-btn:disabled {
+  transform: none;
+  background: none;
+  color: var(--on-accent-4);
   cursor: default;
 }
 

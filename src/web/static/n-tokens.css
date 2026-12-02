@@ -4,6 +4,7 @@
  * 規則は 14 個をこの順に（test/web-next.test.ts が見張る）: 1 藍の明と明暗によらない物／2 藍の暗（OS）／3 藍の暗（指定。2 と同じ名前・同じ値）／
  * 4〜12 色の組ごとに 明・暗（OS）・暗（指定）／13 動きを減らす設定／14 ソフトキーボードが出ている間（箱 #n-root の data-kb）。色の組の明は 2・3 と同じ強さなので後ろに書いて勝つ。順を替えない。
  * --stop・--live は印（点・輪・線）だけに使い、字の色には使わない。--surface-3 は押した時の地と、面の上に浮かせる小さい札（「↓ 新しい返事」）の地。その上に置く字は --ink だけ（--mute・--accent を置かない）。
+ * --on-accent-4 は強い地の上の押せないボタンの字（薄い形。押せない物なので字のコントラストの決まりの外）。
  * 新しい色・寸法が要る段は、ここに足す（部品の CSS に数と色を書かない）
  */
 
@@ -20,6 +21,7 @@
   --on-accent: #FFFFFF;
   --on-accent-2: rgba(255,255,255,.16);
   --on-accent-3: rgba(255,255,255,.8);
+  --on-accent-4: rgba(255,255,255,.5);
   --sw-ai: #2D45E4;
   --sw-wakatake: #176B45;
   --sw-kaki: #9A3D16;
@@ -125,6 +127,7 @@
     --on-accent: #0B0F2E;
     --on-accent-2: rgba(11,15,46,.13);
     --on-accent-3: rgba(11,15,46,.86);
+    --on-accent-4: rgba(11,15,46,.5);
     --sw-ai: #8291FF;
     --sw-wakatake: #5ED29B;
     --sw-kaki: #FF9D70;
@@ -150,6 +153,7 @@
   --on-accent: #0B0F2E;
   --on-accent-2: rgba(11,15,46,.13);
   --on-accent-3: rgba(11,15,46,.86);
+  --on-accent-4: rgba(11,15,46,.5);
   --sw-ai: #8291FF;
   --sw-wakatake: #5ED29B;
   --sw-kaki: #FF9D70;
@@ -171,6 +175,7 @@
   --on-accent: #FFFFFF;
   --on-accent-2: rgba(255,255,255,.14);
   --on-accent-3: rgba(255,255,255,.82);
+  --on-accent-4: rgba(255,255,255,.5);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -183,6 +188,7 @@
     --on-accent: #04170D;
     --on-accent-2: rgba(4,23,13,.13);
     --on-accent-3: rgba(4,23,13,.78);
+    --on-accent-4: rgba(4,23,13,.5);
   }
 }
 
@@ -195,6 +201,7 @@
   --on-accent: #04170D;
   --on-accent-2: rgba(4,23,13,.13);
   --on-accent-3: rgba(4,23,13,.78);
+  --on-accent-4: rgba(4,23,13,.5);
 }
 
 /* 7〜9. 柿 */
@@ -207,6 +214,7 @@
   --on-accent: #FFFFFF;
   --on-accent-2: rgba(255,255,255,.14);
   --on-accent-3: rgba(255,255,255,.82);
+  --on-accent-4: rgba(255,255,255,.5);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -219,6 +227,7 @@
     --on-accent: #2A0E02;
     --on-accent-2: rgba(42,14,2,.13);
     --on-accent-3: rgba(42,14,2,.78);
+    --on-accent-4: rgba(42,14,2,.5);
   }
 }
 
@@ -231,6 +240,7 @@
   --on-accent: #2A0E02;
   --on-accent-2: rgba(42,14,2,.13);
   --on-accent-3: rgba(42,14,2,.78);
+  --on-accent-4: rgba(42,14,2,.5);
 }
 
 /* 10〜12. 鼠 */
@@ -243,6 +253,7 @@
   --on-accent: #FFFFFF;
   --on-accent-2: rgba(255,255,255,.16);
   --on-accent-3: rgba(255,255,255,.8);
+  --on-accent-4: rgba(255,255,255,.5);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -255,6 +266,7 @@
     --on-accent: #2B0614;
     --on-accent-2: rgba(43,6,20,.13);
     --on-accent-3: rgba(43,6,20,.8);
+    --on-accent-4: rgba(43,6,20,.5);
   }
 }
 
@@ -267,6 +279,7 @@
   --on-accent: #2B0614;
   --on-accent-2: rgba(43,6,20,.13);
   --on-accent-3: rgba(43,6,20,.8);
+  --on-accent-4: rgba(43,6,20,.5);
 }
 
 /* 13. 動きを減らす設定（送りは見えず、animationend は来る） */
