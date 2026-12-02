@@ -76,7 +76,7 @@ function deferred(): { promise: Promise<void>; resolve: () => void } {
 function setup(
   t: TestContext,
   steps: FakeRunStep[],
-  options: { history?: boolean; db?: DatabaseSync; stopping?: () => boolean } = {},
+  options: { history?: boolean; db?: DatabaseSync; stopping?: () => boolean; ownerConnected?: (channelId: string) => boolean } = {},
 ) {
   const db = options.db ?? tempDb(t);
   const clock = { now: NOW };
@@ -113,6 +113,7 @@ function setup(
     timers: NO_TIMERS,
     ...(options.history === true ? { history } : {}),
     ...(options.stopping === undefined ? {} : { stopping: options.stopping }),
+    ...(options.ownerConnected === undefined ? {} : { ownerConnected: options.ownerConnected }),
     onTurnEnd: (event) => events.push(event),
     limitRetries,
     log,
@@ -246,8 +247,8 @@ test("due_at の前の tick は何もしない。過ぎた tick は同じ SDK �
   assert.equal(env.ownerRows("topic-1").length, 1);
   assert.deepEqual(env.limitRetries.all(), []);
   assert.deepEqual(env.gateway.sent.at(-1), { channelId: "topic-1", text: "まとめました", replyToId: undefined });
-  // 統括のまとめで鳴らさない（鳴った扱い）
-  assert.deepEqual(env.events.map((event) => [event.outcome, event.pinged]), [["failed", false], ["done", true]]);
+  // 待つ間の返事はまとめに渡さず、やり直しのターンの終わりは鳴らさない（quiet）
+  assert.deepEqual(env.events.map((event) => [event.outcome, event.pinged, event.quiet]), [["done", false, true]]);
   const agent = env.history.list("topic-1", { limit: 10 }).filter((row) => row.kind === "agent");
   assert.deepEqual(agent.map((row) => row.source), ["discord", "system"]);
 });
@@ -532,4 +533,69 @@ test("取り消し: /wait（既に自動の待ちでも）・/close・/renew（#
   });
   assert.equal(renewed.result, "done");
   assert.deepEqual(env.limitRetries.all(), []);
+});
+
+test("諦めた後の［もう一度送る］: 元の依頼を owner の発言として送り直す（「（自動の送信）」も回数も持ち越さない）", async (t) => {
+  const steps: RunResult[] = [limited(new Date(NOW.getTime() + HOUR))];
+  const env = setup(t, steps, { history: true });
+  env.topicSessions.create(TOPIC);
+  await env.handler.handleMessage(message("topic-1", "調べて"));
+  for (let fired = 1; fired <= LIMIT_RETRY_MAX_ATTEMPTS; fired++) {
+    const row = env.limitRetries.get("topic-1")!;
+    env.clock.now = row.dueAt;
+    steps.push(limited(new Date(row.dueAt.getTime() + HOUR)));
+    await env.tick();
+  }
+  assert.equal(env.ownerRows("topic-1").length, 1);
+  // 送り直しもまた上限なら、新しい依頼として 0 回から積む
+  steps.push(limited(new Date(env.clock.now.getTime() + HOUR)));
+  const resent = env.handler.resendTurn("guild-1", "topic-1", env.clock.now);
+  assert.equal(resent.result, "accepted");
+  if (resent.result === "accepted") await resent.done;
+  const input = env.runner.inputs.at(-1)!;
+  assert.ok(input.prompt.includes("調べて"));
+  assert.ok(!input.prompt.includes("（自動の送信）"));
+  assert.deepEqual(env.ownerRows("topic-1").map((row) => row.text), ["調べて", "調べて"]);
+  assert.deepEqual(env.limitRetries.get("topic-1")?.attempts, 0);
+  assert.ok(texts(env.gateway).at(-1)!.startsWith("利用枠の上限で止まりました。"));
+});
+
+test("WebFetch の許可: 発言の URL はやり直しにも渡し（まとめる時は和集合）、右腕からの依頼は空。再起動の後は依頼の本文の URL", async (t) => {
+  const reset = new Date(NOW.getTime() + HOUR);
+  const env = setup(t, [limited(reset), limited(reset), ok("見ました"), limited(reset), ok("見ました")]);
+  await env.handler.handleMessage(message("inbox-1", "https://a.example/x を見て"));
+  await env.handler.handleMessage(message("inbox-1", "https://b.example/y も", "message-2"));
+  env.clock.now = new Date(reset.getTime() + 2 * MINUTE);
+  await env.tick();
+  assert.deepEqual(env.runner.inputs.at(-1)!.allowedUrls, ["https://a.example/x", "https://b.example/y"]);
+
+  env.topicSessions.create(TOPIC);
+  const sent = await env.handler.submitText({ guildId: "guild-1", channelId: "topic-1", content: "https://c.example/z を見て", at: env.clock.now, source: "web", via: "right_hand" });
+  assert.equal(sent.result, "accepted");
+  await settle();
+  const row = env.limitRetries.get("topic-1")!;
+  env.clock.now = new Date(row.dueAt.getTime() + LIMIT_RETRY_GAP_MS);
+  await env.tick();
+  assert.deepEqual(env.runner.inputs.at(-1)!.allowedUrls, []);
+
+  // 再起動の見立て（メモリの無い行）
+  const restarted = setup(t, [ok("見ました")], { db: env.db });
+  restarted.limitRetries.put({ ...row, channelId: "inbox-1", requestText: "https://d.example/w を見て", dueAt: NOW });
+  restarted.clock.now = new Date(NOW.getTime() + 3 * HOUR);
+  await restarted.tick();
+  assert.deepEqual(restarted.runner.inputs.at(-1)!.allowedUrls, ["https://d.example/w"]);
+});
+
+test("持ち主の Bot がまだ繋がっていなければ放たない（行は残す）", async (t) => {
+  const connected = { value: true };
+  const env = setup(t, [limited(new Date(NOW.getTime() + HOUR)), ok("できました")], { ownerConnected: () => connected.value });
+  await env.handler.handleMessage(message("inbox-1", "調べて"));
+  env.clock.now = new Date(NOW.getTime() + 2 * HOUR);
+  connected.value = false;
+  await env.tick();
+  assert.equal(env.runner.inputs.length, 1);
+  assert.equal(env.limitRetries.all().length, 1);
+  connected.value = true;
+  await env.tick();
+  assert.equal(env.runner.inputs.length, 2);
 });

@@ -27,6 +27,8 @@ export type TurnEndEvent = {
   byRightHand: boolean;
   /** 返事が Discord のオーナーの発言への返信で出た（その返事で既に鳴っている） */
   pinged: boolean;
+  /** 鳴らさない（利用枠待ちの自動のやり直しのターン。#483 の §5.3） */
+  quiet?: boolean;
 };
 
 export type LeadSettings = { ring: LeadRing; scope: LeadScope };
@@ -46,6 +48,7 @@ export function inScope(event: TurnEndEvent, scope: LeadScope): boolean {
 
 /** この事象でオーナーを鳴らすか。中断（オーナーの操作）と、返事で既に鳴ったターンは鳴らさない */
 export function ringsFor(event: TurnEndEvent, ring: LeadRing): boolean {
+  if (event.quiet === true) return false;
   const hard = event.outcome === "max_turns" || event.outcome === "failed";
   switch (ring) {
     case "off":

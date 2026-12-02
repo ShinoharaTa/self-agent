@@ -129,8 +129,14 @@ export function tailView({ id, chan, turns, running, topics, at, now, stopping, 
   const rows = listOf(turns, "turns");
   const last = rows.length > 0 ? rows[rows.length - 1] : null;
   const stopped = !!last && typeof last === "object" && last.kind === "agent" && chan === "session" && run === null && !(continued instanceof Set && continued.has(last.id));
-  // 失敗のうち送り直せるのは、サーバーの失敗の返事（FAILURE_REPLY）の行だけ（プロジェクトのセッションを動かせない等の失敗は 409 not_failed になる）
-  const kind = stopped && last.outcome === "max_turns" ? "cont" : stopped && last.outcome === "failed" && last.text === RESENDABLE_TEXT ? "resend" : null;
+  // 失敗のうち送り直せるのは、サーバーの失敗の返事（FAILURE_REPLY。利用枠の上限で自動にしない・諦めた時は理由が後に付く）の行だけ
+  // （プロジェクトのセッションを動かせない等の失敗は 409 not_failed になる）
+  const kind =
+    stopped && last.outcome === "max_turns"
+      ? "cont"
+      : stopped && last.outcome === "failed" && typeof last.text === "string" && last.text.startsWith(RESENDABLE_TEXT)
+        ? "resend"
+        : null;
   const cont = kind !== null ? { key: last.id, busy: continuing instanceof Set && continuing.has(id), kind } : null;
   if (run === null && wait === null && cont === null) return null;
   return { run: run === null ? null : runRow(run, at, now, stopping), wait, cont };
