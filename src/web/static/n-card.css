@@ -1,5 +1,5 @@
 /* 新しい入口の会話の中のカード（n-card.js。docs/plan/web-ui-home.md §4.6 の N1d）。数と色は n-tokens.css のトークンだけ。
-   一番上の答えるカードだけ強い色（.n-card-strong。地 = --accent、字 = --on-accent）。--stop は止まったカードの印だけに使い、字の色には使わない */
+   一番上のカードだけ強い色（.n-card-strong。地 = --accent、字 = --on-accent） */
 .n-cards {
   display: flex;
   flex-direction: column;
@@ -48,10 +48,6 @@
   height: var(--card-mk);
   border-radius: 50%;
   background: var(--accent);
-}
-
-.n-card-kd-stop::before {
-  background: var(--stop);
 }
 
 .n-card-side {
@@ -299,9 +295,12 @@
   transform: scale(.97);
 }
 
-.n-card-btn:disabled {
+/* 押せない間は N4b の［対応］と同じ形（地 --surface-2・字 --mute。薄めない） */
+.n-card-btn:disabled,
+.n-card-strong .n-card-btn:disabled {
   transform: none;
-  opacity: .55;
+  background: var(--surface-2);
+  color: var(--mute);
   cursor: default;
 }
 

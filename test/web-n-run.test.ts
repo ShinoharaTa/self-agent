@@ -3397,7 +3397,7 @@ test("n-run: 質問は選んで［答える］で answers 付きの POST（選�
   assert.deepEqual(v.http.calls.filter((c) => c.method === "POST" && c.path.startsWith("/api/cc/")).map((c) => [c.path, c.body]), [["/api/cc/permissions/42/deny", { requestHash: "h42" }]]);
 });
 
-test("n-run: 締めの確認は候補を選んで close/confirm（selected）。付け替えの提案は moves/<id>/<accept|keep>。止まったカードは押す物が無い", async () => {
+test("n-run: 締めの確認は候補を選んで close/confirm（selected）。付け替えの提案は moves/<id>/<accept|keep>。止まったターンはカードにしない", async () => {
   const w = cardWorld();
   w.extra.closeDraft = { summary: "直しました", tasks: [{ title: "a" }, { title: "b" }] };
   w.extra.moveProposal = { id: 12, from: "General", to: "kakeibo", expiresAt: "2026-11-29T00:05:00.000Z" };
@@ -3421,12 +3421,12 @@ test("n-run: 締めの確認は候補を選んで close/confirm（selected）。
   assert.deepEqual(t.log.filter((x) => x.includes("/moves/")), ["POST /api/topics/moves/12/keep"]);
   assert.equal(formOf(t).note, "この確認はもう使えません");
   assert.deepEqual(cardsOfT(t).map((c) => [c.key, c.busy]), [["move:12", false]]);
-  // 止まった: 失敗した返事が最後
+  // 止まった: 失敗した返事が最後でもカードは無い（終わり方の行だけ。今の画面と同じ）
   const u = cardWorld();
   u.db["5"]?.push(row(22, "agent", "処理に失敗しました。時間をおいてもう一度送ってください。", { outcome: "failed" }));
   const v = boot({ hash: "#/ch/5" }, u.routes);
   await flush();
-  assert.deepEqual(cardsOfT(v), [{ kind: "stop", key: "stop:22", reason: "止まりました", guide: "時間をおいてもう一度送ってください。" }]);
+  assert.deepEqual(cardsOfT(v), []);
 });
 
 test("n-run: 保留の残りが出ている間は 1 秒ごとに描き直す（ほかのタブでは描かない）", async () => {
@@ -3440,4 +3440,35 @@ test("n-run: 保留の残りが出ている間は 1 秒ごとに描き直す（�
   assert.equal(cardsOfT(t)[0]?.left, "残り 4 分 58 秒");
   t.app.on.tab("tasks");
   assert.equal(ticks(t).length, 0);
+});
+
+test("n-run: 締めを頼んで待っている間（close の POST が返るまで）は締めの確認のカードを出さない", async () => {
+  const w = cardWorld();
+  w.extra.closeDraft = { summary: "直しました", tasks: [] };
+  const h = held();
+  w.routes["/api/sessions/5/close"] = h.route;
+  const t = boot({ hash: "#/ch/5" }, w.routes);
+  await flush();
+  assert.deepEqual(cardsOfT(t).map((c) => c.key), ["close:5"]);
+  void (t.env as Obj).store.close("5").catch(() => undefined);
+  t.app.on.live();
+  assert.deepEqual(cardsOfT(t), []);
+  await h.release({ status: 202, body: { accepted: true } });
+  t.app.on.live();
+  assert.deepEqual(cardsOfT(t).map((c) => c.key), ["close:5"]);
+});
+
+test("n-run: 表に戻った時、保留の残りのカードが出ていれば 1 秒の描き直しを掛け直す（動いているターンが無くても）", async () => {
+  const w = cardWorld();
+  w.extra.permission = askPerm();
+  const t = boot({ hash: "#/ch/5" }, w.routes);
+  await flush();
+  assert.equal(ticks(t).length, 1);
+  // 裏に回った: 鳴っても掛け直さない
+  t.page.shown = false;
+  await t.clock.ring(ticks(t)[0]?.id ?? -1);
+  assert.equal(ticks(t).length, 0);
+  t.page.shown = true;
+  t.app.shown();
+  assert.equal(ticks(t).length, 1);
 });

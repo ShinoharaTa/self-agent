@@ -1,6 +1,7 @@
 // 新しい入口の会話の中のカード（docs/plan/web-ui-home.md §4.6 の N1d）: 許可・質問・締めの確認・付け替えの提案・止まった の形を作る純粋な関数と字。画面の物・時計に触らない（今の時刻は呼ぶ側が now で渡す）。引数が変でも投げない。
 // 出す条件・選び方・送る形は今の画面（chat.js の cardItems・views.js の ccAskItem・ccQuestionPicks・pickOption）と同じ。許可と質問は保留中のプロジェクトのセッションの要求だけ（Claude Code のチャンネルのカードは古い画面）。
-// 問い 6 = c: 答えた後の［元に戻す］は出さず、押したらすぐ送る。［もう一度送る］（止まったターンの送り直し）は V2 まで出さない。止まったカードは理由と、今の返事と同じ案内だけ
+// 問い 6 = c: 答えた後の［元に戻す］は出さず、押したらすぐ送る。止まったターンは今の画面と同じくカードにしない（返事の終わり方の行と［続ける］だけ。同じ文を重ねない）。
+// 締めの確認は、締めを頼んで待っている間（closing）は出さない（chat.js の cardItems と同じ）
 // 送っている間は押せない（データ層の pending の鍵。カードの key と同じ字）。受け付けたカードは、サーバーの読みからその要求が消えるまで出さない（answered）
 
 /** 許可・質問のカードの下の文（端末の無いセッションの文。c-cards.js と同じ） */
@@ -21,12 +22,6 @@ const MODES = Object.freeze({
   auto: "auto（自動で判断）",
   dontAsk: "dontAsk（確認せずに拒否）",
   bypassPermissions: "bypassPermissions（確認なし）",
-});
-
-/** 止まった理由と案内（理由は返事の終わり方の字、案内はサーバーの返事 MAX_TURNS_REPLY・FAILURE_REPLY の後ろと同じ） */
-const STOPPED = Object.freeze({
-  max_turns: { reason: "手順の上限で止まりました", guide: "続ける場合はもう一度送ってください。" },
-  failed: { reason: "止まりました", guide: "時間をおいてもう一度送ってください。" },
 });
 
 const str = (value) => (typeof value === "string" ? value : "");
@@ -146,9 +141,9 @@ function askCard(p, drafts, pending, now) {
 }
 
 /**
- * 会話の中のカードの並び（順は今の画面と同じ: 締めの確認 → 付け替えの提案 → 許可・質問 → 止まった）。o = { id, chan, turns（データ層の turns[id]）, run（この会話の実行中のターンか null）,
+ * 会話の中のカードの並び（順は今の画面と同じ: 締めの確認 → 付け替えの提案 → 許可・質問）。o = { id, chan, turns（データ層の turns[id]）, closing（締めを待っている間か）,
  * pending（データ層の pending）, drafts（要求の id → 質問の選び）, picked（締めの候補の選んだ番号の Set）, answered（受け付けたカードの key の Set）, now }。読めていない会話は空。
- * 一番上の答えるカードに strong（止まったカードは強くしない）
+ * 一番上のカードに strong
  */
 export function cardsView(o) {
   const input = obj(o) || {};
@@ -160,7 +155,7 @@ export function cardsView(o) {
   const pending = obj(input.pending) || {};
   const answered = input.answered instanceof Set ? input.answered : new Set();
   const cards = [];
-  if (ch && chan === "session" && ch.state !== "done" && obj(ch.closeDraft)) {
+  if (ch && chan === "session" && ch.state !== "done" && obj(ch.closeDraft) && input.closing !== true) {
     const draft = ch.closeDraft;
     const tasks = Array.isArray(draft.tasks) ? draft.tasks : [];
     const picked = input.picked instanceof Set ? [...input.picked].filter((i) => Number.isInteger(i) && i >= 0 && i < tasks.length).sort((a, b) => a - b) : [];
@@ -178,14 +173,8 @@ export function cardsView(o) {
     const card = askCard(p, drafts, pending, input.now);
     if (card) cards.push(card);
   }
-  const rows = Array.isArray(t.turns) ? t.turns : [];
-  const last = rows.length > 0 ? obj(rows[rows.length - 1]) : null;
-  if (last && last.kind === "agent" && typeof last.outcome === "string" && Object.hasOwn(STOPPED, last.outcome) && chan !== "cc" && !input.run) {
-    cards.push({ kind: "stop", key: "stop:" + last.id, ...STOPPED[last.outcome] });
-  }
   const shown = cards.filter((c) => !answered.has(c.key));
-  const first = shown.findIndex((c) => c.kind !== "stop");
-  return shown.map((c, i) => (i === first ? { ...c, strong: true } : c));
+  return shown.map((c, i) => (i === 0 ? { ...c, strong: true } : c));
 }
 
 /** 今のサーバーの読みに在るカードの key（受け付けたカードの印を、消えた物から外すのに使う。answered を見ずに作る） */
