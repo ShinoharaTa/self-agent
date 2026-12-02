@@ -53,6 +53,7 @@ import type { CcSendStore } from "../../store/cc-sends.ts";
 import type { CcStartStore } from "../../store/cc-starts.ts";
 import type { GuildSettingsStore } from "../../store/guild-settings.ts";
 import { type HistoryStore, type LatestHistory, recordHistory } from "../../store/history.ts";
+import type { LimitRetryStore } from "../../store/limit-retries.ts";
 import type { SdkSessionStore } from "../../store/sdk-sessions.ts";
 import { TOPIC_PIN_MAX, type TopicPinStore } from "../../store/topic-pins.ts";
 import type { TopicReadStore } from "../../store/topic-reads.ts";
@@ -113,6 +114,8 @@ export type TopicRouteDeps = {
    * 右腕も同じ表に留める（上限の外。#514 の R5）。lookup は reads と同じ判定。完了・削除の時に行は消さない（完了した話題の行は残り、pins に出ないだけ）
    */
   pins?: { store: Pick<TopicPinStore, "all" | "has" | "add" | "remove">; lookup: ReturnType<typeof webChannelLookup> };
+  /** 利用枠待ちの予約（#483 の PR-3a）。渡したときだけ、行の在る話題・右腕に limited（until = due_at）を付ける */
+  limitRetries?: Pick<LimitRetryStore, "all">;
   now?: () => Date;
 };
 
@@ -229,6 +232,8 @@ export function createTopicCollector(deps: TopicRouteDeps): (at: number, done: s
     const nowIso = new Date(at).toISOString();
     const guilds = cfg.allowedGuildIds.filter((id) => guildSettings.get(id) !== undefined);
     const runningIds = new Set(handler.runningTurns().map((turn) => turn.channelId));
+    // 利用枠待ちのチャンネル → やり直す予定の時刻（1 回だけ引く）
+    const limitedUntil = new Map((deps.limitRetries?.all() ?? []).map((row) => [row.channelId, row.dueAt.toISOString()]));
     // 発言を積んだが、まだ始まっていないターンの在るチャンネル（1 回だけ引く）
     const queuedIds = new Set(handler.queuedChannels?.() ?? []);
     // 付け替えの途中のチャンネル（move の配線があるときだけ。1 回だけ引く）
@@ -382,6 +387,7 @@ export function createTopicCollector(deps: TopicRouteDeps): (at: number, done: s
           lastDividerId: latest.get(channelId)?.lastDividerId ?? null,
           // session_open で始めた話題は origin inbox（#inbox の右腕。足した人格の入口 #<NAME> からも同じ）
           byRightHand: item.origin === "inbox",
+          limitedUntil: limitedUntil.get(channelId) ?? null,
         });
         track(channelId, turns);
       };
@@ -426,6 +432,7 @@ export function createTopicCollector(deps: TopicRouteDeps): (at: number, done: s
           turns,
           movable: ENTRY_UNMOVABLE,
           ...NO_PROGRESS,
+          limitedUntil: limitedUntil.get(channelId) ?? null,
         });
         track(channelId, turns);
       };
@@ -443,6 +450,7 @@ export function createTopicCollector(deps: TopicRouteDeps): (at: number, done: s
           last: handLast(settings.inboxChannelId, lastOf(settings.inboxChannelId)),
           link: channelLink(guildId, settings.inboxChannelId),
           turns,
+          limitedUntil: limitedUntil.get(settings.inboxChannelId) ?? null,
         });
         track(settings.inboxChannelId, turns);
       }

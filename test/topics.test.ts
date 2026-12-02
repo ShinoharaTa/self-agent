@@ -80,6 +80,7 @@ function topic(id: string, overrides: Partial<Topic> = {}): Topic {
     ended: null,
     tookMs: null,
     byRightHand: false,
+    limited: null,
     ...overrides,
   };
 }
@@ -812,4 +813,52 @@ test("topicListRows: 作業中・順番待ちの行には ended・took_min を�
   );
   // by_right_hand は今までどおり付く
   assert.deepEqual([of("1").by_right_hand, of("2").by_right_hand], [true, true]);
+});
+
+test("buildTopics: 利用枠待ち（limitedUntil）の失敗の話題は止まったでも番でもなく limited。許可の番は残る。完了と行の無い話題は null（#483）", () => {
+  const until = at(60);
+  const result = buildTopics(
+    input(
+      [
+        seed("ch:1", { ...stoppedSeed("failed", 3), limitedUntil: until }),
+        seed("ch:2", { ...stoppedSeed("failed", 4), limitedUntil: until, turns: [turn("permission", 1)] }),
+        seed("ch:3", { ...stoppedSeed("failed", 5) }),
+        seed("ch:4", { state: "done", limitedUntil: until }),
+      ],
+      { done: "general", rightHands: [{ id: "ch:10", guildId: "guild-1", title: "右腕", last: null, link: "https://x", turns: [], limitedUntil: until }] },
+    ),
+  );
+  const of = (id: string) => result.topics.find((topic) => topic.id === id)!;
+  assert.deepEqual([of("ch:1").stopped, of("ch:1").mark, of("ch:1").turn, of("ch:1").limited], [false, null, null, { until }]);
+  assert.deepEqual([of("ch:2").mark, of("ch:2").turn?.kind, of("ch:2").limited], ["turn", "permission", { until }]);
+  assert.deepEqual([of("ch:3").stopped, of("ch:3").turn?.kind, of("ch:3").limited], [true, "failed", null]);
+  assert.equal(of("ch:4").limited, null);
+  assert.deepEqual(result.rightHands[0]!.limited, { until });
+  assert.deepEqual(result.turnIds, ["ch:2", "ch:3"]);
+});
+
+test("topicListRows: 利用枠待ちの話題は limit_wait の行（止まったの後・作業中の前）。作業中・順番待ちならそちらが勝つ（#483）", () => {
+  const until = at(60);
+  const result = buildTopics(
+    input([
+      seed("ch:1", { activityAt: at(1), ...stoppedSeed("failed", 1), limitedUntil: until }),
+      seed("ch:2", { activityAt: at(2), ...stoppedSeed("failed", 2) }),
+      seed("ch:3", { activityAt: at(3), running: true }),
+      seed("ch:4", { activityAt: at(4), running: true, limitedUntil: until }),
+      seed("ch:5", { activityAt: at(5), queued: true, limitedUntil: until }),
+    ]),
+  );
+  const rows = topicListRows(result, LIST_OPTIONS);
+  assert.deepEqual(
+    rows.topics.map((row) => [row.channel_id, row.state]),
+    [
+      ["2", "stopped"],
+      ["1", "limit_wait"],
+      ["4", "running"],
+      ["3", "running"],
+      ["5", "queued"],
+    ],
+  );
+  assert.equal(rows.topics[1]!.ended, "failed");
+  assert.deepEqual(rows.counts, { your_turn: 0, running: 2, queued: 1, stopped: 1, total: 5 });
 });

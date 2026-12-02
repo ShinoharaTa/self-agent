@@ -24,6 +24,7 @@ import { CcChannelStore } from "../src/store/cc-channels.ts";
 import { CcPermissionStore } from "../src/store/cc-permissions.ts";
 import { CcSendStore } from "../src/store/cc-sends.ts";
 import { CcStartStore } from "../src/store/cc-starts.ts";
+import { LimitRetryStore } from "../src/store/limit-retries.ts";
 import { LocalIdStore } from "../src/store/local-places.ts";
 import { PlaceSettingStore } from "../src/store/place-settings.ts";
 import { TopicMoveStore } from "../src/store/topic-moves.ts";
@@ -304,6 +305,7 @@ async function setup(
   const reads = options.reads === true ? { store: stores.topicReads, lookup: channelLookup() } : undefined;
   const topicPins = new TopicPinStore(db, () => NOW);
   const pins = options.pins === true ? { store: topicPins, lookup: channelLookup() } : undefined;
+  const limitRetries = new LimitRetryStore(db);
   const routes = topicRoutes({
     cfg: { allowedGuildIds, personas: [MIKA], workspaceDir: workspace },
     guildSettings,
@@ -321,6 +323,7 @@ async function setup(
       : {}),
     ...(reads === undefined ? {} : { reads }),
     ...(pins === undefined ? {} : { pins }),
+    limitRetries,
     // 許可のモードの配線（mode のときだけ）。変えた文の投稿は posts に入る
     ...(options.mode === true
       ? { mode: { deps: { topicSessions, runningTurns: () => handler.runningTurns(), turnQueue, moves, history, log }, post } }
@@ -365,6 +368,7 @@ async function setup(
     cardEdits,
     topicReads: stores.topicReads,
     topicPins,
+    limitRetries,
   };
 }
 
@@ -397,7 +401,7 @@ test("web topics: セッション・プロジェクトのセッション・#task
   assert.deepEqual(session.place, { dir: null });
   assert.equal(byId(result, "ch:201")!.place.dir, "alpha");
   assert.deepEqual(result.rightHands, [
-    { id: "ch:100", guildId: GUILD, title: "右腕", turn: null, last: null, link: `https://discord.com/channels/${GUILD}/100` },
+    { id: "ch:100", guildId: GUILD, title: "右腕", turn: null, last: null, link: `https://discord.com/channels/${GUILD}/100`, limited: null },
   ]);
   // 完了は数だけ（done が無ければ topics に入らない）
   const general = result.groups.find((group) => group.key === "general")!;
@@ -662,6 +666,48 @@ test("web topics: 上限で止まった後に区切り（divider）の行が来�
   history.add({ guildId: GUILD, channelId: "206", kind: "divider", source: "system", text: "新しい会話" });
   assert.equal(byId(await topics(server), "ch:206")!.stopped, false);
   assert.deepEqual([byId(await topics(server), "ch:206")!.mark, byId(await topics(server), "ch:206")!.turn], [null, null]);
+});
+
+/** 利用枠待ちの行（#483）。due_at は NOW + 1 時間 */
+function limitRow(channelId: string, dueAt = new Date(NOW.getTime() + 3_600_000)) {
+  return { channelId, guildId: GUILD, stoppedAt: NOW, resetsAt: new Date(dueAt.getTime() - 60_000), dueAt, attempts: 0, requestText: "依頼" };
+}
+
+test("web topics: 利用枠待ちの行の在る話題は止まったでなく番を作らず limited.until = due_at。行を消すと失敗の番に戻る。#tasks・#inbox にも limited", async (t) => {
+  const { server, topicSessions, history, limitRetries } = await setup(t);
+  topicSessions.create({ channelId: "206", guildId: GUILD, title: "上限", categoryId: "c" });
+  history.add({ guildId: GUILD, channelId: "206", kind: "owner", source: "discord", text: "始め" });
+  history.add({ guildId: GUILD, channelId: "206", kind: "agent", source: "discord", text: "待ちます", outcome: "failed", durationMs: 1_000 });
+  const before = await topics(server);
+  assert.deepEqual([byId(before, "ch:206")!.stopped, byId(before, "ch:206")!.turn?.kind, byId(before, "ch:206")!.limited], [true, "failed", null]);
+  const dueAt = new Date(NOW.getTime() + 3_600_000);
+  for (const channelId of ["206", "101", "100"]) limitRetries.put(limitRow(channelId, dueAt));
+  const waiting = await topics(server);
+  const topic = byId(waiting, "ch:206")!;
+  assert.deepEqual([topic.stopped, topic.mark, topic.turn, topic.ended], [false, null, null, "failed"]);
+  assert.deepEqual(topic.limited, { until: dueAt.toISOString() });
+  assert.deepEqual(byId(waiting, "ch:101")!.limited, { until: dueAt.toISOString() });
+  assert.deepEqual(waiting.rightHands[0]!.limited, { until: dueAt.toISOString() });
+  assert.equal(waiting.turns, before.turns - 1);
+  assert.ok(!waiting.turnIds.includes("ch:206"));
+  // 行の無い話題は null
+  assert.equal(byId(waiting, "ch:200")!.limited, null);
+  limitRetries.remove("206");
+  const after = await topics(server);
+  assert.deepEqual([byId(after, "ch:206")!.stopped, byId(after, "ch:206")!.turn?.kind, byId(after, "ch:206")!.limited], [true, "failed", null]);
+  assert.equal(after.turns, before.turns);
+});
+
+test("web topics: 利用枠待ちでも許可の保留が在れば今までどおり許可の番。完了の話題には limited を付けない", async (t) => {
+  const { server, limitRetries } = await setup(t, { at: NOW });
+  limitRetries.put(limitRow("201"));
+  limitRetries.put(limitRow("202"));
+  const result = await topics(server, "/api/topics?done=general");
+  const topic = byId(result, "ch:201")!;
+  assert.deepEqual([topic.mark, topic.turn?.kind], ["turn", "permission"]);
+  assert.notEqual(topic.limited, null);
+  assert.ok(result.turnIds.includes("ch:201"));
+  assert.equal(byId(result, "ch:202")!.limited, null);
 });
 
 test("web topics: 右腕の最後の行が統括のまとめの notice（source system）のときだけ last.lead が true。ほかの notice・agent の行・system でない同じ文・話題の行には lead の鍵が無い", async (t) => {

@@ -415,6 +415,7 @@ export async function startFixtureServer(options: { log?: (line: string) => void
       abortTurn: (): boolean => false,
       continueTurn: async (): Promise<void> => undefined,
       resendTurn: () => ({ result: "not_failed" as const }),
+      dropLimitRetry: (): boolean => false,
     };
     const personas = new PersonaRouter({
       personas: [{ id: "default", name: "default", engine: "claude", runner: {} as AgentRunner, gateway: {} as Gateway, connected: () => true }],

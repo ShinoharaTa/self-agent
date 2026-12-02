@@ -181,6 +181,7 @@ v1 §1 の事実（静的サーバーの `allowedLogin`、Tailscale KB の `Tail
 - `POST /api/channels/<id>/turns/<seq>/abort` `{}` → `handler.abortTurn` が true なら 200 `{ aborted: true }`、false なら 409。
 - `POST /api/channels/<id>/continue` `{}` → `resolveChannel === "session"` でなければ 404、そのチャンネルに実行中のターンがあれば 409、それ以外は `void handler.continueTurn(guildId, channelId, now)` で 202。
 - `POST /api/channels/<id>/resend` `{}`（［もう一度送る］。#622）→ `resolveChannel === "session"` でなければ 404。`handler.resendTurn` が、そのチャンネルの最後のターンが失敗（利用枠の上限を含む。上限・中断は対象外）で終わっていて実行中・積んだターンが無ければ、そのターンの依頼（本文・画像・添付・返信先・取得できる URL）を日時ヘッダだけ今にして同じ会話へもう一度入れ（owner の行は書き直す。echo は出し直さない）、202。実行中なら 409 `running`、最後が失敗でない（後に別のターンを入れた・再起動した）なら 409 `not_failed`。覚えている依頼はプロセス内だけ。Discord の失敗の返信（話題のチャンネルだけ）にも同じ関数の［もう一度送る］（`turn:resend:<channelId>`。［続ける］と同じく返信にせずボタン付きで投稿し、押すとボタンを外す）
+- `POST /api/channels/<id>/noretry` `{}`（［やり直さない］。#483 の PR-3a）→ `webChannelLookup` で引けない・Claude Code のチャンネルなら 404。#inbox・#tasks・セッションのチャンネルで `handler.dropLimitRetry`（Discord の `turn:noretry:<channelId>` と同じ関数）が利用枠待ちの行を消せたら 200 `{ dropped: true }`、行が無い（放った・取り消した・諦めた）なら 409 `stale`。Discord の待つ間の文とボタンは書き換えない（押すと古い）
 - 画面: composer（モックのまま。送ったら owner 行を楽観的に足し、`turns?after=` で置き換える）、`running` の行（`/api/running` から。`abortable` のときだけ [中断]）、パネルの「出力」は `/api/running` の `steps` の差分と `agent` 行の終わりの文を client が時刻付きで積む（API は無い）。タブとサイドバーのスピナーは `running` の有無。
 
 ### 5.3 Discord のボタンとの共有
