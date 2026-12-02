@@ -226,7 +226,7 @@ const NEXT_SHOTS: readonly string[] = [
   "phone-dark-next-talk-text", "phone-dark-next-look", "phone-light-next-look-kaki", "phone-dark-next-band", "pc-dark-next-home",
   "phone-dark-next-talk-top", "phone-dark-next-talk-new",
   "phone-dark-next-compose", "phone-dark-next-sending", "phone-light-next-send-fail",
-  "phone-dark-next-running", "phone-light-next-queued", "phone-dark-next-stopped",
+  "phone-dark-next-running", "phone-light-next-queued", "phone-dark-next-stopping", "phone-dark-next-stopped", "phone-dark-next-continue",
 ];
 
 /** 押せる物の当たりの下限（px。指の端末 44・PC 36。docs/plan/web-ui-components.md §9 の K2） */
@@ -8100,7 +8100,7 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
       ...(l.togBox !== null && l.togBox.right > l.view + 0.5 ? [`${where}: 頭の行が画面の外へ出る（${Math.round(l.togBox.right)} > ${l.view}）`] : []),
       ...(l.togBox !== null && l.togBox.height < HIT_MIN.phone ? [`${where}: 頭の行の当たりが ${Math.round(l.togBox.height)}`] : []),
     ];
-    const liveNames = ["phone-dark-next-running", "phone-light-next-queued", "phone-dark-next-stopped"];
+    const liveNames = ["phone-dark-next-running", "phone-light-next-queued", "phone-dark-next-stopping", "phone-dark-next-stopped", "phone-dark-next-continue"];
     if (liveNames.some(wanted)) {
       for (const theme of ["dark", "light"] as const) {
         const names = liveNames.filter((name) => name.startsWith(`phone-${theme}-`));
@@ -8130,15 +8130,20 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
               finish(label, from, problems);
             });
 
-            // 止めた後: ［止める］で abort の POST（200）→ 止めています → running が空になり、中断した返事が届く。頭の行も消える
-            await step("next-stopped", ["phone-dark-next-stopped"], async () => {
+            // 止めている最中と止めた後: ［止める］で abort の POST → 応答を返さないまま「止めています」（disabled）を撮る → 200 → running が空になり、中断した返事が届く。頭の行も消える
+            await step("next-stopped", ["phone-dark-next-stopping", "phone-dark-next-stopped"], async () => {
               const from = logLines.length;
               const problems: string[] = [];
               let stopped = false;
               const aborts: string[] = [];
               const abortPath = `**/api/channels/${T.run}/turns/*/abort`;
+              let release: () => void = () => undefined;
+              const answer = new Promise<void>((done) => {
+                release = done;
+              });
               const onAbort = async (route: Route): Promise<void> => {
                 aborts.push(new URL(route.request().url()).pathname);
+                await answer;
                 stopped = true;
                 await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ aborted: true }) });
               };
@@ -8165,6 +8170,15 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
               try {
                 await open(page, `#/ch/${T.run}`);
                 await page.locator(".n-main .n-live-line .n-live-stop").click();
+                await page.waitForFunction(() => document.querySelector(".n-main .n-live-line .n-live-stop")?.textContent === "止めています", undefined, { timeout: 5000 }).catch(() => undefined);
+                const busy = await page.evaluate(() => {
+                  const b = document.querySelector<HTMLButtonElement>(".n-main .n-live-line .n-live-stop");
+                  return b ? { text: b.textContent, disabled: b.disabled } : null;
+                });
+                if (busy === null || busy.text !== "止めています" || !busy.disabled) problems.push(`止めている: ［止める］が ${JSON.stringify(busy)}`);
+                await blurAll(page);
+                if (problems.length === 0) await shot(page, "phone-dark-next-stopping", false, true);
+                release();
                 await page.waitForSelector(".n-main .n-live-line", { state: "detached", timeout: 5000 }).catch(() => undefined);
                 await page.waitForFunction(() => [...document.querySelectorAll(".n-main .n-conv-end")].some((e) => (e.textContent ?? "").startsWith("中断しました")), undefined, { timeout: 5000 }).catch(() => undefined);
                 await settled(page);
@@ -8178,9 +8192,46 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
                 if (c.body === null || c.body.atEnd > 1) problems.push(`止めた後: 箱が下端でない（残り ${String(c.body?.atEnd)}）`);
                 if (problems.length === 0) await shot(page, "phone-dark-next-stopped");
               } finally {
+                release();
                 await page.unroute(abortPath, onAbort);
                 await page.unroute("**/api/running", onRunning);
                 await page.unroute(turnsMatch, onTurns);
+              }
+              finish(label, from, problems);
+            });
+
+            // ［続ける］: 話題の会話の最後に、手順の上限で止まった返事を足す。押すと continue の POST（202）が 1 回出て、受け付けたら消える
+            await step("next-continue", ["phone-dark-next-continue"], async () => {
+              const from = logLines.length;
+              const problems: string[] = [];
+              const MAX_ROW = talkRow(900401, "agent", "表の形まで決めました。残りは月ごとの集計の直しです。", { outcome: "max_turns", toolCalls: 30, durationMs: 412_000, steps: ["Read src/sum.ts", "Edit src/sum.ts", "Bash npm test"] });
+              const off = await editTurns(page, (data) => (data.channel?.id === T.open && Array.isArray(data.turns) ? [...data.turns, MAX_ROW] : null));
+              const posts: string[] = [];
+              const contPath = `**/api/channels/${T.open}/continue`;
+              const onCont = async (route: Route): Promise<void> => {
+                posts.push(new URL(route.request().url()).pathname);
+                await route.fulfill({ status: 202, contentType: "application/json", body: JSON.stringify({ accepted: true }) });
+              };
+              await page.route(contPath, onCont);
+              try {
+                await open(page, `#/ch/${T.open}`);
+                const c = await page.evaluate(() => {
+                  const b = document.querySelector<HTMLButtonElement>(".n-main .n-live-cont .n-conv-btn");
+                  const r = b?.getBoundingClientRect();
+                  const body = document.querySelector(".n-main .n-view-body");
+                  return { text: b?.textContent ?? null, disabled: b?.disabled ?? null, h: r?.height ?? 0, ends: [...document.querySelectorAll(".n-main .n-conv-end")].map((e) => e.textContent ?? ""), atEnd: body ? body.scrollHeight - body.scrollTop - body.clientHeight : null };
+                });
+                if (c.text !== "続ける" || c.disabled !== false || c.h < HIT_MIN.phone) problems.push(`続ける: ボタンが ${JSON.stringify(c)}`);
+                if (!c.ends.some((e) => e.startsWith("手順の上限で止まりました"))) problems.push(`続ける: 上限の終わり方が無い（${c.ends.join("・")}）`);
+                if (c.atEnd === null || c.atEnd > 1) problems.push(`続ける: 箱が下端でない（残り ${String(c.atEnd)}）`);
+                if (problems.length === 0) await shot(page, "phone-dark-next-continue");
+                await page.locator(".n-main .n-live-cont .n-conv-btn").click();
+                await page.waitForSelector(".n-main .n-live-cont", { state: "detached", timeout: 5000 }).catch(() => undefined);
+                if (posts.length !== 1) problems.push(`続ける: POST が ${posts.length} 回`);
+                if ((await page.locator(".n-main .n-live-cont").count()) !== 0) problems.push("続ける: 受け付けた後も残る");
+              } finally {
+                await page.unroute(contPath, onCont);
+                await off();
               }
               finish(label, from, problems);
             });
