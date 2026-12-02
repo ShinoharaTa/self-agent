@@ -219,8 +219,8 @@ export function createApp(env) {
   /** タスクのために読む種類（いつも・タスクのタブが下に在る間） */
   const TASKS_ALWAYS = ["today", "tasks"];
   const TASKS_OPEN = ["today", "tasks", "tasks:done", "reminders"];
-  /** 通知のために読む種類（下のタブの数のためにいつも。GitHub は有効な時だけデータ層が読む） */
-  const NOTICES = ["notices", "github"];
+  /** 通知のために読む種類（下のタブの数のためにいつも。GitHub は有効な時だけデータ層が読む。fired は鳴ったリマインド） */
+  const NOTICES = ["notices", "github", "fired"];
 
   const sameRoute = (a, b) => hashOf(a) === hashOf(b) && a.kind === b.kind;
   const pushed = () => S.route.kind === "push";
@@ -1054,7 +1054,7 @@ export function createApp(env) {
     const zone = st.status && typeof st.status.timeZone === "string" ? st.status.timeZone : null;
     // status がまだ無い間は未定（null）。知らせが先に届いても、GitHub を読む前に見た印を決めない
     const githubOn = st.status ? !!(st.status.github && st.status.github.enabled === true) : null;
-    const input = { notices: st.notices, github: st.github, githubOn, topics: st.topics, seen: st.seen, zone, now: clock.now(), pending: st.pending, msg: S.noteMsg };
+    const input = { notices: st.notices, github: st.github, githubOn, fired: st.fired, topics: st.topics, seen: st.seen, zone, now: clock.now(), pending: st.pending, msg: S.noteMsg };
     const v = noticesView({ ...input, seenAt: S.seenAt });
     const mark = nextSeen(v, S.seenAt, clock.now(), open && page.visible());
     if (mark === null) return v;

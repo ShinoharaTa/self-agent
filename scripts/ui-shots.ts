@@ -232,6 +232,7 @@ const NEXT_SHOTS: readonly string[] = [
   "phone-dark-next-running", "phone-light-next-queued", "phone-dark-next-stopping", "phone-dark-next-stopped", "phone-dark-next-continue",
   "phone-dark-next-tasks", "phone-dark-next-tasks-result", "phone-dark-next-tasks-ask", "phone-dark-next-tasks-zero", "phone-light-next-tasks-kaki",
   "phone-dark-next-notices-badge", "phone-dark-next-notices", "phone-dark-next-notices-act", "phone-dark-next-notices-zero", "phone-light-next-notices",
+  "phone-dark-next-notices-fired",
   "phone-dark-next-turn", "phone-dark-next-turn-replies", "phone-dark-next-turn-zero", "phone-dark-next-turn-none", "phone-dark-next-turn-stopped", "phone-light-next-turn",
   // あなたの番のカードでその場で答える（§4.6 の N3b）
   "phone-dark-next-turn-answer", "phone-dark-next-turn-answer-more", "phone-dark-next-turn-answer-fail", "phone-dark-next-turn-answer-busy", "phone-light-next-turn-answer", "phone-light-next-turn-answer-more",
@@ -8515,9 +8516,15 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
       { id: 921, at: noteAt(40), guildId: "1", level: "danger", text: "GitHub の通知を取れません（gh の認証が通りません）", link: null },
       { id: 922, at: noteAt(300), guildId: "1", level: "info", text: "再起動しました", link: null },
     ];
-    /** 通知の応答を作り物にし（empty なら 0 件・まとめも出さない）、［対応］の POST の道を posts に積む。返す関数で外す */
-    async function fakeNotices(page: Page, empty: boolean, posts: string[]): Promise<() => Promise<void>> {
-      const match = (url: URL): boolean => ["/api/notices", "/api/github", "/api/status", "/api/topics"].includes(url.pathname) || /^\/api\/github\/\d+\/act$/.test(url.pathname);
+    /** 鳴ったリマインド（/api/reminders/fired。開ける会話の物と、Web で開けない会話の物） */
+    const noteFired = (): Record<string, unknown>[] => [
+      { id: 941, text: "朝の薬を飲む", rule: "daily@08:00", ruleText: "毎日 8:00", firedAt: noteAt(20), status: "active", channelId: fixture.topics.open, channelName: "月ごとの集計", taskId: null, link: null },
+      { id: 942, text: "ゴミの分別表を冷蔵庫に貼る", rule: null, ruleText: null, firedAt: noteAt(200), status: "fired", channelId: "1", channelName: null, taskId: null, link: null },
+    ];
+    /** 通知の応答を作り物にし（empty なら 0 件・まとめも出さない。fired は鳴ったリマインド）、［対応］の POST の道を posts に積む。返す関数で外す */
+    async function fakeNotices(page: Page, empty: boolean, posts: string[], fired: Record<string, unknown>[] = []): Promise<() => Promise<void>> {
+      const match = (url: URL): boolean =>
+        ["/api/notices", "/api/github", "/api/status", "/api/topics", "/api/reminders/fired"].includes(url.pathname) || /^\/api\/github\/\d+\/act$/.test(url.pathname);
       const handler = async (route: Route): Promise<void> => {
         const req = route.request();
         const url = new URL(req.url());
@@ -8532,6 +8539,10 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
         }
         if (url.pathname === "/api/github") {
           await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ status: {}, handoff: true, notifications: empty ? [] : NOTE_GITHUB }) });
+          return;
+        }
+        if (url.pathname === "/api/reminders/fired") {
+          await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ reminders: empty ? [] : fired }) });
           return;
         }
         // status は GitHub を有効に、一覧は右腕の最後の行をまとめに（ほかの欄は本物のまま）
@@ -8621,6 +8632,47 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
             if (z.rows.length !== 0 || z.msgs.join("・") !== "通知はありません。") problems.push(`0 件: 行 ${z.rows.length}・文 ${z.msgs.join("・")}`);
             if (z.badge !== null) problems.push(`0 件: 下のタブが ${String(z.badge)}（数なしのはず）`);
             if (problems.length === 0) await shot(page, "phone-dark-next-notices-zero");
+          } finally {
+            await off();
+          }
+          finish(label, from, problems);
+        });
+      } finally {
+        await ctx.close();
+      }
+    }
+    // 鳴ったリマインド（/api/reminders/fired）: 時刻の順に混ざり、見ていない数に入る。開ける会話の物だけ［開く］で頼んだ会話へ
+    if (wanted("phone-dark-next-notices-fired")) {
+      const label = "next-phone-dark-notices-fired";
+      const { ctx, page } = await contextFor("phone", "dark", label);
+      await ctx.addInitScript((at: string) => {
+        try {
+          if (localStorage.getItem("self-agent-web:notices-seen") === null) localStorage.setItem("self-agent-web:notices-seen", at);
+        } catch {}
+      }, noteAt(60));
+      try {
+        await step("next-notices-fired", ["phone-dark-next-notices-fired"], async () => {
+          const from = logLines.length;
+          const problems: string[] = [];
+          const off = await fakeNotices(page, false, [], noteFired());
+          try {
+            await open(page, "#/tasks");
+            const before = await noticesOf(page);
+            if (before.badge !== "通知 4 件") problems.push(`鳴ったリマインド: 開く前の下のタブの数が ${String(before.badge)}（通知 4 件のはず）`);
+            await page.locator(".n-tab").nth(4).click();
+            await settled(page);
+            const n = await noticesOf(page);
+            problems.push(...noticesProblems(n, "鳴ったリマインド"));
+            const kinds = n.rows.map((k) => k.split(":")[0]).join(",");
+            if (kinds !== "gh,fired,lead,notice,gh,fired,notice") problems.push(`鳴ったリマインド: 行の並びが ${kinds}（gh,fired,lead,notice,gh,fired,notice のはず）`);
+            const opens = await page.locator('[data-k^="fired:"] .n-rem-btn').count();
+            if (opens !== 1) problems.push(`鳴ったリマインド: ［開く］が ${opens} 個（開ける会話の 1 個のはず）`);
+            await blurAll(page);
+            if (problems.length === 0) await shot(page, "phone-dark-next-notices-fired");
+            await page.locator('[data-k^="fired:941:"] .n-rem-btn').click();
+            await settled(page);
+            const hash = await page.evaluate(() => location.hash);
+            if (hash !== "#/ch/" + fixture.topics.open) problems.push(`鳴ったリマインド: ［開く］の後の住所が ${hash}（頼んだ会話のはず）`);
           } finally {
             await off();
           }

@@ -298,3 +298,59 @@ test("n-run: ［対応］は今の口へ POST し、押している間は押せ�
   t.last().on.hand();
   assert.deepEqual(t.last().route, { kind: "tab", tab: "talk", id: "100" });
 });
+
+// ===== 鳴ったリマインド（/api/reminders/fired） =====
+
+const FIRED = [
+  { id: 7, text: "薬を飲む\n(食後)", rule: "daily@11:10", ruleText: "毎日 11:10", firedAt: at(2, 10), status: "active", channelId: "5", channelName: "月ごとの集計", taskId: null, link: null },
+  { id: 8, text: "家賃の振込", rule: null, ruleText: null, firedAt: at(0, 30), status: "fired", channelId: "9", channelName: null, taskId: 3, link: null },
+];
+
+test("n-notice: 鳴ったリマインドを時刻の順に混ぜ、見ていない数に入れる。頼んだ会話を開ける時だけ open。無い・読めない間はほかの物だけ", () => {
+  const v = view({ fired: FIRED });
+  assert.deepEqual(v.rows.map((r: Obj) => r.key), ["lead:ch:100:77", "gh:31", `fired:7:${at(2, 10)}`, `notice:${at(2)}:0`, "gh:32", `fired:8:${at(0, 30)}`, `notice:${at(0)}:1`]);
+  assert.equal(v.count, 4);
+  const [rem, once] = v.rows.filter((r: Obj) => r.kind === "fired");
+  assert.deepEqual(
+    { word: rem.word, head: rem.head, title: rem.title, note: rem.note, href: rem.href, act: rem.act, open: rem.open, openName: rem.openName },
+    { word: "リマインド", head: "月ごとの集計 · 11:10", title: "薬を飲む (食後)", note: "毎日 11:10", href: null, act: null, open: "5", openName: "「薬を飲む (食後)」を頼んだ会話を開く" },
+  );
+  // Web で開けない会話（channelName が null）は［開く］を出さない
+  assert.deepEqual([once.head, once.note, once.open], ["09:30", "1 回だけ", null]);
+  // 口が無い（null）・空なら今までと同じ
+  assert.deepEqual(view({ fired: null }).rows.map((r: Obj) => r.key), view().rows.map((r: Obj) => r.key));
+  assert.equal(view({ fired: [] }).count, 3);
+});
+
+test("n-notices: 鳴ったリマインドの［開く］で頼んだ会話を開く。開けない物にはボタンが無い", () => {
+  const calls: string[] = [];
+  const t = tree(view({ fired: FIRED }), calls);
+  const rows = find(t, "n-note").filter((li) => String(li.props["data-k"]).startsWith("fired:"));
+  assert.deepEqual(rows.map((li) => textOf(find(li, "n-note-head"))), ["リマインド · 月ごとの集計 · 11:10", "リマインド · 09:30"]);
+  const open = find(rows[0], "n-rem-btn");
+  assert.deepEqual(open.map((b) => [textOf(b), b.props["aria-label"]]), [["開く", "「薬を飲む (食後)」を頼んだ会話を開く"]]);
+  press(open[0]);
+  assert.deepEqual(find(rows[1], "n-rem-btn"), []);
+  assert.deepEqual(calls, ["open 5"]);
+});
+
+test("n-run: 鳴ったリマインドも読み、下のタブの数に入れる。口が無い（404）間は行を出さない", async () => {
+  const f = fakeEnv({ hash: "", kept: { [NOTICES_SEEN_KEY]: at(1, 30) } });
+  for (const [path, r] of Object.entries(routes())) f.http.routes.set(path, r);
+  f.http.routes.set("/api/reminders/fired", { status: 200, body: { reminders: FIRED } });
+  createApp(f.env).start();
+  await flush();
+  assert.equal(f.http.gets("/api/reminders/fired"), 1);
+  const last = (): Obj => f.draws.at(-1) as Obj;
+  assert.deepEqual(last().badges.notices, { count: 4 });
+  last().on.tab("notices");
+  assert.ok(last().notices.rows.some((r: Obj) => r.key === `fired:7:${at(2, 10)}`));
+  // 口が無いサーバー
+  const u = boot("", { [NOTICES_SEEN_KEY]: at(1, 30) });
+  await flush();
+  assert.equal(u.http.gets("/api/reminders/fired"), 1);
+  assert.deepEqual(u.last().badges.notices, { count: 3 });
+  u.last().on.tab("notices");
+  assert.equal(u.last().notices.state, "ready");
+  assert.equal(u.last().notices.rows.some((r: Obj) => r.kind === "fired"), false);
+});

@@ -247,7 +247,7 @@ export function rowMark(topic, isUnread) {
 }
 
 // ===== 3 つのタブの分け方（c-deck.js の turnItems・runningItems・idleItems・taskItems・reminderItems・feedItems から、語・時刻の字・ボタンを除いた物） =====
-// view: { topics, seen, tasks, doneTasks, reminders, github, notices, today, replies, noticesSeenAt, handRow }（docs/plan/web-ui-home.md §3.3）。欠けた鍵は「まだ読めていない」。
+// view: { topics, seen, tasks, doneTasks, reminders, github, notices, fired, today, replies, noticesSeenAt, handRow }（docs/plan/web-ui-home.md §3.3）。欠けた鍵は「まだ読めていない」。
 // 項目は { key, kind, id: 開く先か null, at: 並べるのに使った時刻か null, src: 渡された物そのもの }
 
 /** 項目の形を揃える */
@@ -344,8 +344,9 @@ export function tasksTab(view) {
 
 /**
  * 通知のタブ。GitHub（配列のとき）・知らせ・（置き場所が "notices" の時だけ）未読の話題・右腕のまとめ（右腕の last.lead が真で時刻が在る時だけ 1 つ。
- * 開く先は右腕。§4.6 の N4b）を、時刻の新しい順に混ぜる。同じ時刻は GitHub → 知らせ → 話題 → まとめ。時刻の無い物は最後。上から FEED_MAX 件。
- * unseen は GitHub・知らせ・まとめのうち noticesSeenAt より新しい物の数（基準が無い・読めない時は 0。時刻の無い物は数えない）
+ * 開く先は右腕。§4.6 の N4b）・鳴ったリマインド（fired が配列の時。/api/reminders/fired。開く先は頼んだ会話 ch:<channelId>）を、時刻の新しい順に混ぜる。
+ * 同じ時刻は GitHub → 知らせ → 話題 → まとめ → リマインド。時刻の無い物は最後。上から FEED_MAX 件。fired が無い（読めない・口が無い）間もほかの物で ready になる。
+ * unseen は GitHub・知らせ・まとめ・リマインドのうち noticesSeenAt より新しい物の数（基準が無い・読めない時は 0。時刻の無い物は数えない）
  */
 export function noticesTab(view) {
   if (view.notices == null) return { ready: false, items: [], unseen: 0 };
@@ -363,6 +364,13 @@ export function noticesTab(view) {
   }
   const h = hand(view.topics);
   if (h && h.last && h.last.lead === true && filled(h.last.at)) all.push({ src: 3, item: entry("lead:" + h.id + ":" + h.last.id, "lead", h.id, h.last.at, h) });
+  if (Array.isArray(view.fired)) {
+    for (const r of view.fired) {
+      if (!r || typeof r !== "object") continue;
+      const open = filled(r.channelId) && filled(r.channelName) ? "ch:" + r.channelId : null;
+      all.push({ src: 4, item: entry("fired:" + r.id + ":" + r.firedAt, "fired", open, r.firedAt, r) });
+    }
+  }
   const items = all
     .map((e, i) => ({ ...e, i }))
     .sort((a, b) => {

@@ -29,8 +29,8 @@ const AFTER_MAX = 4;
 const ID_RE = /^\d{1,25}$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 /** 決まった口を持つ種類（ほかは turns:<channelId>） */
-const KINDS = Object.freeze(["status", "today", "topics", "running", "tasks", "tasks:done", "reminders", "notices", "github", "models"]);
-const LISTS = Object.freeze(["tasks", "reminders", "notices", "github"]);
+const KINDS = Object.freeze(["status", "today", "topics", "running", "tasks", "tasks:done", "reminders", "notices", "github", "fired", "models"]);
+const LISTS = Object.freeze(["tasks", "reminders", "notices", "github", "fired"]);
 const DECISIONS = Object.freeze(["allow", "always", "deny"]);
 const MOVE_ACTIONS = Object.freeze(["accept", "keep"]);
 
@@ -92,6 +92,8 @@ export function createStore(env) {
     notices: null,
     recent24h: null,
     github: null,
+    /** 鳴ったリマインド（GET /api/reminders/fired。口が無い・読めない間は null のまま。通知のタブはその間ほかの物だけで出す） */
+    fired: null,
     fails: {},
     pending: {},
     sends: {},
@@ -509,6 +511,11 @@ export function createStore(env) {
         handoff: !!(data && data.handoff),
       };
       patch({ github }, ["github"]);
+      return true;
+    },
+    async fired() {
+      const data = await get("/api/reminders/fired?last=" + PAGE, "fired");
+      patch({ fired: listOf(data, "reminders") }, ["fired"]);
       return true;
     },
     async models() {
