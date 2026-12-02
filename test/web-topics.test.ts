@@ -420,14 +420,17 @@ test("web topics: プロジェクトのセッションの pending の許可が t
   const result = await topics(server);
   const project = byId(result, "ch:201")!;
   assert.equal(project.mark, "turn");
-  assert.deepEqual(project.turn, {
+  // 今の 4 つの項目は変えない（その場で答える物は permission に足すだけ。#416 の V1）
+  const { permission, ...projectTurn } = project.turn!;
+  assert.deepEqual(projectTurn, {
     kind: "permission",
     summary: "Bash: npm test now",
     since: EARLIER.toISOString(),
     expiresAt: new Date(EARLIER.getTime() + 300_000).toISOString(),
   });
   const question = byId(result, "ch:205")!;
-  assert.deepEqual(question.turn, {
+  const { permission: asked, ...questionTurn } = question.turn!;
+  assert.deepEqual(questionTurn, {
     kind: "question",
     summary: "色は？",
     since: EARLIER.toISOString(),
@@ -437,12 +440,42 @@ test("web topics: プロジェクトのセッションの pending の許可が t
   assert.deepEqual(result.cc, { enabled: false, stale: false, unreadable: false });
 });
 
+test("web topics: 許可・質問の turn に、その場で答えるのに要る permission（/turns の会話のカードと同じ permissionJson の形）が付く", async (t) => {
+  const { server } = await setup(t);
+  const result = await topics(server);
+  const permission = byId(result, "ch:201")!.turn!.permission!;
+  assert.equal(typeof permission.id, "number");
+  assert.equal(permission.requestHash, "h1");
+  assert.equal(permission.toolName, "Bash");
+  assert.equal(permission.summary, "npm   test\nnow");
+  assert.equal(permission.state, "pending");
+  assert.equal(permission.question, null);
+  assert.equal(permission.expiresAt, new Date(EARLIER.getTime() + 300_000).toISOString());
+  const asked = byId(result, "ch:205")!.turn!.permission!;
+  assert.equal(asked.requestHash, "h2");
+  assert.equal(asked.question?.questions[0]?.question, "色は？");
+  assert.deepEqual(
+    asked.question?.questions[0]?.options.map((option) => option.label),
+    ["red", "blue"],
+  );
+  assert.equal(asked.question?.answers, null);
+  // 許可・質問でない番には付かない
+  assert.equal(byId(result, "ch:203")!.turn!.permission, undefined);
+});
+
 test("web topics: /close の確認が最後の行のときだけ confirm になる", async (t) => {
   const { server } = await setup(t);
   const result = await topics(server);
   const waiting = byId(result, "ch:203")!;
   assert.equal(waiting.mark, "turn");
-  assert.deepEqual(waiting.turn, { kind: "confirm", summary: "閉じる前の確認", since: NOW.toISOString(), expiresAt: null });
+  // その場で答えるのに要る下書き（要約と候補）を closeDraft に足す（#416 の V1）
+  assert.deepEqual(waiting.turn, {
+    kind: "confirm",
+    summary: "閉じる前の確認",
+    since: NOW.toISOString(),
+    expiresAt: null,
+    closeDraft: { summary: "要約", tasks: [] },
+  });
   assert.equal(byId(result, "ch:204")!.turn, null);
   assert.equal(byId(result, "ch:204")!.mark, null);
   assert.equal(result.turns, 3);
@@ -472,6 +505,8 @@ test("web topics: Claude Code のセッション（チャンネルあり・な�
   assert.equal(permitted.turn?.kind, "permission");
   assert.equal(permitted.turn?.summary, "Edit: src/a.ts");
   assert.equal(permitted.turn?.expiresAt, new Date(EARLIER.getTime() + 300_000).toISOString());
+  assert.equal(permitted.turn?.permission?.requestHash, "h3");
+  assert.equal(permitted.turn?.permission?.sessionId, S4);
   // 終わったチャンネルと /setup 前のサーバーのチャンネルは出ない
   assert.equal(byId(result, "ch:301"), undefined);
   assert.equal(byId(result, "ch:303"), undefined);
@@ -1453,13 +1488,16 @@ function propose(s: Awaited<ReturnType<typeof setup>>, channelId: string, toDir:
 
 test("GET /api/topics: 右腕の確認のある話題に kind が confirm のあなたの番が付き、summary に行き先の名前、expiresAt に 10 分後が入る", async (t) => {
   const s = await setup(t, { cc: true, proposals: true });
-  propose(s, "204", "alpha");
+  const id = propose(s, "204", "alpha");
   const result = await topics(s.server);
+  const expiresAt = new Date(NOW.getTime() + 10 * 60_000).toISOString();
   assert.deepEqual(byId(result, "ch:204")!.turn, {
     kind: "confirm",
     summary: "場所を alpha に変える確認",
     since: NOW.toISOString(),
-    expiresAt: new Date(NOW.getTime() + 10 * 60_000).toISOString(),
+    expiresAt,
+    // その場で答えるのに要る物（/turns の channel.moveProposal と同じ形。#416 の V1）
+    moveProposal: { id, from: "なし", to: "alpha", expiresAt },
   });
   assert.ok(result.turnIds.includes("ch:204"));
   // cc の確認待ち（7）に 1 つ足される
@@ -1489,7 +1527,13 @@ test("GET /api/topics: 右腕の確認の expiresAt は本体（pendingAll）の
     },
   });
   const result = await topics(s.server);
-  assert.deepEqual(byId(result, "ch:200")!.turn, { kind: "confirm", summary: "場所を beta に変える確認", since: createdAt, expiresAt });
+  assert.deepEqual(byId(result, "ch:200")!.turn, {
+    kind: "confirm",
+    summary: "場所を beta に変える確認",
+    since: createdAt,
+    expiresAt,
+    moveProposal: { id: 1, from: "なし", to: "beta", expiresAt },
+  });
 });
 
 test("GET /api/topics: 期限の切れた右腕の確認は付かない", async (t) => {
