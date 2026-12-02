@@ -200,6 +200,7 @@ K3 から一覧は部品が描く（`topics.js` は状態を持って入口 `c-a
 
 - 場所の書き方は群の key と同じ（`"general"` か `"p:<名前>"`）。`general` という名前のプロジェクトと取り違えないため。`"p:<General の名前>"` は `"general"` と同じに読む
 - General を作るのは、起動時（`SELF_AGENT_CC=1` で共有の link が済んでいるときだけ。§5.1 は link を条件にしていないが、使えないうちはワークスペースに物を作らない）と、`startTopic` が General で始めるたび。ターンのたびには確かめない
+- 選べるモデルの一覧は `GET /api/models`（#451 の PR-3 のサーバー側。`web/routes/models.ts`）: `{ models: [{ key, label, engine: "claude" }], defaultLabel, places: { [place]: key } }`。`models` は `agent/models.ts` の一覧の順、`key` を `POST /api/topics` の `model` に渡す。`defaultLabel` は全体の既定（`SELF_AGENT_MODEL`）の画面の字（一覧に無い ID は ID のまま）。`places` は場所（群の key と同じ形）→ place_settings の既定の key で、一覧の key が置かれた場所だけ（無い場所は全体の既定）。`engine` は #530 の AG7 で `antigravity` の行が増える
 - 群の [+] は General とプロジェクトの群の見出しに常に出す（`SELF_AGENT_CC` が無効でも隠さない）。使えないことはダイアログの 1 行で知らせ、判定はサーバーがする
 
 ### 5.4 費用
