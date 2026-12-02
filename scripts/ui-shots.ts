@@ -230,6 +230,8 @@ const NEXT_SHOTS: readonly string[] = [
   "phone-dark-next-tasks", "phone-dark-next-tasks-result", "phone-dark-next-tasks-ask", "phone-dark-next-tasks-zero", "phone-light-next-tasks-kaki",
   "phone-dark-next-notices-badge", "phone-dark-next-notices", "phone-dark-next-notices-act", "phone-dark-next-notices-zero", "phone-light-next-notices",
   "phone-dark-next-turn", "phone-dark-next-turn-replies", "phone-dark-next-turn-zero", "phone-dark-next-turn-none", "phone-dark-next-turn-stopped", "phone-light-next-turn",
+  // あなたの番のカードでその場で答える（§4.6 の N3b）
+  "phone-dark-next-turn-answer", "phone-dark-next-turn-answer-more", "phone-dark-next-turn-answer-fail", "phone-dark-next-turn-answer-busy", "phone-light-next-turn-answer", "phone-light-next-turn-answer-more",
   "phone-dark-next-topics", "phone-dark-next-topics-find", "phone-dark-next-topics-done", "phone-light-next-topics",
   // 話題を始める（§4.6 の N2b）
   "phone-dark-next-new", "phone-dark-next-new-typing", "phone-dark-next-new-model", "phone-dark-next-new-error", "phone-light-next-new",
@@ -8779,6 +8781,155 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
             const look = await lookOf(page);
             problems.push(...metaProblems(look, "light"), ...tabProblems(look, 2, "明るい"), ...turnProblems(await turnOf(page), "明るい"));
             if (problems.length === 0) await shot(page, "phone-light-next-turn");
+          } finally {
+            await off();
+          }
+          finish(label, from, problems);
+        });
+      } finally {
+        await ctx.close();
+      }
+    }
+
+    // あなたの番のカードでその場で答える（§4.6 の N3b）: 一覧の turn に permission・closeDraft・moveProposal（V1）を足した作り物。許可・質問・締めの確認の 3 つの話題と、右腕の付け替えの提案（右腕が無ければ 4 つ目の話題）。
+    // カードの中に中身とボタン（頭の行なし）が出る・横にはみ出さない・当たり。暗の組だけ、［断る］が 409 で通らない時の 1 行と、［許可］を押して返るまで押せない・受け付けたら番ごと消える、を見る（POST は page.route で受ける）
+    async function fakeAnswers(page: Page): Promise<() => Promise<void>> {
+      const match = (url: URL): boolean => url.pathname === "/api/topics";
+      const handler = async (route: Route): Promise<void> => {
+        const response = await route.fetch();
+        const json = (await response.json()) as Record<string, any>;
+        const topics: Array<Record<string, any>> = Array.isArray(json.topics) ? json.topics : [];
+        const open = topics.filter((t) => typeof t.id === "string" && t.id.startsWith("ch:") && t.state !== "done" && t.pinned !== true && t.mark !== "running");
+        const hands: Array<Record<string, any>> = Array.isArray(json.rightHands) ? json.rightHands : [];
+        const ask = { sessionId: "shots", state: "pending", alwaysNote: "npm install で始まるコマンド", permissionMode: "default", expiresAt: new Date(Date.now() + 5 * 60000).toISOString() };
+        const move = { id: 77, from: "General", to: "blog-site", expiresAt: new Date(Date.now() + 5 * 60000).toISOString() };
+        const KINDS: Array<Record<string, unknown>> = [
+          { kind: "permission", summary: "Bash: npm install tesseract.js@5.1.1", since: turnAt(3), permission: { ...ask, id: 901, toolName: "Bash", summary: "npm install tesseract.js@5.1.1", alwaysRule: "Bash(npm install *)", requestHash: "ha", question: null } },
+          {
+            kind: "question",
+            summary: "見出しはいくつにしますか",
+            since: turnAt(12),
+            permission: { ...ask, id: 902, toolName: "AskUserQuestion", summary: "", alwaysRule: null, alwaysNote: null, requestHash: "hb", question: { questions: [{ question: "見出しはいくつにしますか", header: "見出し", options: [{ label: "3 つ", description: "短く読める" }, { label: "5 つ", description: "細かく分ける" }], multiSelect: false }], answers: null } },
+          },
+          { kind: "confirm", summary: "閉じる前の確認", since: turnAt(40), closeDraft: { summary: "領収書の読み取りを直し、テストを足しました。", tasks: [{ title: "読み取りの精度を実機で確かめる", due: "2026-12-05" }, { title: "README に手順を書く" }] } },
+          { kind: "confirm", summary: "場所を blog-site に変える確認", since: turnAt(65), moveProposal: move },
+        ];
+        const turns = open.slice(0, hands.length > 0 ? 3 : 4);
+        const next = topics.map((t) => {
+          const i = turns.indexOf(t);
+          if (i >= 0) return { ...t, mark: "turn", turn: { expiresAt: null, ...KINDS[i] } };
+          return { ...t, ...(t.mark === "turn" ? { mark: null } : {}), turn: null, last: t.last && t.last.kind === "agent" ? { ...t.last, kind: "user" } : t.last };
+        });
+        const rightHands = hands.map((h, i) => ({ ...h, turn: i === 0 ? { expiresAt: null, ...KINDS[3] } : null }));
+        const turnIds = [...turns.map((t) => t.id), ...(hands.length > 0 ? [hands[0].id] : [])];
+        await route.fulfill({ response, json: { ...json, topics: next, rightHands, turnIds, turns: turnIds.length } });
+      };
+      await page.route(match, handler);
+      return () => page.unroute(match, handler);
+    }
+    /** 番のカードの中の答える物（種類・ボタンの字と当たり・選択肢の当たり・1 行） */
+    const answersOf = (page: Page) =>
+      page.evaluate(() =>
+        [...document.querySelectorAll(".n-main .n-turn")].map((card) => ({
+          kind: card.querySelector(".n-card-bare")?.getAttribute("data-kind") ?? null,
+          heads: card.querySelectorAll(".n-card-h").length,
+          btns: [...card.querySelectorAll<HTMLButtonElement>(".n-card-btn")].map((b) => {
+            const r = b.getBoundingClientRect();
+            return { text: b.textContent ?? "", disabled: b.disabled, w: r.width, h: r.height };
+          }),
+          opts: [...card.querySelectorAll(".n-card-opt")].map((o) => o.getBoundingClientRect().height),
+          note: (card.querySelector(".n-turn-note")?.textContent ?? "").trim(),
+        })),
+      );
+    type AnswerNow = Awaited<ReturnType<typeof answersOf>>;
+    const answerProblems = (a: AnswerNow, where: string): string[] => [
+      ...a.filter((c) => c.heads !== 0).map(() => `${where}: カードの中に会話のカードの頭の行が在る`),
+      ...a.flatMap((c) => c.btns.filter((b) => b.h < HIT_MIN.phone || b.w < HIT_MIN.phone).map((b) => `${where}: ［${b.text}］の当たりが ${Math.round(b.w)}×${Math.round(b.h)}`)),
+      ...a.flatMap((c) => c.opts.filter((h) => h < HIT_MIN.phone).map((h) => `${where}: 選択肢の行の当たりが ${Math.round(h)}`)),
+    ];
+    const answerNames = (["dark", "light"] as const).flatMap((theme) => [`phone-${theme}-next-turn-answer`, `phone-${theme}-next-turn-answer-more`, ...(theme === "dark" ? ["phone-dark-next-turn-answer-fail", "phone-dark-next-turn-answer-busy"] : [])]);
+    for (const theme of ["dark", "light"] as const) {
+      const names = answerNames.filter((n) => n.startsWith(`phone-${theme}-`));
+      if (!names.some(wanted)) continue;
+      const label = `next-phone-${theme}-turn-answer`;
+      const dark = theme === "dark";
+      const { ctx, page } = await contextFor("phone", theme, label);
+      try {
+        await step(`next-turn-answer-${theme}`, names, async () => {
+          const from = logLines.length;
+          const problems: string[] = [];
+          const off = await fakeAnswers(page);
+          try {
+            await open(page, "#/turn");
+            const n = await turnOf(page);
+            const a = await answersOf(page);
+            problems.push(...turnProblems(n, "答える"), ...answerProblems(a, "答える"));
+            const kinds = a.map((c) => c.kind ?? "-").join(",");
+            if (kinds !== "permission,question,close,move") problems.push(`答える: カードの中が ${kinds}`);
+            const labels = a.map((c) => c.btns.map((b) => b.text).join("・"));
+            if (labels.join(" / ") !== "許可・いつも許可・断る / 答える・やめる / 全部登録・選んだものを登録・登録しない / 替える・このまま") problems.push(`答える: ボタンが ${labels.join(" / ")}`);
+            if (n.hero !== "4" || n.strong.length !== 1 || n.strong[0] !== n.cards[0]) problems.push(`答える: 数 ${String(n.hero)}・強い ${n.strong.join(",")}`);
+            // 暗は質問の選択肢を選んだ所（［答える］が押せる）
+            if (dark) {
+              await page.locator(".n-main .n-turn .n-card-opt").filter({ hasText: "3 つ" }).click();
+              await page.waitForFunction(() => [...document.querySelectorAll<HTMLButtonElement>(".n-main .n-turn .n-card-btn")].some((b) => b.textContent === "答える" && !b.disabled), undefined, { timeout: 5000 }).catch(() => undefined);
+            }
+            await blurAll(page);
+            await settled(page);
+            if (problems.length === 0) await shot(page, `phone-${theme}-next-turn-answer`);
+            await page.locator(".n-main .n-turn").last().scrollIntoViewIfNeeded();
+            await settled(page);
+            if (problems.length === 0) await shot(page, `phone-${theme}-next-turn-answer-more`);
+            if (dark) {
+              // ［断る］が 409: 押せる形のまま、カードの下に 1 行
+              await page.locator(".n-main .n-turn").first().scrollIntoViewIfNeeded();
+              const deny = async (route: Route): Promise<void> => {
+                await route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ error: "stale" }) });
+              };
+              await page.route("**/api/cc/permissions/*/deny", deny);
+              await page.locator(".n-main .n-turn").first().locator(".n-card-btn").filter({ hasText: /^断る$/ }).click();
+              await page.waitForSelector(".n-main .n-turn-note", { timeout: 5000 }).catch(() => undefined);
+              await page.unroute("**/api/cc/permissions/*/deny", deny);
+              // 作り物の 409 の、要求の記録と console に出る 2 行だけを外す
+              const denied = [`[${label}] HTTP 409 POST /api/cc/permissions/901/deny`, `[${label}] console.error: Failed to load resource: the server responded with a status of 409 (Conflict)`];
+              const rest = logLines.slice(from).filter((line) => !denied.includes(line));
+              logLines.splice(from, logLines.length - from, ...rest);
+              const f = await answersOf(page);
+              if (f[0]?.note !== "この操作は古くなっています（もう答えられたか、時間切れです）" || f[0]?.btns.some((b) => b.disabled)) problems.push(`通らない: 1 行が ${String(f[0]?.note)}・ボタン ${JSON.stringify(f[0]?.btns.map((b) => b.disabled))}`);
+              await blurAll(page);
+              await settled(page);
+              if (problems.length === 0) await shot(page, "phone-dark-next-turn-answer-fail");
+              // ［許可］: 返るまで押せない（1 行は消える）→ 受け付けたら番ごと消え、数が減る
+              const got: unknown[] = [];
+              let release: () => void = () => undefined;
+              const wait = new Promise<void>((done) => {
+                release = done;
+              });
+              const allow = async (route: Route): Promise<void> => {
+                got.push(route.request().postDataJSON() as unknown);
+                await wait;
+                await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true }) });
+              };
+              await page.route("**/api/cc/permissions/*/allow", allow);
+              try {
+                await page.locator(".n-main .n-turn").first().locator(".n-card-btn").filter({ hasText: /^許可$/ }).click();
+                await page.waitForFunction(() => [...(document.querySelector(".n-main .n-turn")?.querySelectorAll<HTMLButtonElement>(".n-card-btn") ?? [])].every((b) => b.disabled), undefined, { timeout: 5000 }).catch(() => undefined);
+                const b = await answersOf(page);
+                if (!b[0] || b[0].btns.some((x) => !x.disabled) || b[0].note !== "") problems.push(`押した後: ボタン ${JSON.stringify(b[0]?.btns.map((x) => x.disabled))}・1 行 ${String(b[0]?.note)}`);
+                await blurAll(page);
+                // 返していない POST が在るので、要求の静まりを待たずに撮る
+                if (problems.length === 0) await shot(page, "phone-dark-next-turn-answer-busy", false, true);
+                release();
+                await page.waitForFunction(() => document.querySelector(".n-turn-n")?.textContent === "3", undefined, { timeout: 5000 }).catch(() => undefined);
+                const after = await turnOf(page);
+                if (after.hero !== "3" || after.cards.length !== 3) problems.push(`受け付けた後: 数 ${String(after.hero)}・カード ${after.cards.length}（3 のはず）`);
+                if (JSON.stringify(got) !== JSON.stringify([{ requestHash: "ha" }])) problems.push(`許可を押す: 本文が ${JSON.stringify(got)}`);
+                if ((await lookOf(page)).hash !== "#/turn") problems.push("許可を押す: 会話が開いた");
+              } finally {
+                release();
+                await page.unroute("**/api/cc/permissions/*/allow", allow);
+              }
+            }
           } finally {
             await off();
           }

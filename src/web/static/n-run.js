@@ -29,6 +29,7 @@
 // 開いている間はモデルの一覧を読む。送っている間は［始める］・一言・札が押せない。通ったら #/new をその会話に置き換えて会話のタブで開く（最初の一言が送れなかったら、その会話の下書きに戻して知らせ）。
 // だめなら文を残して理由を 1 行。応答は送った時の番号の #/new が出ている時だけ画面に反映する（今の画面の startSeq と同じ。打つ・選ぶでは替わらない）。
 // 閉じた・開き直した後に返った応答は、成功なら何もしない。失敗なら文を次に開いた時の一言に戻し、話題のタブに理由を 1 行（今の画面のトーストと同じ字）
+// その場で答える（§4.6 の N3b）: 番のカードの中の 許可・質問・締めの確認・付け替えの提案 は n-turn-ask.js（送り方は会話の中のカードと同じ）
 import { answerNote, cardKeys, cardsView, closeNote, emptyDraft, moveNote, permitNote, pickLabel, pickOther, questionPicks } from "./n-ask.js";
 import { BAND_HOLD_MS, bandOf } from "./n-band.js";
 import { OLDER_PX, PINCH_RECHECK_MS, PINCH_SLACK, canMarkRead, handChannel, keepTop, lastRowId, nearEnd, newBelow, viewFit } from "./n-calc.js";
@@ -43,6 +44,7 @@ import { DONE_MORE, DONE_SHOWN, RESULT_MS, doneText, placeOf, skipText, stopText
 import { zoned } from "./n-time.js";
 import { OTHERS_KEY, topicsView } from "./n-topic.js";
 import { turnView } from "./n-turn.js";
+import { createTurnAsk } from "./n-turn-ask.js";
 
 /** 出の動きの終わり（animationend）が来ない時の保険（ms） */
 export const PUSH_LEAVE_MS = 400;
@@ -135,6 +137,8 @@ export function createApp(env) {
     /** 閉じた後に失敗した時の、話題のタブの 1 行（次に #/new を開くまで。無ければ null） */
     topicMsg: null,
   };
+  /** あなたの番のタブでその場で答える（§4.6 の N3b） */
+  const turnAsk = createTurnAsk({ store, clock, draw: () => draw(), shown: () => baseOf(S.next || S.route, S.under).tab === "turn" && !pushed(), refocus: () => page.refocus("title") });
   /** 会話ごとの下書き（会話の id → 字。空は持たない）。覚えるのは今の画面と同じ鍵 */
   let drafts = readDrafts(keep.get(DRAFTS_KEY));
   /** 今 画面に入力欄が出ている会話の id（出ていなければ null）。打つ・送るは、この会話から来た時だけ聞く */
@@ -626,7 +630,8 @@ export function createApp(env) {
     if (!noticesBase) S.noteMsg = null;
     const notices = noticesOf(st, noticesBase);
     const topicsBase = baseOf(S.next || S.route, S.under).tab === "topics";
-    const turn = turnView({ topics: st.topics, seen: st.seen, zone: st.status && typeof st.status.timeZone === "string" ? st.status.timeZone : null, now: clock.now() });
+    if (baseOf(S.next || S.route, S.under).tab !== "turn") turnAsk.leave();
+    const turn = turnView({ topics: st.topics, seen: st.seen, zone: st.status && typeof st.status.timeZone === "string" ? st.status.timeZone : null, now: clock.now(), ask: turnAsk.input(st) });
     // 話題を始めるの形は #/new に入った時に作り、出たら捨てる（出の動きの間は描き続ける）
     const onNew = S.route.kind === "push" && S.route.name === "new";
     if (!onNew) S.start = null;
@@ -1207,6 +1212,10 @@ export function createApp(env) {
     /** カードを押した・選んだ（name は cardOn の名前） */
     card(name, ...args) {
       if (typeof name === "string" && Object.hasOwn(cardOn, name)) cardOn[name](...args);
+    },
+    /** あなたの番のカードで押した・選んだ（id は会話の id、name は cardOn と同じ名前） */
+    turnCard(id, name, ...args) {
+      turnAsk.on(id, name, ...args);
     },
     /** 話題のタブの探す字が替わった */
     topicFind(text) {

@@ -1,14 +1,17 @@
 // 新しい入口のあなたの番のタブの面（docs/plan/web-ui-home.md §4.6 の N3a）: n-turn.js の turnView が作った表を描く。props だけで描く（状態を持たない）。
 // 頭に番の数、番のカード（種類 · 場所 · 待ち始め、題、1 行の要約、［開く］。一番上の 1 枚だけ強い色）、その下に「返事が来ている」の節（番が 0 件ならこれが主役）。
-// ［開く］と返事の行は on.open(channelId)。cc: の話題は今の殻へのリンク。その場で答えるボタンは次の段（N3b）
+// ［開く］と返事の行は on.open(channelId)。cc: の話題は今の殻へのリンク。
+// その場で答える（§4.6 の N3b）: answer の在るカードは、1 行の要約の代わりに会話の中のカードの中身とボタン（n-card.js の CardBody）を出し、押す・選ぶは on.card(channelId, name, ...args)。
+// 通らなかった時の 1 行（note）はボタンの下。答えるボタンの在るカードの［開く］は控えめの地（答えるボタンの主より弱く）。中身の無い番は［開く］だけ
 import { html } from "./c-lib.js";
+import { CardBody } from "./n-card.js";
 import { View } from "./n-view.js";
 
 /** カードと種類の語のクラス（字をつないで作らない） */
 const CARD = { plain: { class: "n-turn" }, strong: { class: "n-turn n-turn-strong" } };
 const KD = { plain: { class: "n-turn-kd" }, stop: { class: "n-turn-kd n-turn-stop" } };
 /** 開く口（カードの［開く］・返事の行の全体） */
-const OPEN = { btn: { class: "n-rem-btn n-turn-open" }, row: { class: "n-reply" } };
+const OPEN = { btn: { class: "n-rem-btn n-turn-open" }, quiet: { class: "n-rem-btn n-turn-open n-turn-open-q" }, row: { class: "n-reply" } };
 const SEP = " · ";
 
 /** 開く口（ch: はボタン、cc: は今の殻へのリンク、どちらでもなければ出さない） */
@@ -24,8 +27,13 @@ function card(c, call) {
   return html`<li key=${c.key} class=${c.strong ? CARD.strong.class : CARD.plain.class} data-k=${c.key}>
     <p class="n-turn-h"><span class=${c.stop ? KD.stop.class : KD.plain.class}>${c.word}</span>${head.length > 0 ? html`<span class="n-turn-hs">${SEP + head.join(SEP)}</span>` : null}</p>
     <p class="n-turn-t">${c.title}</p>
-    ${c.summary !== "" ? html`<p class="n-turn-q">${c.summary}</p>` : null}
-    <div class="n-turn-acts">${opener(c, call, OPEN.btn.class, c.name, "開く")}</div>
+    ${c.answer
+      ? html`<${CardBody} card=${c.answer} on=${(name, ...args) => call("card", c.id, name, ...args)} />`
+      : c.summary !== ""
+      ? html`<p class="n-turn-q">${c.summary}</p>`
+      : null}
+    ${c.answer && c.note ? html`<p class="n-turn-note" role="alert">${c.note}</p>` : null}
+    <div class="n-turn-acts">${opener(c, call, c.answer ? OPEN.quiet.class : OPEN.btn.class, c.name, "開く")}</div>
   </li>`;
 }
 
@@ -35,7 +43,7 @@ function reply(r, call) {
   return html`<li key=${r.key} data-k=${r.key}>${opener(r, call, OPEN.row.class, undefined, inner) || html`<span class=${OPEN.row.class}>${inner}</span>`}</li>`;
 }
 
-/** あなたの番のタブの面。view は turnView の結果（無ければ読み込み中）、on = { open(channelId) } */
+/** あなたの番のタブの面。view は turnView の結果（無ければ読み込み中）、on = { open(channelId), card(channelId, name, ...args) } */
 export function Turns({ view, on }) {
   const v = view && typeof view === "object" ? view : { state: "wait" };
   const h = on || {};

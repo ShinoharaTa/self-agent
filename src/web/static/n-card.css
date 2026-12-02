@@ -18,6 +18,14 @@
   color: var(--ink);
 }
 
+/* あなたの番のカードの中（n-card.js の CardBody。地と余白は番のカード（n-turns.css）の物） */
+.n-card-bare {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  min-width: 0;
+}
+
 .n-card-strong {
   background: var(--accent);
   color: var(--on-accent);

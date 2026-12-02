@@ -2,6 +2,9 @@
 // 分け方は n-calc.js の turnTab（番は turnIds の順で、右腕の番も含む。右腕の行は置かない = §6.1 の問い 4 の a。返事が来ている話題はカードの下 = 問い 5 の a）。
 // 字の決まりは今の画面と同じ: 種類の語は c-list.js の TURN_LABEL、場所は群の名前（c-deck.js の groupName）、待ち始めは views.js の ago、返事の時刻は時刻の字（n-time.js の stamp）。
 // 開く先は ch: の話題はその会話（id）、cc: の話題は今の殻の道（href。n-route.js の oldHref）
+// その場で答える（§4.6 の N3b）: ch: の番の turn に答えるのに要る物（permission・closeDraft・moveProposal。V1）が在れば、会話の中のカード（n-ask.js の cardsView）と同じ形を answer に足す。
+// 受け付けたカード（ask.answered に key が在る物）の番は出さず、数からも外す。通らなかった時の 1 行は note
+import { cardsView } from "./n-ask.js";
 import { turnTab } from "./n-calc.js";
 import { oldHref } from "./n-route.js";
 import { stamp } from "./n-time.js";
@@ -41,10 +44,38 @@ function target(id) {
   return { id: null, href: null };
 }
 
+/**
+ * 番の turn から作る、その場で答えるカード（n-ask.js の cardsView の 1 枚。強い色の印は外す）。ch: の番で中身の在る時だけ、ほかは null。
+ * ask = { pending, drafts, picks, answered, confirming }（どれも無くて良い）。answered を null にすると、受け付けた物も返す
+ */
+export function answerOf(id, src, ask, now) {
+  const t = target(id);
+  const turn = src && typeof src === "object" && src.turn && typeof src.turn === "object" ? src.turn : null;
+  if (t.id === null || turn === null) return null;
+  const a = ask && typeof ask === "object" ? ask : {};
+  const pending = a.pending && typeof a.pending === "object" ? a.pending : {};
+  const channel = { kind: "session", state: str(src.state), permission: turn.permission || null, closeDraft: turn.closeDraft || null, moveProposal: turn.moveProposal || null };
+  const closing = !!pending["close:" + t.id] && !(a.confirming instanceof Set && a.confirming.has(t.id));
+  const picked = a.picks instanceof Map ? a.picks.get(t.id) : undefined;
+  const cards = cardsView({ id: t.id, chan: "session", turns: { loaded: true, channel }, closing, pending, drafts: a.drafts, picked, answered: a.answered, now });
+  if (cards.length === 0) return null;
+  const { strong: _strong, ...card } = cards[0];
+  return card;
+}
+
+/** 受け付けた答えの番か（その場で答えるカードが、answered を見ずには在り、見ると消える） */
+function answeredOf(e, ask, now) {
+  if (!ask || !(ask.answered instanceof Set) || ask.answered.size === 0) return false;
+  const all = answerOf(e.id, e.src, { ...ask, answered: null }, now);
+  return all !== null && ask.answered.has(all.key);
+}
+
 /** 番のカード */
-function cardOf(e, topics, now, i) {
+function cardOf(e, topics, now, i, ask) {
   const src = e.src && typeof e.src === "object" ? e.src : {};
   const turn = src.turn && typeof src.turn === "object" ? src.turn : {};
+  const answer = answerOf(e.id, src, ask, now);
+  const notes = ask && ask.notes instanceof Map ? ask.notes : null;
   const kind = str(turn.kind);
   const title = e.hand === true ? HAND_TITLE : filled(src.title) ? src.title : "（題名なし）";
   return {
@@ -59,6 +90,8 @@ function cardOf(e, topics, now, i) {
     ...target(e.id),
     name: "「" + title + "」を開く",
     strong: i === 0,
+    answer: answer === null ? null : { ...answer, strong: i === 0 },
+    note: answer !== null && notes !== null && typeof notes.get(answer.key) === "string" ? notes.get(answer.key) : "",
   };
 }
 
@@ -77,15 +110,18 @@ function replyOf(e, topics, zone, now) {
 
 /**
  * あなたの番のタブの描く物の表。topics・seen はデータ層の同じ名前の物（topics が null ならまだ読めていない）、zone は表示のタイムゾーン、now は今の時刻（ms）。
+ * ask はその場で答える物の状態（{ pending（データ層の pending）, drafts（要求の id → 質問の選び）, picks（会話の id → 締めの候補の Set）, answered（受け付けたカードの key の Set）,
+ * confirming（締めを送っている会話の id の Set）, notes（カードの key → 通らなかった時の 1 行）}。無くて良い）。
  * 返す: { state: "wait"・"ready", count（下のタブの数 = 番の数）, cards, replies }。同じ入力には同じ出力で、入力を書き換えない
  */
-export function turnView({ topics, seen, zone, now }) {
+export function turnView({ topics, seen, zone, now, ask }) {
   const tab = turnTab({ topics: topics && typeof topics === "object" ? topics : null, seen });
   if (!tab.ready) return { state: "wait", count: 0, cards: [], replies: [] };
+  const turns = tab.turns.filter((e) => !answeredOf(e, ask, now));
   return {
     state: "ready",
-    count: tab.count,
-    cards: tab.turns.map((e, i) => cardOf(e, topics, now, i)),
+    count: tab.count - (tab.turns.length - turns.length),
+    cards: turns.map((e, i) => cardOf(e, topics, now, i, ask)),
     replies: tab.replies.map((e) => replyOf(e, topics, zone, now)),
   };
 }
