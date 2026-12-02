@@ -1,19 +1,17 @@
 // 新しい入口の会話の中のカード（docs/plan/web-ui-home.md §4.6 の N1d）: n-ask.js の cardsView が作った形を描く。props だけで描く（状態を持たない）。
 // 種類は 許可（［許可］［いつも許可］［断る］。［いつも許可］はルールが在る時だけ）・質問（問ごとの選択肢と「その他」・［答える］［やめる］）・締めの確認（候補を選ぶ・［全部登録］［選んだものを登録］［登録しない］）・
-// 付け替えの提案（［替える］［このまま］）・止まった（理由と案内だけ。［もう一度送る］は V2 まで出さない）。一番上の答えるカードだけ強い色（strong）。
+// 付け替えの提案（［替える］［このまま］）。止まったターンはカードにしない（今の画面と同じ）。一番上のカードだけ強い色（strong）。
 // 押す・選ぶは on へ（送るか・押せるかは配線が決める）。送っている間（busy）はボタンも選びも disabled。「その他」の欄は制御しない（最初の字だけ defaultValue で入れ、いつも木に置いて hidden で隠す）
 import { html } from "./c-lib.js";
 import { BOTH_PLACES, MOVE_TEXT, OTHER_MAX, PERMISSION_NOTE, QUESTION_NOTE } from "./n-ask.js";
 
 /** 種類の字 */
-const KIND = Object.freeze({ permission: "許可", question: "質問", close: "締めの確認", move: "付け替えの提案", stop: "止まった" });
+const KIND = Object.freeze({ permission: "許可", question: "質問", close: "締めの確認", move: "付け替えの提案" });
 /** 押せない理由（送っている間） */
 const SENDING = "答えを送っています";
 
 /** カードの枠のクラス（字をつないで作らない） */
 const BOX = { plain: { class: "n-card" }, strong: { class: "n-card n-card-strong" } };
-/** 種類の印のクラス */
-const KD = { plain: { class: "n-card-kd" }, stop: { class: "n-card-kd n-card-kd-stop" } };
 /** ボタンのクラス（p = 主・n = ふつう・q = 控えめ） */
 const BTN = { p: { class: "n-card-btn n-card-btn-p" }, n: { class: "n-card-btn" }, q: { class: "n-card-btn n-card-btn-q" } };
 
@@ -27,11 +25,10 @@ function Btn({ kind, label, busy, off, reason, press }) {
 
 /** 枠（頭の行: 種類 · あなたの番 と右の字。urgent なら右の字に印） */
 function Frame({ card, label, side, urgent, children }) {
-  const stop = card.kind === "stop";
   return html`<section class=${card.strong === true ? BOX.strong.class : BOX.plain.class} aria-label=${label} data-kind=${card.kind}>
     <p class="n-card-h">
-      <span class=${stop ? KD.stop.class : KD.plain.class}>${KIND[card.kind] || ""}</span>
-      ${stop ? null : html`<span aria-hidden="true">·</span><span>あなたの番</span>`}
+      <span class="n-card-kd">${KIND[card.kind] || ""}</span>
+      <span aria-hidden="true">·</span><span>あなたの番</span>
       ${side ? html`<span class="n-card-side" data-urgent=${urgent ? "true" : undefined}>${side}</span>` : null}
     </p>
     ${children}
@@ -144,15 +141,7 @@ function Move({ card, on }) {
   <//>`;
 }
 
-/** 止まった（理由と案内だけ） */
-function Stop({ card }) {
-  return html`<${Frame} card=${card} label="止まった">
-    <p class="n-card-q">${str(card.reason)}</p>
-    <p class="n-card-sub">${str(card.guide)}</p>
-  <//>`;
-}
-
-const KINDS = { permission: Permission, question: Question, close: Close, move: Move, stop: Stop };
+const KINDS = { permission: Permission, question: Question, close: Close, move: Move };
 
 /**
  * カードの並び（空なら出さない）。on(name, ...args) は 押す・選ぶ を配線へ渡す口（name は permit・answer・dismiss・pick・pickOther・other・task・close・move）

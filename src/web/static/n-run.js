@@ -18,7 +18,8 @@
 // タスク（§4.6 の N4a）: 下のタブの数のため、開いているタスクと日付はいつも読み、完了とリマインドはタスクのタブが下に在る間だけ読む。書く操作はデータ層の口
 // （完了・戻す・飛ばす・止める）。止める前はその行に確かめを出す（今の画面の確かめと同じ文）。結果と失敗は押した行の下に 1 行（今の画面のトーストと同じ文。
 // 結果は RESULT_MS か次の操作で、失敗は次の操作で消える。どちらもタブを離れたら消す）。終わった後、焦点が失われていれば押した行の次に操作できる物へ
-// カード（§4.6 の N1d）: 行と尾の間に 許可・質問・締めの確認・付け替えの提案・止まった（n-ask.js の cardsView）。押したらすぐ送り（問い 6 = c。［元に戻す］は無い）、送っている間はデータ層の pending で押せない。
+// カード（§4.6 の N1d）: 行と尾の間に 許可・質問・締めの確認・付け替えの提案（n-ask.js の cardsView。止まったターンは今の画面と同じく終わり方の行と［続ける］だけ）。
+// 締めの確認は、締めを頼んで返事を待っている間（データ層の close: の鍵が、カードから送ったのでなく立っている間）は出さない。押したらすぐ送り（問い 6 = c。［元に戻す］は無い）、送っている間はデータ層の pending で押せない。
 // 受け付けたカードは、サーバーの読みからその要求が消えるまで出さない。通らなかったら押せる形のまま、入力欄の上に理由を 1 行。質問の選びと締めの候補の選びはこの画面の間だけ持つ。保留の残りが出ている間も 1 秒ごとに描き直す
 import { answerNote, cardKeys, cardsView, closeNote, emptyDraft, moveNote, permitNote, pickLabel, pickOther, questionPicks } from "./n-ask.js";
 import { BAND_HOLD_MS, bandOf } from "./n-band.js";
@@ -106,6 +107,8 @@ export function createApp(env) {
     picks: new Map(),
     /** 受け付けたカード（key → 会話の id）。その会話の読みからカードが消えるまで出さない */
     answered: new Map(),
+    /** 締めの確認のカードから close/confirm を送っている会話の id（同じ鍵の close: が立っていても、締め待ちとみなさない） */
+    confirming: new Set(),
   };
   /** 会話ごとの下書き（会話の id → 字。空は持たない）。覚えるのは今の画面と同じ鍵 */
   let drafts = readDrafts(keep.get(DRAFTS_KEY));
@@ -255,7 +258,8 @@ export function createApp(env) {
 
   /** カードの入力（answered と pending は呼ぶ側が足す） */
   function cardInput(view, st, now) {
-    return { id: view.id, chan: view.chan, turns: st.turns[view.id], run: runOf(st.running, view.id), drafts: S.asks, picked: S.picks.get(view.id), now };
+    const closing = !!(st.pending && st.pending["close:" + view.id]) && !S.confirming.has(view.id);
+    return { id: view.id, chan: view.chan, turns: st.turns[view.id], closing, drafts: S.asks, picked: S.picks.get(view.id), now };
   }
 
   /** 会話の中のカード（n-ask.js の cardsView。読めた会話だけ）。受け付けた印は、その会話の今の読みにもう無いカードの分を外してから使う */
@@ -383,7 +387,13 @@ export function createApp(env) {
       if (which === "all" || which === "none") selected = which;
       else if (which === "picked" && card.picked.length > 0) selected = card.picked.slice();
       else return;
-      sendCard(id, card.key, store.closeConfirm(id, selected), closeNote, () => S.picks.delete(id));
+      S.confirming.add(id);
+      const p = store.closeConfirm(id, selected);
+      p.then(
+        () => S.confirming.delete(id),
+        () => S.confirming.delete(id),
+      );
+      sendCard(id, card.key, p, closeNote, () => S.picks.delete(id));
     },
     move(mid, action) {
       const card = liveCard("move:" + mid);
@@ -1167,7 +1177,9 @@ export function createApp(env) {
     maybeRead();
     // 裏の間に止めた経過の予約を掛け直す（running が前と同じなら描きが来ないので、ここで描く）
     const running = store.get().running;
-    if (tickTimer === null && Array.isArray(running) && running.length > 0) draw();
+    // 保留の残りのカードが出ている間も同じ（残りの字が止まったままにならないよう）
+    const counting = shownTalk !== null && talkBase() !== null && cardsOf(shownTalk.view, store.get(), clock.now()).some((c) => typeof c.left === "string" && c.left !== "");
+    if (tickTimer === null && ((Array.isArray(running) && running.length > 0) || counting)) draw();
     // 通知のタブなら、裏の間に来た通知を見た事にする（一覧が前と同じなら描きが来ないので、ここで描く）
     else if (baseOf(S.next || S.route, S.under).tab === "notices") draw();
   }

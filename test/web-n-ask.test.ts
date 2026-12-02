@@ -104,28 +104,21 @@ test("n-ask: 締めの確認は候補の行と選んだ番号（範囲の外は�
   assert.deepEqual(card, { kind: "close", key: "close:5", summary: "直しました", tasks: ["1. テストを足す（期限 2026-12-05）", "2. 読む"], picked: [1], busy: false, strong: true });
   assert.deepEqual(view(turns({ closeDraft: draft, state: "done" })), []);
   assert.deepEqual(view(turns({ closeDraft: draft, kind: "inbox" })), []);
+  // 締めを頼んで待っている間は出さない（chat.js の cardItems と同じ）
+  assert.deepEqual(view(turns({ closeDraft: draft }), { closing: true }), []);
 });
 
-test("n-ask: 付け替えの提案・止まった（手順の上限・失敗。動いている間・自分の行が後に在る時は出さない）。止まったカードは強くしない", () => {
+test("n-ask: 付け替えの提案。止まったターンはカードにしない（今の画面と同じく、終わり方の行と［続ける］だけ）", () => {
   const [move] = view(turns({ moveProposal: { id: 12, from: "General", to: "kakeibo", expiresAt: later(60_000) } }));
   assert.deepEqual(move, { kind: "move", key: "move:12", id: "12", from: "General", to: "kakeibo", busy: false, strong: true });
-  const stopped = (outcome: string, o: Obj = {}) => view(turns({}, [{ id: 1, kind: "owner", text: "x" }, agent(2, outcome)]), o);
-  assert.deepEqual(stopped("max_turns"), [{ kind: "stop", key: "stop:2", reason: "手順の上限で止まりました", guide: "続ける場合はもう一度送ってください。" }]);
-  assert.deepEqual(stopped("failed"), [{ kind: "stop", key: "stop:2", reason: "止まりました", guide: "時間をおいてもう一度送ってください。" }]);
-  assert.deepEqual(stopped("done"), []);
-  assert.deepEqual(stopped("aborted"), []);
-  assert.deepEqual(stopped("failed", { run: { channelId: "5" } }), []);
-  assert.deepEqual(view(turns({}, [agent(2, "failed"), { id: 3, kind: "owner", text: "もう一度" }])), []);
-  // 入口の会話でも出す（Claude Code のチャンネルは出さない）
-  assert.equal(view(turns({ kind: "inbox" }, [agent(2, "failed")])).length, 1);
-  assert.equal(view(turns({ kind: "cc" }, [agent(2, "failed")])).length, 0);
+  for (const outcome of ["max_turns", "failed"]) assert.deepEqual(view(turns({}, [{ id: 1, kind: "owner", text: "x" }, agent(2, outcome)])), [], outcome);
 });
 
-test("n-ask: 並びは 締め → 付け替え → 許可 → 止まった。受け付けたカードは出さず、強いのは残った一番上。読めていない会話は空", () => {
+test("n-ask: 並びは 締め → 付け替え → 許可。受け付けたカードは出さず、強いのは残った一番上。読めていない会話は空", () => {
   const t = turns({ closeDraft: { summary: "s", tasks: [] }, moveProposal: { id: 12, from: "a", to: "b" }, permission: permission() }, [agent(2, "failed")]);
-  assert.deepEqual(view(t).map((c) => `${c.key}${c.strong ? "*" : ""}`), ["close:5*", "move:12", "permit:41", "stop:2"]);
-  assert.deepEqual(view(t, { answered: new Set(["close:5"]) }).map((c) => `${c.key}${c.strong ? "*" : ""}`), ["move:12*", "permit:41", "stop:2"]);
-  assert.deepEqual([...cardKeys({ id: "5", turns: t, run: null, now: NOW })], ["close:5", "move:12", "permit:41", "stop:2"]);
+  assert.deepEqual(view(t).map((c) => `${c.key}${c.strong ? "*" : ""}`), ["close:5*", "move:12", "permit:41"]);
+  assert.deepEqual(view(t, { answered: new Set(["close:5"]) }).map((c) => `${c.key}${c.strong ? "*" : ""}`), ["move:12*", "permit:41"]);
+  assert.deepEqual([...cardKeys({ id: "5", turns: t, run: null, now: NOW })], ["close:5", "move:12", "permit:41"]);
   assert.deepEqual(view({ ...t, loaded: false }), []);
   assert.deepEqual(view({ ...t, missing: true }), []);
   assert.deepEqual(cardsView(null), []);
@@ -204,15 +197,11 @@ test("n-card: 締めの確認は候補を選んで［全部登録］［選んだ
   assert.equal(textOf(find(tree([{ ...card, tasks: [] }]), "n-card-sub")[0] as El), "やることの候補はありません。");
 });
 
-test("n-card: 付け替えの提案は［替える］［このまま］、止まったカードは理由と案内だけ（ボタンは無い・止まった印）", () => {
+test("n-card: 付け替えの提案は［替える］［このまま］。知らない種類（止まった など）は描かない", () => {
   calls.length = 0;
-  const t = tree([{ kind: "move", key: "move:12", id: "12", from: "General", to: "kakeibo", busy: false, strong: true }, { kind: "stop", key: "stop:2", reason: "止まりました", guide: "時間をおいてもう一度送ってください。" }]);
+  const t = tree([{ kind: "move", key: "move:12", id: "12", from: "General", to: "kakeibo", busy: false, strong: true }, { kind: "stop", key: "stop:2" }]);
   for (const b of btns(t)) press(b);
   assert.deepEqual(calls, ["move 12 accept", "move 12 keep"]);
-  const stop = find(t, "n-card").find((c) => c.props["data-kind"] === "stop") as El;
-  assert.equal(find(stop, "n-card-btn").length, 0);
-  assert.equal(find(stop, "n-card-kd-stop").length, 1);
-  assert.equal(find(stop, "n-card-strong").length + (String(stop.props.class).includes("n-card-strong") ? 1 : 0), 0);
-  assert.equal(textOf(stop), "止まった止まりました時間をおいてもう一度送ってください。");
+  assert.deepEqual(find(t, "n-card").map((c) => c.props["data-kind"]), ["move"]);
   assert.deepEqual(tree([]), []);
 });

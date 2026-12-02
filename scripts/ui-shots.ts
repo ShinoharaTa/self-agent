@@ -8623,7 +8623,7 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
       }
     }
 
-    // 会話の中のカード（§4.6 の N1d）: 許可（T.perm。ルールを足して［いつも許可］も出す）・質問（T.q）・締めの確認と付け替えの提案（T.open の channel に足す）・止まった（T.open の最後に返事を足す。暗は失敗・明は手順の上限）。
+    // 会話の中のカード（§4.6 の N1d）: 許可（T.perm。ルールを足して［いつも許可］も出す）・質問（T.q）・締めの確認と付け替えの提案（T.open の channel に足す）・止まったターン（T.open の最後に返事を足す。暗は失敗・明は手順の上限。カードは出さない）。
     // 暗の組だけ、押すと今の口へ POST が 1 回出る（許可・質問は requestHash 付き）・返るまで押せない・受け付けたら消える、を見る（POST は page.route で受け、作り物のサーバーに届かせない）
     /** 会話の行の応答の JSON を足し替える（最初の読みも after= の読みも。edit が返した物で答える） */
     async function editTalk(page: Page, id: string, edit: (json: { channel?: Record<string, unknown> | null; turns?: unknown[] }, after: boolean) => void): Promise<() => Promise<void>> {
@@ -8844,10 +8844,22 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
               await open(page, `#/ch/${T.open}`);
               await blurAll(page);
               const c = await cardOf(page);
-              problems.push(...cardProblems(c, "stop", [], false, "止まった"));
-              const want = dark ? "止まりました時間をおいてもう一度送ってください。" : "手順の上限で止まりました続ける場合はもう一度送ってください。";
-              if (!c.cards[0]?.text.endsWith(want)) problems.push(`止まった: 中身が ${c.cards[0]?.text}`);
-              if (!dark && (await page.locator(".n-main .n-live-cont .n-conv-btn").count()) !== 1) problems.push("止まった: 手順の上限なのに［続ける］が無い");
+              // 今の画面と同じく、止まったターンはカードにしない（返事の文・終わり方の行・手順の上限なら［続ける］。同じ文を重ねない）
+              if (c.cards.length !== 0) problems.push(`止まった: カードが ${JSON.stringify(c.cards.map((x) => x.kind))}（出さないはず）`);
+              if (c.rootWidth > c.view || (c.body !== null && c.body.scrollWidth > c.body.clientWidth)) problems.push("d 止まった: 横にはみ出す");
+              if (c.body === null || c.body.atEnd > 1) problems.push(`止まった: 箱が下端でない（残り ${String(c.body?.atEnd)}）`);
+              const tail = await page.evaluate(() => {
+                const rows = [...document.querySelectorAll(".n-main .n-conv-rows > li")];
+                const last = rows[rows.length - 1];
+                const next = document.querySelector(".n-main .n-conv-rows")?.nextElementSibling;
+                return { end: last?.querySelector(".n-conv-end")?.textContent ?? null, next: next?.className ?? null, cont: next?.querySelector(".n-live-cont .n-conv-btn")?.textContent ?? null, all: document.querySelector(".n-main .n-conv")?.textContent ?? "" };
+              });
+              const reason = dark ? "止まりました" : "手順の上限で止まりました";
+              if (!(tail.end ?? "").startsWith(reason)) problems.push(`止まった: 最後の返事の終わり方が ${String(tail.end)}`);
+              const guide = dark ? "時間をおいてもう一度送ってください。" : "続ける場合はもう一度送ってください。";
+              if (tail.all.split(guide).length !== 2) problems.push(`止まった: 「${guide}」が ${tail.all.split(guide).length - 1} 回`);
+              // 手順の上限は、返事のすぐ後ろ（尾）に［続ける］
+              if (!dark && (tail.next !== "n-live-tail" || tail.cont !== "続ける")) problems.push(`止まった: 返事の直後が ${JSON.stringify([tail.next, tail.cont])}（尾の［続ける］のはず）`);
               if (problems.length === 0) await shot(page, `phone-${theme}-next-card-stop`);
             } finally {
               await off();
