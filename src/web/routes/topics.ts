@@ -9,6 +9,7 @@
 // 既読（M7。docs/plan/web-ui-v3.md §3.3）: GET の応答に reads（{ [channelId]: lastReadId }）を足し、POST /api/topics/ch:<id>/read で進める（reads の配線があるときだけ。log は出さない）
 // ピン留め（#507）: GET の応答に pins（生きている留めた話題の channelId）と pinMax を足し、POST /api/topics/ch:<id>/pin で留める・外す（pins の配線があるときだけ。log は出さない）。留めた話題は件数の上限の外でも話題に入れる
 // 右腕（#inbox）も留められる（#514 の R5）。上限の外で、pins に入れず handPins（留めた右腕の channelId）で返す
+// その場で答える（#416 の V1）: turn に permission（許可・質問）・closeDraft（/close の確認）・moveProposal（場所を変える確認）を足す（会話の中のカードの口と同じ形。今の項目は変えない）
 import { CC_CONFIRM_TTL_MS } from "../../app/commands/cc-confirm.ts";
 import { SESSION_LIST_LIMITS } from "../../app/commands/sessions.ts";
 import type { Handler } from "../../app/handler.ts";
@@ -57,7 +58,7 @@ import { TOPIC_PIN_MAX, type TopicPinStore } from "../../store/topic-pins.ts";
 import type { TopicReadStore } from "../../store/topic-reads.ts";
 import type { TopicSession, TopicSessionStore } from "../../store/topic-sessions.ts";
 import type { Route, RouteResult } from "../server.ts";
-import { CC_PERMISSION_RECENT_MS, type HoldSeconds, questionJson } from "./cc.ts";
+import { CC_PERMISSION_RECENT_MS, type HoldSeconds, permissionJson, questionJson } from "./cc.ts";
 import { channelLink, CLOSE_CONFIRM_NOTICE, type webChannelLookup } from "./channels.ts";
 import { WEB_DUPLICATE_WINDOW_MS } from "./turns.ts";
 
@@ -176,7 +177,13 @@ function permissionTurn(row: CcPermissionRow, hold: HoldSeconds): TopicTurn {
   } else {
     summary = summarize(`${row.toolName}: ${row.summary}`);
   }
-  return { kind, summary, since: row.createdAt, expiresAt: permissionExpiresAt(row, hold.holdSec, hold.questionHoldSec) };
+  return {
+    kind,
+    summary,
+    since: row.createdAt,
+    expiresAt: permissionExpiresAt(row, hold.holdSec, hold.questionHoldSec),
+    permission: permissionJson(row, hold),
+  };
 }
 
 /**
@@ -202,8 +209,9 @@ export function createTopicCollector(deps: TopicRouteDeps): (at: number, done: s
     if (latest === null || latest.kind !== "notice") return undefined;
     const last = history.list(channelId, { limit: 1 })[0];
     if (last === undefined || last.kind !== "notice" || last.source !== "system" || last.text !== CLOSE_CONFIRM_NOTICE) return undefined;
-    if ((topicSessions.getCloseDraft(channelId) ?? null) === null) return undefined;
-    return { kind: "confirm", summary: "閉じる前の確認", since: last.at, expiresAt: null };
+    const closeDraft = topicSessions.getCloseDraft(channelId) ?? null;
+    if (closeDraft === null) return undefined;
+    return { kind: "confirm", summary: "閉じる前の確認", since: last.at, expiresAt: null, closeDraft };
   };
 
   /**
@@ -469,13 +477,14 @@ export function createTopicCollector(deps: TopicRouteDeps): (at: number, done: s
     }
 
     // (4) 確認の札（頼んだチャンネルの話題か右腕へ。合わないものは捨てる）
-    // expiresAt を渡さなければ CC7 の確認の期限（作った時刻 + 10 分）
-    const attach = (channelId: string, summary: string, createdAt: string, expiresAt?: string) => {
+    // expiresAt を渡さなければ CC7 の確認の期限（作った時刻 + 10 分）。moveProposal は右腕の場所を変える確認のときだけ
+    const attach = (channelId: string, summary: string, createdAt: string, expiresAt?: string, moveProposal?: TopicTurn["moveProposal"]) => {
       const turn: TopicTurn = {
         kind: "confirm",
         summary,
         since: createdAt,
         expiresAt: expiresAt ?? new Date(Date.parse(createdAt) + CC_CONFIRM_TTL_MS).toISOString(),
+        ...(moveProposal === undefined ? {} : { moveProposal }),
       };
       for (const turns of byChannel.get(channelId) ?? []) turns.push(turn);
     };
@@ -488,7 +497,8 @@ export function createTopicCollector(deps: TopicRouteDeps): (at: number, done: s
     }
     // 右腕の場所を変える確認（場所が変わる話題へ。cc が無くても付ける。cc の確認の後ろに置き、cc の確認の順を変えない）
     for (const proposal of proposals?.pendingAll() ?? []) {
-      attach(proposal.channelId, summarize(`場所を ${proposal.to} に変える確認`), proposal.createdAt, proposal.expiresAt);
+      const { id, from, to, expiresAt } = proposal;
+      attach(proposal.channelId, summarize(`場所を ${to} に変える確認`), proposal.createdAt, expiresAt, { id, from, to, expiresAt });
     }
 
     // 時間切れの待ちは数えない（expiresAt が今より前のもの）

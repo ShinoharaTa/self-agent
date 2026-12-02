@@ -2,6 +2,8 @@
 // 群（プロジェクト・General・ほかの場所）と「あなたの番」を数える純関数（DB・時計・fs を触らない）。集めるのは web/routes/topics.ts
 import type { TopicListRow } from "../agent/tools.ts";
 import type { HistoryKind, HistoryOutcome } from "../store/history.ts";
+import type { CloseDraft } from "../store/topic-sessions.ts";
+import type { permissionJson } from "../web/routes/cc.ts";
 import { formatWallClock } from "./recurrence.ts";
 
 /** max_turns・failed は上限・失敗で止まった話題（state が active のときだけ。topicOf が作る） */
@@ -14,6 +16,16 @@ export type TopicTurn = {
   since: string;
   /** 時間切れの時刻（ISO）。無ければ null */
   expiresAt: string | null;
+  /**
+   * その場で答えるのに要る物（#416 の V1。足すだけで、上の 4 つは変えない）。どれも会話の中のカードの口と同じ形・同じ範囲。
+   * permission: 許可の要求・質問（kind permission・question。web/routes/cc.ts の permissionJson。質問なら question に問と選択肢）
+   * closeDraft: /close の確認の要約と候補（kind confirm。/turns の channel.closeDraft と同じ）
+   * moveProposal: 右腕の場所を変える確認（kind confirm。/turns の channel.moveProposal と同じ）
+   * Claude Code の起動・送る確認と、waiting・max_turns・failed には付けない
+   */
+  permission?: ReturnType<typeof permissionJson>;
+  closeDraft?: CloseDraft;
+  moveProposal?: { id: number; from: string; to: string; expiresAt: string };
 };
 /** "unread" は出さない（型にだけ置く）。未読は画面が reads と last から決める（M7） */
 export type TopicMark = "turn" | "running" | "unread" | null;
