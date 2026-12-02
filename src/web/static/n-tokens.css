@@ -87,6 +87,9 @@
   --live-mk: 10px;
   --live-bd: 2px;
   --live-bd-q: 1.5px;
+  /* 話題の行の印の点と、右腕の札の丸（§4.6 の N2a） */
+  --tp-mk: 8px;
+  --tp-av: 28px;
   --w-pn: 30px;
   --w-read: 640px;
   --w-app: 640px;

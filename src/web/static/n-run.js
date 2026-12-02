@@ -18,6 +18,8 @@
 // タスク（§4.6 の N4a）: 下のタブの数のため、開いているタスクと日付はいつも読み、完了とリマインドはタスクのタブが下に在る間だけ読む。書く操作はデータ層の口
 // （完了・戻す・飛ばす・止める）。止める前はその行に確かめを出す（今の画面の確かめと同じ文）。結果と失敗は押した行の下に 1 行（今の画面のトーストと同じ文。
 // 結果は RESULT_MS か次の操作で、失敗は次の操作で消える。どちらもタブを離れたら消す）。終わった後、焦点が失われていれば押した行の次に操作できる物へ
+// 話題（§4.6 の N2a）: 一覧はいつも読む。探す字はこの画面の間だけ持つ（タブを離れても残す）。済みは群ごとに 1 つだけ開き、開いた群を ?done= で読む（タブを離れたら閉じる）。
+// 「ほかのプロジェクト」の開閉は今の画面と同じ鍵で覚える。行は会話のタブで開いて履歴に積む（札と同じ）
 import { BAND_HOLD_MS, bandOf } from "./n-band.js";
 import { OLDER_PX, PINCH_RECHECK_MS, PINCH_SLACK, canMarkRead, handChannel, keepTop, lastRowId, nearEnd, newBelow, viewFit } from "./n-calc.js";
 import { contNote, liveTitle, liveView, pruneStopping, runOf, stopNote, tailView } from "./n-live.js";
@@ -27,6 +29,7 @@ import { DRAFTS_KEY, composeView, readDrafts, restoreDraft, sendGate, sendKey, s
 import { talkView } from "./n-talk.js";
 import { DONE_MORE, DONE_SHOWN, RESULT_MS, doneText, placeOf, skipText, stopText, taskNote, tasksView } from "./n-task.js";
 import { zoned } from "./n-time.js";
+import { OTHERS_KEY, topicsView } from "./n-topic.js";
 
 /** 出の動きの終わり（animationend）が来ない時の保険（ms） */
 export const PUSH_LEAVE_MS = 400;
@@ -92,6 +95,12 @@ export function createApp(env) {
     taskMsg: null,
     /** 完了の節に出す数 */
     doneShown: DONE_SHOWN,
+    /** 話題のタブの探す字 */
+    topicQ: "",
+    /** 話題のタブで済みを開いている群の key（無ければ null） */
+    doneGroup: null,
+    /** 話題のタブの「ほかのプロジェクト」を開いているか */
+    othersOpen: keep.get(OTHERS_KEY) === "1",
   };
   /** 会話ごとの下書き（会話の id → 字。空は持たない）。覚えるのは今の画面と同じ鍵 */
   let drafts = readDrafts(keep.get(DRAFTS_KEY));
@@ -429,6 +438,12 @@ export function createApp(env) {
       S.doneShown = DONE_SHOWN;
     }
     const tasks = tasksOf(st);
+    const topicsBase = baseOf(S.next || S.route, S.under).tab === "topics";
+    // 開いた済みは、話題のタブを離れたら閉じる（?done= を足して読むのをやめる）
+    if (!topicsBase && S.doneGroup !== null) {
+      S.doneGroup = null;
+      store.topicsDone(null);
+    }
     env.draw({
       route: S.route,
       base: baseOf(S.next || S.route, S.under),
@@ -439,6 +454,7 @@ export function createApp(env) {
       badges: { tasks: { count: tasks.count } },
       talk: shown,
       tasks: tasksBase ? tasks : null,
+      topics: topicsBase ? topicsOf(st) : null,
       typing: S.typing,
       on,
     });
@@ -471,6 +487,16 @@ export function createApp(env) {
   function tasksOf(st) {
     const zone = st.status && typeof st.status.timeZone === "string" ? st.status.timeZone : null;
     return tasksView({ tasks: st.tasks, doneTasks: st.doneTasks, reminders: st.reminders, today: st.today, zone, now: clock.now(), pending: st.pending, ask: S.ask, msg: S.taskMsg, shown: S.doneShown });
+  }
+
+  // ===== 話題 =====
+
+  /** 話題の面の形（いま開いている印は、会話のタブで最後に開いていた会話。無ければ右腕）と、足元に会話ログを出すか */
+  function topicsOf(st) {
+    const zone = st.status && typeof st.status.timeZone === "string" ? st.status.timeZone : null;
+    const current = S.talkId !== null ? S.talkId : handChannel(st.topics);
+    const view = topicsView({ topics: st.topics, seen: st.seen, done: st.topicsDone, open: S.doneGroup, q: S.topicQ, others: S.othersOpen, current, zone, now: clock.now() });
+    return { ...view, dev: !!(st.status && st.status.devMode === true) };
   }
 
   let msgTimer = null;
@@ -853,6 +879,25 @@ export function createApp(env) {
       const near = at >= 0 ? list[at + 1] || list[at - 1] : null;
       const text = titleOf(key);
       taskAct(key, () => store.reminderCancel(id), () => stopText(text), false, near ? '[data-k="' + near.key + '"] .n-rem-btn' : null);
+    },
+    /** 話題のタブの探す字が替わった */
+    topicFind(text) {
+      S.topicQ = typeof text === "string" ? text : "";
+      draw();
+    },
+    /** 群の済みを開く・閉じる（開いておけるのは 1 つ。開くと、その群を ?done= ですぐ読む） */
+    topicDone(key) {
+      if (typeof key !== "string" || key === "") return;
+      S.doneGroup = S.doneGroup === key ? null : key;
+      store.topicsDone(S.doneGroup);
+      draw();
+    },
+    /** 「ほかのプロジェクト」を開く・閉じる（探している間は開いたまま。覚えた開閉は変えない） */
+    topicOthers() {
+      if (S.topicQ.trim() !== "") return;
+      S.othersOpen = !S.othersOpen;
+      keep.set(OTHERS_KEY, S.othersOpen ? "1" : "0");
+      draw();
     },
     /** 会話の箱が送られた: 下端の近さが替わった時だけ描き直し、上端の近くなら前を読み足す */
     scroll(box) {

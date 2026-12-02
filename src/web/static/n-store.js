@@ -79,6 +79,7 @@ export function createStore(env) {
     status: null,
     today: null,
     topics: null,
+    topicsDone: null,
     seen: {},
     running: [],
     turns: {},
@@ -107,6 +108,8 @@ export function createStore(env) {
   let topicsAt = -Infinity;
   /** ピンの世代（topics.js と同じ。読んでいる途中に留めた・外した物を、古い応答の pins で戻さない） */
   let pinGen = 0;
+  /** 済みを足して読む群（?done=。topicsDone で替える。無ければ null）。読んだ時の値は状態の topicsDone に残す */
+  let doneAsk = null;
   /** 押している間の操作の Promise（pending の鍵ごと） */
   const acts = new Map();
   let sendSeq = 0;
@@ -443,12 +446,13 @@ export function createStore(env) {
     },
     async topics() {
       const gen = pinGen;
-      const next = await get("/api/topics", "topics");
+      const asked = doneAsk;
+      const next = await get("/api/topics" + (asked !== null ? "?done=" + encodeURIComponent(asked) : ""), "topics");
       if (!next || !Array.isArray(next.groups) || !Array.isArray(next.topics) || !Array.isArray(next.turnIds) || !Array.isArray(next.rightHands)) return false;
       let data = next;
       // 読んでいる間にピンの操作があれば、古い応答の pins・pinMax・handPins は今の手元の値に置き換える
       if (gen !== pinGen && state.topics) data = { ...next, pins: state.topics.pins, pinMax: state.topics.pinMax, handPins: state.topics.handPins };
-      patch({ topics: data }, ["topics"]);
+      patch({ topics: data, topicsDone: asked }, ["topics"]);
       // 既読: 応答の reads を取り込み、手元の方が進んでいる話題（ch:）と右腕を送る
       const ids = data.topics
         .concat(data.rightHands)
@@ -746,6 +750,18 @@ export function createStore(env) {
     },
     /** その種類を今すぐ読む（読んでいる最中なら、終わった後にもう 1 回だけ） */
     refresh: (kind) => read(kind),
+    /**
+     * 済みを足して読む群を替える（key は群の key、null で足さない。topics.js の doneGroup と同じ。開いておけるのは 1 つ）。
+     * 群を開いた時は TOPICS_GAP を待たずにすぐ読む（読んでいる最中なら、終わった後にもう 1 回）。閉じた時は読み直さない（次の読みから足さない）
+     */
+    topicsDone(key) {
+      const next = typeof key === "string" && key !== "" ? key : null;
+      if (stopped || next === doneAsk) return;
+      doneAsk = next;
+      if (next === null) return;
+      topicsAt = -Infinity;
+      read("topics");
+    },
     /** 最初の行より前（before）を 50 件足す */
     older(channelId) {
       const id = String(channelId);
