@@ -50,6 +50,31 @@ test("ReminderStore: 追加・取得", (t) => {
   assert.equal(store.add(reminder({ kind: "prompt", rule: "daily@08:00" })).rule, "daily@08:00");
 });
 
+test("ReminderStore: listFired は知らせた notify を最後に知らせた新しい順に（status は問わない・prompt と未発火は入れない）。limit の範囲外は RangeError", (t) => {
+  const { store } = tempStore(t);
+  const older = store.add(reminder({ text: "古い" }));
+  const newer = store.add(reminder({ text: "新しい", rule: "daily@09:00" }));
+  const prompt = store.add(reminder({ kind: "prompt", text: "依頼" }));
+  store.add(reminder({ text: "まだ" }));
+  store.markFired(older.id, 0, { nextAt: null, status: "fired", firedAt: at(10), messageId: "m-1" });
+  store.markFired(newer.id, 0, { nextAt: at(60), status: "active", firedAt: at(20), messageId: "m-2" });
+  store.claim(prompt.id, 0, { nextAt: null, status: "done", firedAt: at(30) });
+  store.cancel(newer.id);
+  assert.deepEqual(
+    store.listFired(50).map((r) => [r.text, r.lastFiredAt, r.status]),
+    [
+      ["新しい", at(20).toISOString(), "cancelled"],
+      ["古い", at(10).toISOString(), "fired"],
+    ],
+  );
+  assert.deepEqual(
+    store.listFired(1).map((r) => r.text),
+    ["新しい"],
+  );
+  assert.throws(() => store.listFired(0), RangeError);
+  assert.throws(() => store.listFired(201), RangeError);
+});
+
 test("ReminderStore: markFired・claim は fire_seq が合うときだけ書き換え、snooze_at を消して fire_seq を 1 増やす", (t) => {
   const { store, setMinute } = tempStore(t);
   const fire = (id: number, seq: number) =>

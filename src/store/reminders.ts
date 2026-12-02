@@ -6,6 +6,8 @@ export const REMINDER_MAX_ACTIVE = 50;
 export const REMINDER_PROMPT_MAX_ACTIVE = 5;
 /** text の文字数の上限（reminder_set） */
 export const REMINDER_TEXT_MAX_LENGTH = 500;
+/** listFired で一度に取れる行の数の上限 */
+export const REMINDER_FIRED_LIST_MAX = 200;
 
 /** notify は決まった文を投稿するだけ、prompt はその時刻にエージェントのターンを 1 回起こす */
 export type ReminderKind = "notify" | "prompt";
@@ -129,6 +131,20 @@ export class ReminderStore {
   listActive(limit: number): Reminder[] {
     return this.db
       .prepare(`SELECT * FROM reminders WHERE status = 'active' ORDER BY ${EARLIEST_AT}, id LIMIT ?`)
+      .all(limit)
+      .map(toReminder);
+  }
+
+  /**
+   * 知らせた（投稿した）ことのある notify を、最後に知らせた時刻の新しい順に limit 件（status は問わない。予約した依頼（prompt）は入れない）。
+   * 記録は 1 件に最後の 1 回だけ（last_fired_at）。limit が 1〜REMINDER_FIRED_LIST_MAX の整数でなければ RangeError
+   */
+  listFired(limit: number): Reminder[] {
+    if (!Number.isInteger(limit) || limit < 1 || limit > REMINDER_FIRED_LIST_MAX) {
+      throw new RangeError(`limit は 1〜${REMINDER_FIRED_LIST_MAX} の整数にしてください`);
+    }
+    return this.db
+      .prepare("SELECT * FROM reminders WHERE kind = 'notify' AND last_fired_at IS NOT NULL ORDER BY last_fired_at DESC, id DESC LIMIT ?")
       .all(limit)
       .map(toReminder);
   }
