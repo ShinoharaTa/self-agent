@@ -73,8 +73,8 @@ export type FixtureServer = {
   dir: string;
   /** 作り物の時計の今の値（進めない。入れ終わった後は今の時刻） */
   clockNow: () => Date;
-  /** 撮る画面の話題のチャンネル ID（open: 長い返事・perm: 許可の要求・q: 質問・talk: 吹き出しの確かめ・long: 長い会話・run: 実行中） */
-  topics: { open: string; perm: string; q: string; talk: string; long: string; run: string };
+  /** 撮る画面の話題のチャンネル ID（open: 長い返事・perm: 許可の要求・q: 質問・talk: 吹き出しの確かめ・long: 長い会話・run: 実行中・g3: 札では省かれ本文では 2 行に収まる長さの題） */
+  topics: { open: string; perm: string; q: string; talk: string; long: string; run: string; g3: string };
   /**
    * Claude Code のチャンネル（cc: true で立てたときだけ）。queue: 届け待ちの送りが在る・ask: 許可の要求が在る・ended: 一覧に居ないセッション（終わった）。
    * term: チャンネルの無い待機のセッションの ID（一覧では cc: の行。取り込める）。
@@ -516,7 +516,7 @@ export async function startFixtureServer(options: { log?: (line: string) => void
       dir: tmp,
       clockNow,
       resetReminders,
-      topics: { open: tOpen, perm: tPerm, q: tQ, talk: tTalk, long: tLong, run: tRun },
+      topics: { open: tOpen, perm: tPerm, q: tQ, talk: tTalk, long: tLong, run: tRun, g3: tG3 },
       ...(cc === undefined ? {} : { cc: cc.fixture }),
       close,
     };
