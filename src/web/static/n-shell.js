@@ -19,11 +19,11 @@ const ROOT = { plain: { class: "n-shell" }, typing: { class: "n-shell n-shell-ty
 
 /**
  * route は今の経路、base はその下に在るタブの経路（n-route.js の baseOf）、leaving は押して入る画面の出の最中、band は帯の字か null、
- * gate が真ならつなぎ直しの面だけ、pref = { theme, color }、badges はタブの印（n-tabs.js。無ければ null）、talk は会話の面の形（n-talk.js の talkView に配線が below・compose・live・tail を足した物。会話のタブの時だけ使う）、
+ * gate が真ならつなぎ直しの面だけ、pref = { theme, color }、badges はタブの印（n-tabs.js。無ければ null）、talk は会話の面の形（n-talk.js の talkView に配線が below・compose・live・tail・cards を足した物。会話のタブの時だけ使う）、
  * tasks はタスクの面の形（n-task.js の tasksView。タスクのタブの時だけ使う）。
  * typing が真なら打っている間（§4.6 の N1b-3。タッチが主の端末で入力欄に焦点が在る間）で、下のタブを描かない。
  * on = { tab(id), look(), back(), gone(), theme(id), color(id), reopen(), open(id), hand(), older(), end(), scroll(box), input(id, text), send(id), key(id, k) → boolean,
- * live(), goLive(id), stop(id), cont(id)（§4.6 の N1c）, taskDone(id), taskReopen(id), remSkip(id), remAsk(id), remKeep(), remStop(id), taskMore()（§4.6 の N4a） }
+ * live(), goLive(id), stop(id), cont(id)（§4.6 の N1c）, card(name, ...args)（§4.6 の N1d）, taskDone(id), taskReopen(id), remSkip(id), remAsk(id), remKeep(), remStop(id), taskMore()（§4.6 の N4a） }
  */
 export function Shell({ route, base, leaving, band, gate, pref, badges, talk, tasks, typing, on }) {
   const h = on || {};
@@ -50,6 +50,7 @@ export function Shell({ route, base, leaving, band, gate, pref, badges, talk, ta
     goLive: (id) => call("goLive", id),
     stop: (id) => call("stop", id),
     cont: (id) => call("cont", id),
+    card: (name, ...args) => call("card", name, ...args),
   };
   // タスクの面の口
   const tasksOn = {

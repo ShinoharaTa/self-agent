@@ -228,6 +228,8 @@ const NEXT_SHOTS: readonly string[] = [
   "phone-dark-next-compose", "phone-dark-next-sending", "phone-light-next-send-fail",
   "phone-dark-next-running", "phone-light-next-queued", "phone-dark-next-stopping", "phone-dark-next-stopped", "phone-dark-next-continue",
   "phone-dark-next-tasks", "phone-dark-next-tasks-result", "phone-dark-next-tasks-ask", "phone-dark-next-tasks-zero", "phone-light-next-tasks-kaki",
+  // 会話の中のカード（§4.6 の N1d）: 種類ごとに明暗 1 組
+  ...(["dark", "light"] as const).flatMap((theme) => ["permission", "question", "close", "move", "stop"].map((kind) => `phone-${theme}-next-card-${kind}`)),
 ];
 
 /** 押せる物の当たりの下限（px。指の端末 44・PC 36。docs/plan/web-ui-components.md §9 の K2） */
@@ -8466,6 +8468,243 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
         });
       } finally {
         await ctx.close();
+      }
+    }
+
+    // 会話の中のカード（§4.6 の N1d）: 許可（T.perm。ルールを足して［いつも許可］も出す）・質問（T.q）・締めの確認と付け替えの提案（T.open の channel に足す）・止まった（T.open の最後に返事を足す。暗は失敗・明は手順の上限）。
+    // 暗の組だけ、押すと今の口へ POST が 1 回出る（許可・質問は requestHash 付き）・返るまで押せない・受け付けたら消える、を見る（POST は page.route で受け、作り物のサーバーに届かせない）
+    /** 会話の行の応答の JSON を足し替える（最初の読みも after= の読みも。edit が返した物で答える） */
+    async function editTalk(page: Page, id: string, edit: (json: { channel?: Record<string, unknown> | null; turns?: unknown[] }, after: boolean) => void): Promise<() => Promise<void>> {
+      const match = (url: URL): boolean => url.pathname === `/api/channels/${id}/turns`;
+      const handler = async (route: Route): Promise<void> => {
+        const url = new URL(route.request().url());
+        const response = await route.fetch();
+        const json = (await response.json()) as { channel?: Record<string, unknown> | null; turns?: unknown[] };
+        edit(json, url.searchParams.has("after") || url.searchParams.has("before"));
+        await route.fulfill({ response, json });
+      };
+      await page.route(match, handler);
+      return () => page.unroute(match, handler);
+    }
+    /** カードの今（種類・強いか・ボタンの字と当たり・箱） */
+    const cardOf = (page: Page) =>
+      page.evaluate(() => {
+        const body = document.querySelector(".n-main .n-view-body");
+        const cards = [...document.querySelectorAll(".n-main .n-card")];
+        return {
+          cards: cards.map((c) => {
+            const r = c.getBoundingClientRect();
+            return {
+              kind: c.getAttribute("data-kind"),
+              strong: c.classList.contains("n-card-strong"),
+              text: c.textContent ?? "",
+              box: { left: r.left, right: r.right, top: r.top, bottom: r.bottom },
+              btns: [...c.querySelectorAll<HTMLButtonElement>(".n-card-btn")].map((b) => {
+                const br = b.getBoundingClientRect();
+                return { text: b.textContent ?? "", disabled: b.disabled, h: br.height, right: br.right };
+              }),
+              opts: [...c.querySelectorAll(".n-card-opt")].map((o) => o.getBoundingClientRect().height),
+            };
+          }),
+          body: body ? { scrollWidth: body.scrollWidth, clientWidth: body.clientWidth, atEnd: body.scrollHeight - body.scrollTop - body.clientHeight, bottom: body.getBoundingClientRect().bottom } : null,
+          view: document.documentElement.clientWidth,
+          rootWidth: document.documentElement.scrollWidth,
+        };
+      });
+    type CardNow = Awaited<ReturnType<typeof cardOf>>;
+    /** 種類のカードが 1 枚で、横にはみ出さず、ボタンと選択肢の当たりが足り、箱が下端（カードが見えている） */
+    const cardProblems = (c: CardNow, kind: string, labels: string[], strong: boolean, where: string): string[] => {
+      const out: string[] = [];
+      if (c.rootWidth > c.view) out.push(`d ${where}: 画面が横にはみ出す（${c.rootWidth} > ${c.view}）`);
+      if (c.body !== null && c.body.scrollWidth > c.body.clientWidth) out.push(`d ${where}: 会話の箱が横にはみ出す（${c.body.scrollWidth} > ${c.body.clientWidth}）`);
+      if (c.body === null || c.body.atEnd > 1) out.push(`${where}: 箱が下端でない（残り ${String(c.body?.atEnd)}）`);
+      if (c.cards.length !== 1 || c.cards[0]?.kind !== kind) out.push(`${where}: カードが ${JSON.stringify(c.cards.map((x) => x.kind))}（${kind} の 1 枚のはず）`);
+      const card = c.cards[0];
+      if (!card) return out;
+      if (card.strong !== strong) out.push(`${where}: 強い色が ${String(card.strong)}`);
+      if (card.btns.map((b) => b.text).join("・") !== labels.join("・")) out.push(`${where}: ボタンが ${card.btns.map((b) => b.text).join("・")}`);
+      for (const b of card.btns) if (b.h < HIT_MIN.phone || b.right > c.view + 0.5) out.push(`${where}: ［${b.text}］の当たりか位置が ${JSON.stringify(b)}`);
+      for (const h of card.opts) if (h < HIT_MIN.phone) out.push(`${where}: 選択肢の行の当たりが ${Math.round(h)}`);
+      if (card.box.right > c.view + 0.5 || (c.body !== null && card.box.bottom > c.body.bottom + 0.5)) out.push(`${where}: カードが見えている所の外（${JSON.stringify(card.box)}）`);
+      return out;
+    };
+    /**
+     * 押して POST を 1 回受ける: pattern の POST を止めて受け、ボタンが押せなくなったのを見てから 200 で返し、カードが消えるのを待つ。受けた本文を返す
+     */
+    async function pressCard(page: Page, pattern: string, label: string, problems: string[], where: string): Promise<unknown[]> {
+      const got: unknown[] = [];
+      let release: () => void = () => undefined;
+      const answer = new Promise<void>((done) => {
+        release = done;
+      });
+      const handler = async (route: Route): Promise<void> => {
+        if (route.request().method() !== "POST") {
+          await route.fallback();
+          return;
+        }
+        got.push(route.request().postDataJSON() as unknown);
+        await answer;
+        await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, registered: 0 }) });
+      };
+      await page.route(pattern, handler);
+      try {
+        await page.locator(".n-main .n-card .n-card-btn").filter({ hasText: new RegExp(`^${label}$`) }).click();
+        await page.waitForFunction(() => [...document.querySelectorAll<HTMLButtonElement>(".n-main .n-card .n-card-btn")].every((b) => b.disabled), undefined, { timeout: 5000 }).catch(() => undefined);
+        const busy = await page.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>(".n-main .n-card .n-card-btn")].map((b) => b.disabled));
+        if (busy.length === 0 || busy.some((d) => !d)) problems.push(`${where}: 送っている間に押せるボタンが在る（${JSON.stringify(busy)}）`);
+        release();
+        await page.waitForSelector(".n-main .n-card", { state: "detached", timeout: 5000 }).catch(() => undefined);
+        if ((await page.locator(".n-main .n-card").count()) !== 0) problems.push(`${where}: 受け付けた後もカードが残る`);
+        if (got.length !== 1) problems.push(`${where}: POST が ${got.length} 回`);
+      } finally {
+        release();
+        await page.unroute(pattern, handler);
+      }
+      return got;
+    }
+    const cardKinds = ["permission", "question", "close", "move", "stop"] as const;
+    if (cardKinds.some((kind) => wanted(`phone-dark-next-card-${kind}`) || wanted(`phone-light-next-card-${kind}`))) {
+      for (const theme of ["dark", "light"] as const) {
+        const names = cardKinds.map((kind) => `phone-${theme}-next-card-${kind}`);
+        if (!names.some(wanted)) continue;
+        const label = `next-phone-${theme}-card`;
+        const { ctx, page } = await contextFor("phone", theme, label);
+        const dark = theme === "dark";
+        try {
+          await step(`next-card-permission-${theme}`, [`phone-${theme}-next-card-permission`], async () => {
+            const from = logLines.length;
+            const problems: string[] = [];
+            const off = await editTalk(page, T.perm, (json) => {
+              const p = json.channel?.permission as Record<string, unknown> | null | undefined;
+              if (p) {
+                p.alwaysRule = "Bash(npm install *)";
+                p.alwaysNote = "npm install で始まるコマンド";
+              }
+            });
+            try {
+              await open(page, `#/ch/${T.perm}`);
+              await blurAll(page);
+              const c = await cardOf(page);
+              problems.push(...cardProblems(c, "permission", ["許可", "いつも許可", "断る"], true, "許可"));
+              if (!c.cards[0]?.text.includes("npm install tesseract.js@5.1.1") || !c.cards[0]?.text.includes("残り")) problems.push(`許可: 中身が ${c.cards[0]?.text}`);
+              if (problems.length === 0) await shot(page, `phone-${theme}-next-card-permission`);
+              if (dark) {
+                const got = await pressCard(page, "**/api/cc/permissions/*/allow", "許可", problems, "許可を押す");
+                if (JSON.stringify(got) !== JSON.stringify([{ requestHash: "h1" }])) problems.push(`許可を押す: 本文が ${JSON.stringify(got)}`);
+              }
+            } finally {
+              await off();
+            }
+            finish(label, from, problems);
+          });
+
+          await step(`next-card-question-${theme}`, [`phone-${theme}-next-card-question`], async () => {
+            const from = logLines.length;
+            const problems: string[] = [];
+            await open(page, `#/ch/${T.q}`);
+            // 選ぶと［答える］が押せる（暗は選んだ所を撮り、明は選ぶ前を撮る）
+            if (dark) {
+              await page.locator(".n-main .n-card .n-card-opt").filter({ hasText: "30 分" }).click();
+              await page.waitForFunction(() => [...document.querySelectorAll<HTMLButtonElement>(".n-main .n-card .n-card-btn")].some((b) => b.textContent === "答える" && !b.disabled), undefined, { timeout: 5000 }).catch(() => undefined);
+            }
+            await settled(page);
+            await page.evaluate(() => {
+              const body = document.querySelector(".n-main .n-view-body");
+              if (body) body.scrollTop = body.scrollHeight;
+            });
+            await blurAll(page);
+            const c = await cardOf(page);
+            problems.push(...cardProblems(c, "question", ["答える", "やめる"], true, "質問"));
+            const answer = c.cards[0]?.btns[0];
+            if (answer?.disabled !== !dark) problems.push(`質問: ［答える］の disabled が ${String(answer?.disabled)}（${dark ? "選んだ後" : "選ぶ前"}）`);
+            if (c.cards[0]?.opts.length !== 3) problems.push(`質問: 選択肢の行が ${c.cards[0]?.opts.length}（2 つと「その他」のはず）`);
+            if (problems.length === 0) await shot(page, `phone-${theme}-next-card-question`);
+            if (dark) {
+              const got = await pressCard(page, "**/api/cc/permissions/*/answer", "答える", problems, "答える");
+              if (JSON.stringify(got) !== JSON.stringify([{ requestHash: "h2", answers: [{ labels: ["30 分"] }] }])) problems.push(`答える: 本文が ${JSON.stringify(got)}`);
+            }
+            finish(label, from, problems);
+          });
+
+          await step(`next-card-close-${theme}`, [`phone-${theme}-next-card-close`], async () => {
+            const from = logLines.length;
+            const problems: string[] = [];
+            const off = await editTalk(page, T.open, (json) => {
+              if (json.channel) json.channel.closeDraft = { summary: "月をまたぐ明細の日付を日本時間で比べるように直し、テストを足しました。", tasks: [{ title: "11 月の明細を見直す", due: "2026-12-05" }, { title: "集計の表を README に載せる", due: null }] };
+            });
+            try {
+              await open(page, `#/ch/${T.open}`);
+              await page.locator(".n-main .n-card .n-card-opt").first().click();
+              await settled(page);
+              await page.evaluate(() => {
+                const body = document.querySelector(".n-main .n-view-body");
+                if (body) body.scrollTop = body.scrollHeight;
+              });
+              await blurAll(page);
+              const c = await cardOf(page);
+              problems.push(...cardProblems(c, "close", ["全部登録", "選んだものを登録", "登録しない"], true, "締めの確認"));
+              if (c.cards[0]?.btns[1]?.disabled !== false) problems.push("締めの確認: 候補を選んでも［選んだものを登録］が押せない");
+              if (problems.length === 0) await shot(page, `phone-${theme}-next-card-close`);
+              if (dark) {
+                const got = await pressCard(page, `**/api/sessions/${T.open}/close/confirm`, "選んだものを登録", problems, "締める");
+                if (JSON.stringify(got) !== JSON.stringify([{ selected: [0] }])) problems.push(`締める: 本文が ${JSON.stringify(got)}`);
+              }
+            } finally {
+              await off();
+            }
+            finish(label, from, problems);
+          });
+
+          await step(`next-card-move-${theme}`, [`phone-${theme}-next-card-move`], async () => {
+            const from = logLines.length;
+            const problems: string[] = [];
+            const off = await editTalk(page, T.open, (json) => {
+              if (json.channel) json.channel.moveProposal = { id: 31, from: "General", to: "kakeibo-app", expiresAt: "2099-01-01T00:00:00.000Z" };
+            });
+            try {
+              await open(page, `#/ch/${T.open}`);
+              await blurAll(page);
+              const c = await cardOf(page);
+              problems.push(...cardProblems(c, "move", ["替える", "このまま"], true, "付け替えの提案"));
+              if (!c.cards[0]?.text.includes("kakeibo-app")) problems.push(`付け替えの提案: 中身が ${c.cards[0]?.text}`);
+              if (problems.length === 0) await shot(page, `phone-${theme}-next-card-move`);
+              if (dark) {
+                const got = await pressCard(page, "**/api/topics/moves/31/accept", "替える", problems, "替える");
+                if (JSON.stringify(got) !== JSON.stringify([{}])) problems.push(`替える: 本文が ${JSON.stringify(got)}`);
+              }
+            } finally {
+              await off();
+            }
+            finish(label, from, problems);
+          });
+
+          await step(`next-card-stop-${theme}`, [`phone-${theme}-next-card-stop`], async () => {
+            const from = logLines.length;
+            const problems: string[] = [];
+            // 暗は失敗、明は手順の上限（［続ける］がカードの下に出る）
+            const STOP_ROW = dark
+              ? talkRow(900501, "agent", "処理に失敗しました。時間をおいてもう一度送ってください。", { outcome: "failed", toolCalls: 2, durationMs: 31_000 })
+              : talkRow(900502, "agent", "途中までで止めました（手順が多すぎました）。続ける場合はもう一度送ってください。", { outcome: "max_turns", toolCalls: 30, durationMs: 412_000, steps: ["Read src/sum.ts", "Edit src/sum.ts", "Bash npm test"] });
+            const off = await editTalk(page, T.open, (json, after) => {
+              if (!after && Array.isArray(json.turns)) json.turns = [...json.turns, STOP_ROW];
+            });
+            try {
+              await open(page, `#/ch/${T.open}`);
+              await blurAll(page);
+              const c = await cardOf(page);
+              problems.push(...cardProblems(c, "stop", [], false, "止まった"));
+              const want = dark ? "止まりました時間をおいてもう一度送ってください。" : "手順の上限で止まりました続ける場合はもう一度送ってください。";
+              if (!c.cards[0]?.text.endsWith(want)) problems.push(`止まった: 中身が ${c.cards[0]?.text}`);
+              if (!dark && (await page.locator(".n-main .n-live-cont .n-conv-btn").count()) !== 1) problems.push("止まった: 手順の上限なのに［続ける］が無い");
+              if (problems.length === 0) await shot(page, `phone-${theme}-next-card-stop`);
+            } finally {
+              await off();
+            }
+            finish(label, from, problems);
+          });
+        } finally {
+          await ctx.close();
+        }
       }
     }
 

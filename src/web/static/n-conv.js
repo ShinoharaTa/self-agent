@@ -5,7 +5,9 @@
 // §4.6 の N1b-3: 入力欄の焦点の出入りは on.focus()・on.blur() へ
 // §4.6 の N1c: 読めた会話の行の後ろに尾（「動いている」行と［止める］・順番待ちの文・［続ける］）。頭の題の右に「動いている N · 待ち N」（押すと on.live()）、開いている間は頭の下に一覧（行は on.goLive(id)、［止める］は on.stop(id)）。
 // ［止める］・［続ける］は押している間 disabled。経過の字は 1 秒ごとに替わるので aria-live を付けない
+// §4.6 の N1d: 行と尾の間にカード（n-card.js の Cards。view.cards）。押す・選ぶは on.card(name, ...args) へ
 import { html } from "./c-lib.js";
+import { Cards } from "./n-card.js";
 import { Compose } from "./n-compose.js";
 import { Icon } from "./n-icon.js";
 import { Md } from "./n-md.js";
@@ -164,7 +166,7 @@ function intro(i) {
 
 /**
  * 会話の面。view は talkView の結果に配線が below・compose・live・tail を足した物（無ければ読み込み中）、
- * on = { open(id), hand(), older(), end(), scroll(box), input(id, text), send(id), key(id, k) → boolean, focus(), blur(), live(), goLive(id), stop(id), cont(id) }
+ * on = { open(id), hand(), older(), end(), scroll(box), input(id, text), send(id), key(id, k) → boolean, focus(), blur(), live(), goLive(id), stop(id), cont(id), card(name, ...args) }
  */
 export function Conv({ view, on }) {
   const v = view && typeof view === "object" ? view : { state: "wait", title: "会話" };
@@ -183,6 +185,7 @@ export function Conv({ view, on }) {
       ${intro(v.intro)}
       ${rows.length > 0 ? html`<ol class="n-conv-rows">${rows.map((r) => row(r, v.names, open))}</ol>` : null}
       ${v.empty === true ? html`<p class="n-conv-msg">まだ何も書かれていません。</p>` : null}
+      <${Cards} cards=${v.cards} on=${(name, ...args) => call("card", name, ...args)} />
       ${tailRow(v.tail, v.id, call)}
     </div>`;
     const over = v.below === true
