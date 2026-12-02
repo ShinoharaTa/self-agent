@@ -91,7 +91,7 @@ export function Shell({ route, base, leaving, band, gate, pref, badges, talk, ta
         ? html`<${Notices} view=${notices} on=${noticesOn} />`
         : tab === "topics"
         ? html`<${Topics} view=${topics} on=${topicsOn} />`
-        : html`<${Turns} view=${turn} on=${{ open: (id) => call("open", id) }} />`}
+        : html`<${Turns} view=${turn} on=${{ open: (id) => call("open", id), card: (id, name, ...args) => call("turnCard", id, name, ...args) }} />`}
     </main>
     ${hide ? null : html`<${Tabs} current=${tab} badges=${badges} onTab=${(id) => call("tab", id)} inert=${pushed} />`}
     ${pushed

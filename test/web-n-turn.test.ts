@@ -180,3 +180,178 @@ test("n-run: 下のタブの数は番の数（ほかのタブでも）。あな�
   await t.clock.advance(2000);
   assert.deepEqual(t.last().badges.turn, { count: 0 });
 });
+
+// ===== その場で答える（§4.6 の N3b）: 番の turn の permission・closeDraft・moveProposal（V1）から、会話の中のカードと同じ形・同じ口 =====
+const perm = (o: Obj = {}): Obj => ({ id: 41, sessionId: "s1", state: "pending", toolName: "Bash", summary: "npm test", alwaysRule: "Bash(npm test *)", alwaysNote: null, requestHash: "h41", permissionMode: "default", expiresAt: "2026-11-29T03:05:00.000Z", question: null, ...o });
+const quest = (o: Obj = {}): Obj =>
+  perm({ id: 42, toolName: "AskUserQuestion", requestHash: "h42", question: { questions: [{ question: "いくつ？", header: "数", options: [{ label: "3" }, { label: "5" }], multiSelect: false }], answers: null }, ...o });
+/** 番が 付け替えの提案（右腕 ch:100）・許可（ch:1）・質問（ch:2）・締めの確認（ch:3）・上限（ch:4。中身なし）の一覧 */
+function askTopics(o: { p?: Obj | null; q?: Obj | null } = {}): Obj {
+  return {
+    groups: TOPICS.groups,
+    topics: [
+      topic("ch:1", "テストを回す", { mark: "turn", turn: { kind: "permission", summary: "Bash: npm test", since: at(2, 50), ...(o.p === null ? {} : { permission: o.p ?? perm() }) } }),
+      topic("ch:2", "見出しを決める", { mark: "turn", turn: { kind: "question", summary: "いくつ？", since: at(2, 40), ...(o.q === null ? {} : { permission: o.q ?? quest() }) } }),
+      topic("ch:3", "集計を直す", { mark: "turn", turn: { kind: "confirm", summary: "閉じる前の確認", since: at(2, 30), closeDraft: { summary: "直しました", tasks: [{ title: "a" }, { title: "b", due: "2026-12-01" }] } } }),
+      topic("ch:4", "止まった話題", { mark: "turn", turn: { kind: "max_turns", summary: "手順の上限で止まりました", since: at(2) } }),
+    ],
+    turnIds: ["ch:100", "ch:1", "ch:2", "ch:3", "ch:4"],
+    rightHands: [{ id: "ch:100", title: "右腕", turn: { kind: "confirm", summary: "場所を kakeibo に変える確認", since: at(2, 58), moveProposal: { id: 12, from: "General", to: "kakeibo", expiresAt: "2026-11-29T03:05:00.000Z" } }, last: null }],
+    reads: {},
+  };
+}
+
+test("n-turn: 答えるのに要る物の在る番は answer（会話の中のカードと同じ形。強い色は一番上だけ）。中身の無い番は null。受け付けた番は出さず数からも外す", () => {
+  const v = view({ topics: askTopics() });
+  assert.deepEqual(v.cards.map((c: Obj) => c.answer?.key ?? null), ["move:12", "permit:41", "permit:42", "close:3", null]);
+  assert.deepEqual(v.cards.map((c: Obj) => c.answer?.kind ?? null), ["move", "permission", "question", "close", null]);
+  assert.deepEqual(v.cards.map((c: Obj) => c.answer?.strong ?? null), [true, false, false, false, null]);
+  const [move, p, q, close] = v.cards;
+  assert.deepEqual([move.answer.from, move.answer.to, move.answer.id], ["General", "kakeibo", "12"]);
+  assert.deepEqual([p.answer.tool, p.answer.summary, p.answer.rule, p.answer.busy], ["Bash", "npm test", "Bash(npm test *)", false]);
+  assert.deepEqual([q.answer.ready, q.answer.questions[0].options.map((x: Obj) => x.label)], [false, ["3", "5"]]);
+  assert.deepEqual([close.answer.summary, close.answer.tasks], ["直しました", ["1. a", "2. b（期限 2026-12-01）"]]);
+  // 送っている間は busy、締めを頼んで待っている間（締めの確認から送っていない）は締めの確認を出さない
+  const busy = view({ topics: askTopics(), ask: { pending: { "permit:41": true, "close:3": true } } });
+  assert.deepEqual([busy.cards[1].answer.busy, busy.cards[3].answer], [true, null]);
+  const confirming = view({ topics: askTopics(), ask: { pending: { "close:3": true }, confirming: new Set(["3"]) } });
+  assert.equal(confirming.cards[3].answer.busy, true);
+  // 受け付けた番は出さない（数も減る）。通らなかった時の 1 行は note
+  const done = view({ topics: askTopics(), ask: { answered: new Set(["permit:41"]), notes: new Map([["permit:42", "この質問はもうありません"]]) } });
+  assert.deepEqual([done.count, done.cards.length], [4, 4]);
+  assert.deepEqual(done.cards.map((c: Obj) => [c.key, c.note]), [["turn:ch:100", ""], ["turn:ch:2", "この質問はもうありません"], ["turn:ch:3", ""], ["turn:ch:4", ""]]);
+  // 要求が替わった（id が違う）なら、受け付けた印では消えない
+  assert.equal(view({ topics: askTopics({ p: perm({ id: 43, requestHash: "h43" }) }), ask: { answered: new Set(["permit:41"]) } }).count, 5);
+  // 保留でない要求・形の合わない問は出さない（［開く］だけ）
+  assert.equal(view({ topics: askTopics({ p: perm({ state: "allowed" }) }) }).cards[1].answer, null);
+  assert.equal(view({ topics: askTopics({ q: quest({ question: { questions: [{ question: "x" }] } }) }) }).cards[2].answer, null);
+});
+
+test("n-turns: answer の在るカードは要約の代わりに中身とボタン（頭の行なし）を出し、押すと on.card(会話の id, ...)。［開く］は残る。note はボタンの下", () => {
+  const calls: string[] = [];
+  const v = view({ topics: askTopics(), ask: { notes: new Map([["permit:41", "この操作は古くなっています（もう答えられたか、時間切れです）"]]) } });
+  const t = tree(v, calls);
+  assert.deepEqual(find(t, "n-turn-q").map(textOf), ["手順の上限で止まりました"]);
+  assert.deepEqual(find(t, "n-card-h"), []);
+  assert.deepEqual(find(t, "n-card-bare").map((e) => e.props["data-kind"]), ["move", "permission", "question", "close"]);
+  assert.deepEqual(find(t, "n-card-strong").map((e) => e.props["data-kind"]), ["move"]);
+  const btn = (label: string): El | undefined => find(t, "n-card-btn").find((b) => textOf(b) === label);
+  assert.deepEqual(find(t, "n-card-btn").map(textOf), ["替える", "このまま", "許可", "いつも許可", "断る", "答える", "やめる", "全部登録", "選んだものを登録", "登録しない"]);
+  press(btn("いつも許可"));
+  press(btn("替える"));
+  press(btn("全部登録"));
+  assert.deepEqual(calls, ["card 1 permit 41 always", "card 100 move 12 accept", "card 3 close all"]);
+  assert.deepEqual(find(t, "n-turn-note").map((e) => [textOf(e), e.props.role]), [["この操作は古くなっています（もう答えられたか、時間切れです）", "alert"]]);
+  assert.equal(find(t, "n-turn-open").length, 5);
+});
+
+function askBoot(topics: Obj) {
+  const f = fakeEnv({ hash: "#/turn" });
+  f.http.routes.set("/api/status", { status: 200, body: { stopping: false, github: { enabled: false }, timeZone: ZONE } });
+  f.http.routes.set("/api/topics", { status: 200, body: topics });
+  const app = createApp(f.env);
+  app.start();
+  const last = (): Obj => {
+    const p = f.draws.at(-1);
+    assert.ok(p !== undefined, "まだ描いていない");
+    return p;
+  };
+  const posts = (): Array<[string, unknown]> => f.http.calls.filter((c) => c.method === "POST" && !c.path.endsWith("/read")).map((c) => [c.path, c.body]);
+  return { ...f, app, last, posts };
+}
+function hold() {
+  const waits: Array<(r: unknown) => void> = [];
+  return {
+    route: () => new Promise((resolve) => waits.push(resolve)),
+    async release(r: unknown): Promise<void> {
+      const next = waits.shift();
+      assert.ok(next !== undefined, "待っている要求が無い");
+      next(r);
+      await flush();
+    },
+  };
+}
+const cardOfKey = (t: { last(): Obj }, key: string): Obj | undefined => t.last().turn.cards.find((c: Obj) => c.key === key);
+
+test("n-run: 番のカードの［いつも許可］は requestHash 付きの POST（会話を開かない）。返るまで押せず 2 回目は送らない。受け付けたら番ごと消え、数も減る", async () => {
+  const h = hold();
+  const t = askBoot(askTopics());
+  t.http.routes.set("/api/cc/permissions/41/always", h.route as never);
+  await flush();
+  assert.deepEqual(t.last().badges.turn, { count: 5 });
+  const btn = find(shellOf(t.last()), "n-card-btn").find((b) => textOf(b) === "いつも許可");
+  (btn?.props.onClick as () => void)();
+  t.app.on.turnCard("1", "permit", 41, "always");
+  t.app.on.turnCard("1", "permit", 41, "allow");
+  assert.deepEqual(t.posts(), [["/api/cc/permissions/41/always", { requestHash: "h41" }]]);
+  assert.equal(cardOfKey(t, "turn:ch:1")?.answer.busy, true);
+  const card = find(shellOf(t.last()), "n-turn").find((e) => e.props["data-k"] === "turn:ch:1");
+  assert.ok(card !== undefined);
+  assert.deepEqual(find([card], "n-card-btn").map((b) => b.props.disabled), [true, true, true]);
+  assert.deepEqual(t.last().route, { kind: "tab", tab: "turn", id: null });
+  // 受け付けた: 一覧を読み直してもまだ在る間は出さない
+  await h.release({ status: 200, body: { ok: true } });
+  assert.equal(cardOfKey(t, "turn:ch:1"), undefined);
+  assert.deepEqual(t.last().badges.turn, { count: 4 });
+  // サーバーから消えて、次の要求が来たら出る
+  t.http.routes.set("/api/topics", { status: 200, body: askTopics({ p: null }) });
+  t.store.refresh("topics");
+  await t.clock.advance(2000);
+  t.http.routes.set("/api/topics", { status: 200, body: askTopics({ p: perm({ id: 43, requestHash: "h43" }) }) });
+  t.store.refresh("topics");
+  await t.clock.advance(2000);
+  assert.equal(cardOfKey(t, "turn:ch:1")?.answer.key, "permit:43");
+});
+
+test("n-run: 番のカードが通らなかったら押せる形のまま、そのカードの下に理由を 1 行（タブを離れたら消える）。読みに無い要求・別の会話の id には送らない", async () => {
+  const t = askBoot(askTopics());
+  t.http.routes.set("/api/cc/permissions/41/deny", { status: 409, body: { error: "stale" } });
+  await flush();
+  // 読み直しで要求が替わった後の古い id・会話の id の違い・中身の無い番・知らない答えは送らない
+  t.app.on.turnCard("1", "permit", 40, "allow");
+  t.app.on.turnCard("2", "permit", 41, "allow");
+  t.app.on.turnCard("4", "permit", 41, "allow");
+  t.app.on.turnCard("1", "permit", 41, "maybe");
+  assert.deepEqual(t.posts(), []);
+  t.app.on.turnCard("1", "permit", 41, "deny");
+  await flush();
+  assert.deepEqual(t.posts(), [["/api/cc/permissions/41/deny", { requestHash: "h41" }]]);
+  const c = cardOfKey(t, "turn:ch:1");
+  assert.deepEqual([c?.answer.busy, c?.note], [false, "この操作は古くなっています（もう答えられたか、時間切れです）"]);
+  t.last().on.tab("tasks");
+  t.last().on.tab("turn");
+  await flush();
+  assert.equal(cardOfKey(t, "turn:ch:1")?.note, "");
+  // あなたの番のタブが出ていない間は送らない
+  t.last().on.tab("tasks");
+  t.app.on.turnCard("1", "permit", 41, "allow");
+  assert.equal(t.posts().length, 1);
+});
+
+test("n-run: 番のカードの質問は選んで［答える］で answers、締めの確認は selected、付け替えの提案は moves/<id>/<action>", async () => {
+  const t = askBoot(askTopics());
+  const sink: Obj[] = [];
+  t.http.routes.set("/api/cc/permissions/42/answer", ((_p: string, body: Obj) => (sink.push(body), { status: 200, body: { ok: true } })) as never);
+  t.http.routes.set("/api/sessions/3/close/confirm", ((_p: string, body: Obj) => (sink.push(body), { status: 200, body: { registered: 1 } })) as never);
+  t.http.routes.set("/api/topics/moves/12/keep", { status: 200, body: { ok: true } });
+  await flush();
+  t.app.on.turnCard("2", "answer", 42);
+  assert.equal(sink.length, 0);
+  t.app.on.turnCard("2", "pick", 42, 0, "5", true);
+  assert.deepEqual([cardOfKey(t, "turn:ch:2")?.answer.ready, cardOfKey(t, "turn:ch:2")?.answer.questions[0].picked], [true, ["5"]]);
+  t.app.on.turnCard("2", "answer", 42);
+  await flush();
+  assert.equal(cardOfKey(t, "turn:ch:2"), undefined);
+  t.app.on.turnCard("3", "close", "picked");
+  t.app.on.turnCard("3", "task", 1, true);
+  t.app.on.turnCard("3", "task", 9, true);
+  assert.deepEqual(cardOfKey(t, "turn:ch:3")?.answer.picked, [1]);
+  t.app.on.turnCard("3", "close", "picked");
+  await flush();
+  assert.deepEqual(sink, [{ requestHash: "h42", answers: [{ labels: ["5"] }] }, { selected: [1] }]);
+  t.app.on.turnCard("100", "move", "12", "keep");
+  await flush();
+  assert.deepEqual(t.posts().map(([path]) => path), ["/api/cc/permissions/42/answer", "/api/sessions/3/close/confirm", "/api/topics/moves/12/keep"]);
+  assert.deepEqual(t.last().turn.cards.map((c: Obj) => c.key), ["turn:ch:1", "turn:ch:4"]);
+  assert.deepEqual(t.last().badges.turn, { count: 2 });
+});

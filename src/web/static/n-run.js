@@ -25,6 +25,7 @@
 // 話題のタブの間は running も読む（右腕の札の作業中の印。今の画面の handRowModel と同じ）。
 // 「ほかのプロジェクト」の開閉は今の画面と同じ鍵で覚える。行は会話のタブで開いて履歴に積む（札と同じ）
 // あなたの番（§4.6 の N3a）: 一覧（topics）と既読から、番のカードと返事が来ている話題を描く（読む物は増やさない）。下のタブの数は番の数。［開く］は会話を開く口と同じ
+// その場で答える（§4.6 の N3b）: 番のカードの中の 許可・質問・締めの確認・付け替えの提案 は n-turn-ask.js（送り方は会話の中のカードと同じ）
 import { answerNote, cardKeys, cardsView, closeNote, emptyDraft, moveNote, permitNote, pickLabel, pickOther, questionPicks } from "./n-ask.js";
 import { BAND_HOLD_MS, bandOf } from "./n-band.js";
 import { OLDER_PX, PINCH_RECHECK_MS, PINCH_SLACK, canMarkRead, handChannel, keepTop, lastRowId, nearEnd, newBelow, viewFit } from "./n-calc.js";
@@ -38,6 +39,7 @@ import { DONE_MORE, DONE_SHOWN, RESULT_MS, doneText, placeOf, skipText, stopText
 import { zoned } from "./n-time.js";
 import { OTHERS_KEY, topicsView } from "./n-topic.js";
 import { turnView } from "./n-turn.js";
+import { createTurnAsk } from "./n-turn-ask.js";
 
 /** 出の動きの終わり（animationend）が来ない時の保険（ms） */
 export const PUSH_LEAVE_MS = 400;
@@ -122,6 +124,8 @@ export function createApp(env) {
     /** 話題のタブの「ほかのプロジェクト」を開いているか */
     othersOpen: keep.get(OTHERS_KEY) === "1",
   };
+  /** あなたの番のタブでその場で答える（§4.6 の N3b） */
+  const turnAsk = createTurnAsk({ store, clock, draw: () => draw(), shown: () => baseOf(S.next || S.route, S.under).tab === "turn" && !pushed(), refocus: () => page.refocus("title") });
   /** 会話ごとの下書き（会話の id → 字。空は持たない）。覚えるのは今の画面と同じ鍵 */
   let drafts = readDrafts(keep.get(DRAFTS_KEY));
   /** 今 画面に入力欄が出ている会話の id（出ていなければ null）。打つ・送るは、この会話から来た時だけ聞く */
@@ -612,7 +616,8 @@ export function createApp(env) {
     if (!noticesBase) S.noteMsg = null;
     const notices = noticesOf(st, noticesBase);
     const topicsBase = baseOf(S.next || S.route, S.under).tab === "topics";
-    const turn = turnView({ topics: st.topics, seen: st.seen, zone: st.status && typeof st.status.timeZone === "string" ? st.status.timeZone : null, now: clock.now() });
+    if (baseOf(S.next || S.route, S.under).tab !== "turn") turnAsk.leave();
+    const turn = turnView({ topics: st.topics, seen: st.seen, zone: st.status && typeof st.status.timeZone === "string" ? st.status.timeZone : null, now: clock.now(), ask: turnAsk.input(st) });
     env.draw({
       route: S.route,
       base: baseOf(S.next || S.route, S.under),
@@ -1099,6 +1104,10 @@ export function createApp(env) {
     /** カードを押した・選んだ（name は cardOn の名前） */
     card(name, ...args) {
       if (typeof name === "string" && Object.hasOwn(cardOn, name)) cardOn[name](...args);
+    },
+    /** あなたの番のカードで押した・選んだ（id は会話の id、name は cardOn と同じ名前） */
+    turnCard(id, name, ...args) {
+      turnAsk.on(id, name, ...args);
     },
     /** 話題のタブの探す字が替わった */
     topicFind(text) {

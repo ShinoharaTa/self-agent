@@ -2,6 +2,7 @@
 // 種類は 許可（［許可］［いつも許可］［断る］。［いつも許可］はルールが在る時だけ）・質問（問ごとの選択肢と「その他」・［答える］［やめる］）・締めの確認（候補を選ぶ・［全部登録］［選んだものを登録］［登録しない］）・
 // 付け替えの提案（［替える］［このまま］）。止まったターンはカードにしない（今の画面と同じ）。一番上のカードだけ強い色（strong）。
 // 押す・選ぶは on へ（送るか・押せるかは配線が決める）。送っている間（busy）はボタンも選びも disabled。「その他」の欄は制御しない（最初の字だけ defaultValue で入れ、いつも木に置いて hidden で隠す）
+// あなたの番のカードの中（§4.6 の N3b）は CardBody: 頭の行（種類・残り時間）を描かず、中身とボタンだけ（種類・場所・待ち始めは番のカードの頭が持つ）
 import { html } from "./c-lib.js";
 import { BOTH_PLACES, MOVE_TEXT, OTHER_MAX, PERMISSION_NOTE, QUESTION_NOTE } from "./n-ask.js";
 
@@ -12,6 +13,8 @@ const SENDING = "答えを送っています";
 
 /** カードの枠のクラス（字をつないで作らない） */
 const BOX = { plain: { class: "n-card" }, strong: { class: "n-card n-card-strong" } };
+/** 番のカードの中に置く時の枠（地は番のカードの物） */
+const BARE = { plain: { class: "n-card-bare" }, strong: { class: "n-card-bare n-card-strong" } };
 /** ボタンのクラス（p = 主・n = ふつう・q = 控えめ） */
 const BTN = { p: { class: "n-card-btn n-card-btn-p" }, n: { class: "n-card-btn" }, q: { class: "n-card-btn n-card-btn-q" } };
 
@@ -23,8 +26,9 @@ function Btn({ kind, label, busy, off, reason, press }) {
   return html`<button type="button" class=${(BTN[kind] || BTN.n).class} disabled=${disabled} title=${disabled ? (busy === true ? SENDING : reason) || undefined : undefined} onClick=${press}>${label}</button>`;
 }
 
-/** 枠（頭の行: 種類 · あなたの番 と右の字。urgent なら右の字に印） */
+/** 枠（頭の行: 種類 · あなたの番 と右の字。urgent なら右の字に印）。card.bare なら頭の行を描かない */
 function Frame({ card, label, side, urgent, children }) {
+  if (card.bare === true) return html`<div class=${card.strong === true ? BARE.strong.class : BARE.plain.class} data-kind=${card.kind}>${children}</div>`;
   return html`<section class=${card.strong === true ? BOX.strong.class : BOX.plain.class} aria-label=${label} data-kind=${card.kind}>
     <p class="n-card-h">
       <span class="n-card-kd">${KIND[card.kind] || ""}</span>
@@ -155,4 +159,11 @@ export function Cards({ cards, on }) {
       return Kind === null ? null : html`<${Kind} key=${card.key} card=${card} on=${call} />`;
     })}
   </div>`;
+}
+
+/** 番のカードの中の 1 枚（頭の行なし）。card は cardsView の 1 枚、on は Cards と同じ口 */
+export function CardBody({ card, on }) {
+  const Kind = card && typeof card === "object" && Object.hasOwn(KINDS, card.kind) ? KINDS[card.kind] : null;
+  if (Kind === null) return null;
+  return html`<${Kind} card=${{ ...card, bare: true }} on=${typeof on === "function" ? on : () => undefined} />`;
 }
