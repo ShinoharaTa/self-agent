@@ -427,3 +427,12 @@ export function pinStrip(view, openId) {
   }
   return out;
 }
+
+/**
+ * 探す欄へのキー（§4.6 の N6a）の修飾か。k = { ctrl, meta, shift, alt }（押している修飾）、mac は Mac か。
+ * Mac は ⌘ だけ、ほかは Ctrl だけ（Ctrl と ⌘ の両方・Shift・Alt が付いたら違う。ブラウザや OS の別のキーに渡す）
+ */
+export function findMod(k, mac) {
+  if (!k || typeof k !== "object" || k.shift === true || k.alt === true) return false;
+  return mac === true ? k.meta === true && k.ctrl !== true : k.ctrl === true && k.meta !== true;
+}

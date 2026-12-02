@@ -18,7 +18,7 @@ type App = {
   start(): boolean;
   on: Record<string, (...args: any[]) => any>;
   routeChanged(): void;
-  keyDown(key: string, composing?: boolean, mod?: boolean): boolean;
+  keyDown(key: string, composing?: boolean, mods?: unknown): boolean;
   kept(key: string | null): void;
   shown(): void;
   schemeChanged(): void;
@@ -37,7 +37,7 @@ const tab = (name: string, id: string | null = null): Obj => ({ kind: "tab", tab
 const push = (name: string, id: string | null = null): Obj => ({ kind: "push", name, id });
 
 /** 偽の env で createApp を作り、start する */
-function boot(o: { hash?: string; mark?: Mark; kept?: Record<string, string>; visible?: boolean; touch?: boolean; wide?: boolean } = {}, routes: Record<string, unknown> = {}) {
+function boot(o: { hash?: string; mark?: Mark; kept?: Record<string, string>; visible?: boolean; touch?: boolean; wide?: boolean; mac?: boolean } = {}, routes: Record<string, unknown> = {}) {
   const f = fakeEnv(o);
   for (const [path, r] of Object.entries(routes)) f.http.routes.set(path, r as never);
   const app = createApp(f.env);
@@ -3534,15 +3534,20 @@ test("n-run: 1024px 以上（§4.6 の N6a）は 話題・あなたの番をい�
   const drawn = t.draws.length;
   t.last().on.talkBack();
   assert.equal(t.draws.length, drawn);
-  // Ctrl+K（⌘K）は左の探す欄へ。変換中・修飾なし・押して入る画面の間は聞かない
+  // Ctrl+K は左の探す欄へ。変換中・修飾なし・押して入る画面の間は聞かない
+  const CTRL = { ctrl: true, meta: false, shift: false, alt: false };
   from = t.log.length;
-  assert.equal(t.app.keyDown("k", false, true), true);
-  assert.equal(t.app.keyDown("K", false, true), true);
-  assert.equal(t.app.keyDown("k", true, true), false);
-  assert.equal(t.app.keyDown("k", false, false), false);
+  assert.equal(t.app.keyDown("k", false, CTRL), true);
+  assert.equal(t.app.keyDown("K", false, CTRL), true);
+  assert.equal(t.app.keyDown("k", true, CTRL), false);
+  assert.equal(t.app.keyDown("k", false, {}), false);
+  // Mac でない時の ⌘K・Shift か Alt の付いた Ctrl+K は渡す（false）
+  assert.equal(t.app.keyDown("k", false, { meta: true }), false);
+  assert.equal(t.app.keyDown("k", false, { ctrl: true, shift: true }), false);
+  assert.equal(t.app.keyDown("k", false, { ctrl: true, alt: true }), false);
   assert.deepEqual(t.log.slice(from).filter((l) => l === "focusFind"), ["focusFind", "focusFind"]);
   t.last().on.look();
-  assert.equal(t.app.keyDown("k", false, true), false);
+  assert.equal(t.app.keyDown("k", false, CTRL), false);
   assert.equal(t.app.keyDown("Escape", false, false), true);
   t.app.routeChanged();
   t.last().on.gone();
@@ -3556,7 +3561,7 @@ test("n-run: 1024px 以上（§4.6 の N6a）は 話題・あなたの番をい�
   assert.equal(p.talk.id, "5");
   assert.equal(p.topics, null);
   assert.equal(p.turn, null);
-  assert.equal(t.app.keyDown("k", false, true), false);
+  assert.equal(t.app.keyDown("k", false, CTRL), false);
   assert.equal([t.nav.replaces.length, t.nav.pushes.length].join(), moves);
   // スマホで話題のタブ → PC へ: 真ん中は最後に開いていた会話
   p.on.tab("topics");
@@ -3572,4 +3577,16 @@ test("n-run: 1024px 以上（§4.6 の N6a）は 話題・あなたの番をい�
   const drawn2 = t.draws.length;
   t.app.widened();
   assert.equal(t.draws.length, drawn2);
+});
+
+test("n-run: Mac（page.mac）の探す欄は ⌘K だけ。Ctrl+K と Shift・Alt の付いた ⌘K は渡す（§4.6 の N6a）", async () => {
+  const t = boot({ wide: true, mac: true });
+  await flush();
+  const from = t.log.length;
+  assert.equal(t.app.keyDown("k", false, { ctrl: true }), false);
+  assert.equal(t.app.keyDown("k", false, { meta: true, shift: true }), false);
+  assert.equal(t.app.keyDown("k", false, { meta: true, alt: true }), false);
+  assert.equal(t.app.keyDown("k", false, { meta: true, ctrl: true }), false);
+  assert.equal(t.app.keyDown("k", false, { meta: true }), true);
+  assert.deepEqual(t.log.slice(from).filter((l) => l === "focusFind"), ["focusFind"]);
 });

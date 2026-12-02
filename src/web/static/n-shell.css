@@ -88,6 +88,12 @@
   height: auto;
 }
 
+/* 左の柱の「ほか」: 柱が狭く 3 等分では「今までの画面」が枠からはみ出して右端に寄るので、列の幅を中身に合わせて左から詰める（行と列の揃えは 3 列のまま） */
+.n-col-l .n-tp-grid {
+  grid-template-columns: repeat(3, auto);
+  justify-content: start;
+}
+
 .n-col-foot {
   flex: none;
   display: flex;

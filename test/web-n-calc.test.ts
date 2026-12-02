@@ -62,6 +62,7 @@ type Calc = {
   noticesTab(view: Obj): { ready: boolean; items: Entry[]; unseen: number };
   tabBadges(view: Obj): { talk: { dot: boolean }; topics: { dot: boolean }; turn: { count: number }; tasks: { count: number }; notices: { count: number } };
   pinStrip(view: Obj, openId: unknown): Strip[];
+  findMod(k: unknown, mac: unknown): boolean;
 };
 // 素の JS で型が無いので、URL を変数にして型の解決を避ける（test/web-render-text.test.ts と同じ）
 const calcUrl = new URL("../src/web/static/n-calc.js", import.meta.url).href;
@@ -942,6 +943,27 @@ test("n-calc: noticesTab の同じ時刻・同じ種類は渡された順", () =
   // 時刻の無い物同士も渡された順
   const r2 = calc.noticesTab(view({ notices: [{ text: "a" }, { text: "b" }], github: [{ id: "x", url: "u" }, { id: "y", url: "u" }] }));
   assert.deepEqual(keys(r2.items), ["gh:x", "gh:y", "notice:undefined:0", "notice:undefined:1"]);
+});
+
+test("n-calc: findMod は Mac では ⌘ だけ、ほかでは Ctrl だけ。Shift・Alt・両方が付いたら偽（§4.6 の N6a の探す欄）", () => {
+  const k = (o: Obj): Obj => ({ ctrl: false, meta: false, shift: false, alt: false, ...o });
+  // Mac
+  assert.equal(calc.findMod(k({ meta: true }), true), true);
+  assert.equal(calc.findMod(k({ ctrl: true }), true), false);
+  assert.equal(calc.findMod(k({ meta: true, ctrl: true }), true), false);
+  assert.equal(calc.findMod(k({ meta: true, shift: true }), true), false);
+  assert.equal(calc.findMod(k({ meta: true, alt: true }), true), false);
+  // ほか
+  assert.equal(calc.findMod(k({ ctrl: true }), false), true);
+  assert.equal(calc.findMod(k({ meta: true }), false), false);
+  assert.equal(calc.findMod(k({ ctrl: true, meta: true }), false), false);
+  assert.equal(calc.findMod(k({ ctrl: true, shift: true }), false), false);
+  assert.equal(calc.findMod(k({ ctrl: true, alt: true }), false), false);
+  // 修飾なし・形の違う物
+  assert.equal(calc.findMod(k({}), false), false);
+  assert.equal(calc.findMod(k({}), true), false);
+  assert.equal(calc.findMod(null, false), false);
+  assert.equal(calc.findMod("ctrl", false), false);
 });
 
 // ===== 関数の字の切り出し（test/web-static.test.ts の fnSource の写し。ほかの検査のファイルを import するとその検査が走るので写す） =====
