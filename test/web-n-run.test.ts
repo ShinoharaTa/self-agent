@@ -3259,11 +3259,11 @@ test("n-run: ［もう一度送る］は失敗で止まった最後の返事に�
   assert.equal(t.last().talk.tail, null);
   for (const [status, error, note] of [
     [404, "not_found", "この操作は古くなっています"],
-    [409, "not_failed", "この操作は古くなっています"],
+    [409, "not_failed", "この返事は送り直せません"],
     [409, "running", "実行中のターンがあります"],
   ] as const) {
     const u = liveWorld();
-    u.db["5"]?.push(row(22, "agent", "処理に失敗しました。", { outcome: "failed" }));
+    u.db["5"]?.push(row(22, "agent", "処理に失敗しました。時間をおいてもう一度送ってください。", { outcome: "failed" }));
     u.routes["/api/channels/5/resend"] = { status, body: { error } };
     const v = boot({ hash: "#/ch/5" }, u.routes);
     await flush();

@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { FAILURE_REPLY } from "../src/app/handler.ts";
 import { expand, find, textOf, type El } from "./helpers/vnode.ts";
 
 // 新しい入口の「動いている」の純粋な関数（src/web/static/n-live.js）と、会話の面に出る形（n-conv.js の尾・頭の行・一覧）。docs/plan/web-ui-home.md §4.6 の N1c。
@@ -7,7 +8,7 @@ import { expand, find, textOf, type El } from "./helpers/vnode.ts";
 type Obj = Record<string, any>;
 // 素の JS で型が無いので、URL を変数にして型の解決を避ける（test/web-vendor.test.ts と同じ）
 const load = async (name: string): Promise<Obj> => (await import(new URL(`../src/web/static/${name}`, import.meta.url).href)) as Obj;
-const { QUEUED_TEXT, clockText, runElapsed, nowText, runOf, liveView, tailView, pruneStopping, stopNote, contNote, resendNote } = await load("n-live.js");
+const { QUEUED_TEXT, RESENDABLE_TEXT, clockText, runElapsed, nowText, runOf, liveView, tailView, pruneStopping, stopNote, contNote, resendNote } = await load("n-live.js");
 const { Conv } = (await load("n-conv.js")) as { Conv(props: Obj): unknown };
 
 const run = (channelId: string, o: Obj = {}): Obj => ({ channelId, turnSeq: 3, toolCalls: 5, elapsedMs: 65_000, label: "Bash npm test", steps: ["Read a.ts", "Bash npm test"], abortable: true, ...o });
@@ -106,12 +107,17 @@ test("n-live: ［続ける］は 最後の行が手順の上限で止まった�
 
 test("n-live: ［もう一度送る］は 最後の行が失敗で止まった返事・セッション・実行中でない・まだ受け付けていない時だけ（#622）", () => {
   const base = { id: "5", chan: "session", topics: topics(), at: 0, now: 0, stopping: new Map(), continued: new Set(), continuing: new Set(), running: [] };
-  const turns = { turns: [agent(1, "done"), agent(2, "failed")] };
+  const failed = { ...agent(2, "failed"), text: RESENDABLE_TEXT };
+  const turns = { turns: [agent(1, "done"), failed] };
+  // サーバーの失敗の返事と同じ字
+  assert.equal(RESENDABLE_TEXT, FAILURE_REPLY);
   assert.deepEqual(tailView({ ...base, turns }).cont, { key: 2, busy: false, kind: "resend" });
+  // 失敗の返事でない字の失敗（プロジェクトのセッションを動かせない等）はサーバーが送り直さないので出さない
+  assert.equal(tailView({ ...base, turns: { turns: [agent(2, "failed")] } }), null);
   assert.deepEqual(tailView({ ...base, turns, continuing: new Set(["5"]) }).cont, { key: 2, busy: true, kind: "resend" });
   assert.equal(tailView({ ...base, turns, continued: new Set([2]) }), null);
   assert.equal(tailView({ ...base, turns, chan: "inbox" }), null);
-  assert.equal(tailView({ ...base, turns: { turns: [agent(2, "failed"), { id: 3, kind: "owner", text: "x" }] } }), null);
+  assert.equal(tailView({ ...base, turns: { turns: [failed, { id: 3, kind: "owner", text: "x" }] } }), null);
   assert.equal(tailView({ ...base, turns, running: [run("5")] }).cont, null);
 });
 
@@ -136,7 +142,7 @@ test("n-live: 通らなかった時の字（401 は null・409 は古い・つ�
   assert.equal(contNote({ status: 0 }), "続けられませんでした。サーバーにつながりません");
   assert.equal(contNote({ status: 401 }), null);
   assert.equal(resendNote({ status: 409, code: "running" }), "実行中のターンがあります");
-  assert.equal(resendNote({ status: 409, code: "not_failed" }), "この操作は古くなっています");
+  assert.equal(resendNote({ status: 409, code: "not_failed" }), "この返事は送り直せません");
   // 口がまだ無い（V2a の前のサーバー）
   assert.equal(resendNote({ status: 404, code: "not_found" }), "この操作は古くなっています");
   assert.equal(resendNote({ status: 0 }), "送り直せませんでした。サーバーにつながりません");
