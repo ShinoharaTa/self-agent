@@ -17,7 +17,7 @@
 // 経過は running を受け取った時刻から足し、動いているターンが在る間は 1 秒ごとに描き直す。［止める］は実行中のターンが消えるまで、［続ける］は約束が返るまで押せない（今の画面の aborting・continued と同じ）
 import { BAND_HOLD_MS, bandOf } from "./n-band.js";
 import { OLDER_PX, PINCH_RECHECK_MS, PINCH_SLACK, canMarkRead, handChannel, keepTop, lastRowId, nearEnd, newBelow, viewFit } from "./n-calc.js";
-import { contNote, liveView, pruneStopping, runOf, stopNote, tailView } from "./n-live.js";
+import { contNote, liveTitle, liveView, pruneStopping, runOf, stopNote, tailView } from "./n-live.js";
 import { COLOR_KEY, THEME_KEY, colorOf, rootAttrs, themeOf } from "./n-pref.js";
 import { baseOf, hashOf, parseRoute } from "./n-route.js";
 import { DRAFTS_KEY, composeView, readDrafts, restoreDraft, sendGate, sendKey, sendNote, writeDrafts } from "./n-send.js";
@@ -417,7 +417,9 @@ export function createApp(env) {
       typing: S.typing,
       on,
     });
-    armTick(talk !== null && Array.isArray(st.running) && st.running.length > 0 && page.visible());
+    // 経過の字が出ているのは、今の会話の尾の行と、開いている一覧だけ
+    const ticking = talk !== null && talk.id !== null && (runOf(st.running, talk.id) !== null || (S.liveOpen && Array.isArray(st.running) && st.running.length > 0));
+    armTick(ticking && page.visible());
     shownForm = form;
     if (next !== shownCompose) {
       shownCompose = next;
@@ -680,8 +682,10 @@ export function createApp(env) {
         () => draw(),
         (err) => {
           if (S.stopping.get(id) === seq) S.stopping.delete(id);
+          // 理由は今見ている会話の入力欄の上に出す（一覧からほかの会話を止めた時は、その会話の題を付ける）
           const note = stopNote(err);
-          if (note !== null) S.notes.set(id, note);
+          const here = talkSub ? talkSub.id : null;
+          if (note !== null && here !== null) S.notes.set(here, here === id ? note : "「" + liveTitle(store.get().topics, id) + "」: " + note);
           drawSettled();
         },
       );
@@ -806,6 +810,9 @@ export function createApp(env) {
     if (!page.visible()) return;
     store.wake();
     maybeRead();
+    // 裏の間に止めた経過の予約を掛け直す（running が前と同じなら描きが来ないので、ここで描く）
+    const running = store.get().running;
+    if (tickTimer === null && Array.isArray(running) && running.length > 0) draw();
   }
 
   /** 窓の大きさ・向きが替わった（箱の高さが scroll 無しに替わる。近かった時だけ下端へ） */

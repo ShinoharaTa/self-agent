@@ -3257,3 +3257,45 @@ test("n-run: 頭の「動いている N · 待ち N」を押すと一覧が開�
   await t.clock.advance(POLL.RUNNING_IDLE);
   assert.equal(t.last().talk.live.open, false);
 });
+
+test("n-run: 裏に回った後は、経過の予約が 1 回鳴ったら次を掛けない（表に戻ると、また掛ける）", async () => {
+  const w = liveWorld();
+  w.live.list = [liveRun("5")];
+  const t = boot({ hash: "#/ch/5" }, w.routes);
+  await flush();
+  assert.equal(ticks(t).length, 1);
+  t.page.shown = false;
+  await t.clock.ring(ticks(t)[0]?.id ?? -1);
+  assert.equal(ticks(t).length, 0);
+  t.page.shown = true;
+  t.app.shown();
+  await flush();
+  assert.equal(ticks(t).length, 1);
+});
+
+test("n-run: 経過の予約は 今の会話が動いている か 一覧を開いている 間だけ（ほかの会話だけが動いている時は掛けない）", async () => {
+  const w = liveWorld();
+  w.live.list = [liveRun("7")];
+  const t = boot({ hash: "#/ch/5" }, w.routes);
+  await flush();
+  assert.equal(t.last().talk.live.run, 1);
+  assert.equal(ticks(t).length, 0);
+  t.app.on.live();
+  assert.equal(ticks(t).length, 1);
+  t.app.on.live();
+  await t.clock.ring(ticks(t)[0]?.id ?? -1);
+  assert.equal(ticks(t).length, 0);
+});
+
+test("n-run: 一覧からほかの会話を止めて通らなかった時は、今見ている会話の入力欄の上に、その会話の題を付けて理由を出す", async () => {
+  const w = liveWorld();
+  w.live.list = [liveRun("7")];
+  w.routes["/api/channels/7/turns/4/abort"] = { status: 500, body: { error: "internal" } };
+  const t = boot({ hash: "#/ch/5" }, w.routes);
+  await flush();
+  t.app.on.live();
+  t.app.on.stop("7");
+  await flush();
+  assert.equal(formOf(t).note, "「庭の水やり」: 止められませんでした。もう一度試してください");
+  assert.equal(t.last().talk.live.rows[0].stop.busy, false);
+});
