@@ -23,7 +23,7 @@ const ROOT = { plain: { class: "n-shell" }, typing: { class: "n-shell n-shell-ty
  * tasks はタスクの面の形（n-task.js の tasksView。タスクのタブの時だけ使う）。
  * typing が真なら打っている間（§4.6 の N1b-3。タッチが主の端末で入力欄に焦点が在る間）で、下のタブを描かない。
  * on = { tab(id), look(), back(), gone(), theme(id), color(id), reopen(), open(id), hand(), older(), end(), scroll(box), input(id, text), send(id), key(id, k) → boolean,
- * live(), goLive(id), stop(id), cont(id)（§4.6 の N1c）, taskDone(id), taskReopen(id), remSkip(id), remAsk(id), remKeep(), remStop(id)（§4.6 の N4a） }
+ * live(), goLive(id), stop(id), cont(id)（§4.6 の N1c）, taskDone(id), taskReopen(id), remSkip(id), remAsk(id), remKeep(), remStop(id), taskMore()（§4.6 の N4a） }
  */
 export function Shell({ route, base, leaving, band, gate, pref, badges, talk, tasks, typing, on }) {
   const h = on || {};
@@ -59,6 +59,7 @@ export function Shell({ route, base, leaving, band, gate, pref, badges, talk, ta
     ask: (id) => call("remAsk", id),
     keep: () => call("remKeep"),
     stop: (id) => call("remStop", id),
+    more: () => call("taskMore"),
   };
   const hide = typing === true;
   const body = pushed && route.name === "look"

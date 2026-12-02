@@ -370,10 +370,11 @@ test("n-run: 完了の節の［もっと見る］は DONE_MORE 件ずつ足し�
   t.last().on.tab("tasks");
   await flush();
   assert.deepEqual([t.last().tasks.done.length, t.last().tasks.more], [DONE_SHOWN, true]);
-  t.last().on.more();
+  // 描いた面の［もっと見る］から（Shell の口を通る）
+  press(find(shellOf(t.last()), "n-tasks-more")[0]);
   assert.deepEqual([t.last().tasks.done.length, t.last().tasks.more], [DONE_SHOWN + DONE_MORE, true]);
   assert.ok(t.log.includes(`focusSel [data-k="task:${100 + DONE_SHOWN}"] .n-task-chk`));
-  t.last().on.more();
+  t.last().on.taskMore();
   assert.deepEqual([t.last().tasks.done.length, t.last().tasks.more], [many.length, false]);
   t.last().on.tab("talk");
   t.last().on.tab("tasks");

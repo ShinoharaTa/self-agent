@@ -822,7 +822,7 @@ export function createApp(env) {
       taskAct(key, () => store.reminderSkip(id), (data) => skipText(data && data.next, zone), false, '[data-k="' + key + '"] .n-rem-btn');
     },
     /** 完了の節を DONE_MORE 件足す。焦点は新しく出た最初の行の印へ */
-    more() {
+    taskMore() {
       const before = tasksOf(store.get()).done.filter((r) => r.ghost !== true).length;
       S.doneShown += DONE_MORE;
       draw();
