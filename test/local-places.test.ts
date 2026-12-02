@@ -27,8 +27,8 @@ test("openDb: v48 の DB を開くと最新（v49 以上）に上がり、今あ
       "('guild-1', 'default', 'inbox', 'inbox-1', 'a', 'a'), ('guild-1', 'default', 'tasks', 'tasks-1', 'a', 'a'), " +
       "('guild-1', 'mika', 'inbox', 'mika-in', 'a', 'a')",
   );
-  // 変える 2 つの表と足す表のほかの表・索引の定義
-  const others = "SELECT name, sql FROM sqlite_master WHERE tbl_name NOT IN ('sessions', 'persona_channels', 'local_ids') ORDER BY name";
+  // 変える 2 つの表と足す表のほかの表・索引の定義（後の移行が足す v50 の limit_retries も除く）
+  const others = "SELECT name, sql FROM sqlite_master WHERE tbl_name NOT IN ('sessions', 'persona_channels', 'local_ids', 'limit_retries') ORDER BY name";
   const defsBefore = old.prepare(others).all().map((row) => ({ ...row }));
   const columnsOf = (target: DatabaseSync, table: string) =>
     target

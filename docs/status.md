@@ -143,7 +143,8 @@ CC9 は済（Web の会話のサイドバーの群「Claude Code」。アクテ�
 
 ## 利用枠の上限のやり直し（#483）
 
-- 利用枠の上限で止まったターンを、解けたら自動でやり直す設計: `docs/plan/rate-limit-retry.md`（#483。段 PR-0〜PR-4。今は PR-0（仕様）だけ）
+- 利用枠の上限で止まったターンを、解けたら自動でやり直す設計: `docs/plan/rate-limit-retry.md`（#483。段 PR-0〜PR-4）
+- PR-2a: 表 `limit_retries`（v50）・`store/limit-retries.ts`・線引きの純関数と文面（`app/limit-retry.ts`）。配線なしで挙動は変わらない。入れた再起動で DB が v50 になり、v49 には戻せない（控えは `self-agent.db.v49.bak`）
 
 ## プロンプトキャッシュが外れた変更の記録
 

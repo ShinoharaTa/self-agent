@@ -911,6 +911,22 @@ export const MIGRATIONS: readonly string[] = [
     id INTEGER PRIMARY KEY AUTOINCREMENT
   );
   `,
+  // v50（#483。docs/plan/rate-limit-retry.md §4.3 の PR-2a）: 利用枠の上限で止まり、解けたら自動でやり直す会話の予約（store/limit-retries.ts）。
+  // 1 チャンネル 1 行で、待っている行だけを置く。時刻は UTC の ISO。stopped_at は最初に止まった時刻（順番の元）、attempts は放った回数（0〜2）、
+  // request_text は止まった依頼の本文の先頭 1,000 字。ほかの表は変えない
+  `
+  CREATE TABLE limit_retries (
+    channel_id TEXT PRIMARY KEY,
+    guild_id TEXT NOT NULL,
+    stopped_at TEXT NOT NULL,
+    resets_at TEXT NOT NULL,
+    limit_type TEXT,
+    due_at TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts BETWEEN 0 AND 2),
+    request_text TEXT NOT NULL
+  );
+  CREATE INDEX limit_retries_due ON limit_retries(due_at);
+  `,
 ];
 
 function userVersion(db: DatabaseSync): number {
