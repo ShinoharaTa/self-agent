@@ -6984,13 +6984,14 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
     });
     /**
      * 8 通りの右腕の会話（入れ替える）: 自分の行 → 返事（リンク・行の中のコード・2 行のコード・止まった）→ まとめの知らせ（2 行・札 1 つ）→ 返事（札 1 つ）。札は合わせて 2 つ（3 つでは 1 画面に収まらない）。
-     * 入力欄の分（§4.6 の N1b-2）箱が縮んだので、返事の文は短い（行の種類は減らさない）
+     * 入力欄の分（§4.6 の N1b-2）箱が縮んだので、返事の文は短い（行の種類は減らさない）。
+     * 最後の札は、札では省かれ本文では 2 行に収まる題の話題（T.perm の題は Noto Sans CJK JP では本文で 3 行に折れて収まらない。#590）
      */
     const HAND_ROWS = [
       talkRow(900001, "owner", "家計簿と庭の話はどうなった？"),
       talkRow(900002, "agent", "直しは `sumBy` に。https://example.com\n\n```\nnpm test\nError: data/watering.csv が読めません\n```", { outcome: "failed", toolCalls: 3, durationMs: 52_000 }),
       talkRow(900003, "notice", `終わりました: <#${T.open}>（4 分）\n残り: 動いている 1・あなたの番 2`, { source: "system" }),
-      talkRow(900004, "agent", `<#${T.perm}>`),
+      talkRow(900004, "agent", `<#${T.g3}>`),
     ];
     /** 文の種類の返事（話題の会話の最後に足す）: 見出し・入れ子の箇条書き・番号・引用・3 列の表・幅の広いコード・長い URL */
     const TEXT_ROW = talkRow(
