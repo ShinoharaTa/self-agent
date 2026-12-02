@@ -9096,7 +9096,7 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
     const topicsNow = (page: Page) =>
       page.evaluate(() => {
         const body = document.querySelector(".n-main .n-view-body");
-        const hits = [...document.querySelectorAll(".n-main .n-tp-row, .n-main .n-tp-hand, .n-main .n-tp-fold, .n-main .n-tp-go, .n-main .n-tp-q")].map((e) => {
+        const hits = [...document.querySelectorAll(".n-main .n-tp-row, .n-main .n-tp-hand, .n-main .n-tp-fold, .n-main .n-tp-go, .n-main .n-tp-q, .n-main .n-tp-start, .n-main .n-tp-add")].map((e) => {
           const r = e.getBoundingClientRect();
           return { what: (e.textContent ?? "").trim().slice(0, 12) || e.className, width: r.width, height: r.height };
         });
@@ -9364,6 +9364,13 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
             if (again.text !== "" || again.place !== "general" || again.error !== null) problems.push(`開き直す: ${JSON.stringify([again.text, again.place, again.error])}`);
             await blurAll(page);
             if (problems.length === 0) await shot(page, "phone-dark-next-new");
+            // 群の見出しの［+］: その場所の #/new/p/<名前> を積み、その場所で始まる
+            await page.goBack();
+            await settled(page);
+            await page.locator('.n-tp-add[aria-label="blog で話題を始める"]').click();
+            await settled(page);
+            const fromGroup = await newNow(page);
+            if ((await lookOf(page)).hash !== "#/new/p/blog" || fromGroup.place !== "p:blog") problems.push(`群の［+］: ${(await lookOf(page)).hash}・場所 ${String(fromGroup.place)}`);
           } finally {
             await off();
             await offTopics();

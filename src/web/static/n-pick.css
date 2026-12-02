@@ -127,3 +127,12 @@
 .n-pick-input:checked + .n-pick-face .n-pick-note {
   color: var(--ground);
 }
+
+/* 組ごと押せない間（話題を始めるを送っている間）: 札は今の形のまま、押せる見た目をやめる */
+.n-picks:disabled .n-pick-face {
+  cursor: default;
+}
+
+.n-picks:disabled .n-pick:active .n-pick-face {
+  transform: none;
+}

@@ -25,9 +25,10 @@
 // 話題のタブの間は running も読む（右腕の札の作業中の印。今の画面の handRowModel と同じ）。
 // 「ほかのプロジェクト」の開閉は今の画面と同じ鍵で覚える。行は会話のタブで開いて履歴に積む（札と同じ）
 // あなたの番（§4.6 の N3a）: 一覧（topics）と既読から、番のカードと返事が来ている話題を描く（読む物は増やさない）。下のタブの数は番の数。［開く］は会話を開く口と同じ
-// 話題を始める（§4.6 の N2b）: 押して入る画面 #/new。開くたびに空の形（場所は General・一言は空・モデルは場所の既定）で始め、開いている間はモデルの一覧を読む。
-// 送っている間は［始める］が押せない。通ったら #/new をその会話に置き換えて会話のタブで開く（最初の一言が送れなかったら、その会話の下書きに戻して知らせ）。
-// だめなら文を残して理由を 1 行。閉じた・開き直した後に返った応答では画面を動かさない
+// 話題を始める（§4.6 の N2b）: 押して入る画面 #/new（群の見出しの［+］からは #/new/<場所>）。開くたびに番号を 1 増やし、空の形（場所は経路の場所か General・一言は空・モデルは場所の既定）で始め、
+// 開いている間はモデルの一覧を読む。送っている間は［始める］・一言・札が押せない。通ったら #/new をその会話に置き換えて会話のタブで開く（最初の一言が送れなかったら、その会話の下書きに戻して知らせ）。
+// だめなら文を残して理由を 1 行。応答は送った時の番号の #/new が出ている時だけ画面に反映する（今の画面の startSeq と同じ。打つ・選ぶでは替わらない）。
+// 閉じた・開き直した後に返った応答は、成功なら何もしない。失敗なら文を次に開いた時の一言に戻し、話題のタブに理由を 1 行（今の画面のトーストと同じ字）
 import { answerNote, cardKeys, cardsView, closeNote, emptyDraft, moveNote, permitNote, pickLabel, pickOther, questionPicks } from "./n-ask.js";
 import { BAND_HOLD_MS, bandOf } from "./n-band.js";
 import { OLDER_PX, PINCH_RECHECK_MS, PINCH_SLACK, canMarkRead, handChannel, keepTop, lastRowId, nearEnd, newBelow, viewFit } from "./n-calc.js";
@@ -125,8 +126,14 @@ export function createApp(env) {
     doneGroup: null,
     /** 話題のタブの「ほかのプロジェクト」を開いているか */
     othersOpen: keep.get(OTHERS_KEY) === "1",
-    /** 話題を始めるの形（{ place, text, model, error, field }。#/new が出ている間だけ。閉じたら null） */
+    /** 話題を始めるの形（{ seq, place, text, initial, model, error, field }。#/new が出ている間だけ。閉じたら null。initial は開いた時の一言） */
     start: null,
+    /** #/new に入るたびに 1 増える番号 */
+    startSeq: 0,
+    /** 閉じた後に失敗した送りの文（{ place, text, model }。次に #/new を開いた時の形に使って消す。無ければ null） */
+    startBack: null,
+    /** 閉じた後に失敗した時の、話題のタブの 1 行（次に #/new を開くまで。無ければ null） */
+    topicMsg: null,
   };
   /** 会話ごとの下書き（会話の id → 字。空は持たない）。覚えるのは今の画面と同じ鍵 */
   let drafts = readDrafts(keep.get(DRAFTS_KEY));
@@ -623,7 +630,13 @@ export function createApp(env) {
     // 話題を始めるの形は #/new に入った時に作り、出たら捨てる（出の動きの間は描き続ける）
     const onNew = S.route.kind === "push" && S.route.name === "new";
     if (!onNew) S.start = null;
-    else if (S.start === null) S.start = { place: START_GENERAL, text: "", model: null, error: null, field: null };
+    else if (S.start === null) {
+      const back = S.startBack;
+      S.startBack = null;
+      S.topicMsg = null;
+      const text = back ? back.text : "";
+      S.start = { seq: ++S.startSeq, place: S.route.id || (back ? back.place : START_GENERAL), text, initial: text, model: back ? back.model : null, error: null, field: null };
+    }
     env.draw({
       route: S.route,
       base: baseOf(S.next || S.route, S.under),
@@ -681,7 +694,7 @@ export function createApp(env) {
     const zone = st.status && typeof st.status.timeZone === "string" ? st.status.timeZone : null;
     const current = S.talkId !== null ? S.talkId : handChannel(st.topics);
     const view = topicsView({ topics: st.topics, seen: st.seen, done: st.topicsDone, open: S.doneGroup, q: S.topicQ, others: S.othersOpen, current, running: st.running, zone, now: clock.now() });
-    return { ...view, dev: !!(st.status && st.status.devMode === true) };
+    return { ...view, dev: !!(st.status && st.status.devMode === true), startNote: S.topicMsg };
   }
 
   // ===== 話題を始める =====
@@ -711,16 +724,19 @@ export function createApp(env) {
       return;
     }
     S.start = { ...form, error: null, field: null };
-    const mine = S.start;
+    const seq = form.seq;
+    const sent = { place: form.place, text: form.text, model: form.model };
+    // 送った時の開きのままか（閉じた・開き直したなら、画面の形に触らない）
+    const current = () => S.start !== null && S.start.seq === seq && startOpen();
     store.start(body).then(
       (data) => {
         const id = data && typeof data.channelId === "string" && /^\d{1,25}$/.test(data.channelId) ? data.channelId : null;
         if (id !== null && data.turn === "failed") {
-          drafts.set(id, mine.text);
+          drafts.set(id, sent.text);
           saveDraft(id);
           S.notes.set(id, START_TURN_FAILED);
         }
-        if (id === null || S.start !== mine || !startOpen()) {
+        if (id === null || !current()) {
           draw();
           return;
         }
@@ -729,11 +745,15 @@ export function createApp(env) {
         moveTo(next);
       },
       (err) => {
-        if (S.start !== mine || !startOpen()) {
+        const fail = startFailure(err);
+        if (!current()) {
+          if (fail !== null) {
+            S.startBack = sent;
+            S.topicMsg = fail.text;
+          }
           draw();
           return;
         }
-        const fail = startFailure(err);
         editStart(fail === null ? {} : { error: fail.text, field: fail.field });
       },
     );
@@ -890,10 +910,10 @@ export function createApp(env) {
     page.focusPush();
   }
 
-  function openPush(name) {
+  function openPush(name, id = null) {
     if (pushed()) return;
     const under = S.route;
-    const next = { kind: "push", name, id: null };
+    const next = { kind: "push", name, id };
     page.holdFocus();
     nav.push({ n: 1, under }, hashOf(next));
     S.under = under;
@@ -928,7 +948,11 @@ export function createApp(env) {
     },
     look: () => openPush("look"),
     /** 話題のタブの［話題を始める］ */
-    start: () => openPush("new"),
+    /** 話題のタブの［話題を始める］（place 無し）と群の見出しの［+］（place はその群の key。経路に書けない key なら place 無し） */
+    start(place) {
+      const id = typeof place === "string" && hashOf({ kind: "push", name: "new", id: place }) !== "" ? place : null;
+      openPush("new", id);
+    },
     /** 話題を始めるの場所・モデルを選んだ・一言を打った（打った時は描かない。理由の 1 行が出ていれば消して描く）・送る */
     startPlace(id) {
       if (typeof id === "string") editStart({ place: id });

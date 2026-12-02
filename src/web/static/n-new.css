@@ -126,3 +126,8 @@
   color: var(--mute);
   cursor: default;
 }
+
+/* 送っている間（disabled）は字を --mute に */
+.n-new-ta:disabled {
+  color: var(--mute);
+}

@@ -97,7 +97,7 @@ export function startBody(form, models) {
 }
 
 /**
- * 画面の形。topics・status は状態の物、models は modelsOf の結果（null ならモデルの段を出さない）、form = { place, text, model, error, field }、busy は送っている最中か。
+ * 画面の形。topics・status は状態の物、models は modelsOf の結果（null ならモデルの段を出さない）、form = { place, text, initial, model, error, field }（initial は開いた時の一言）、busy は送っている最中か。
  * 場所が候補に無ければ General。モデルは選んでいなければ場所の既定を選んだ形
  */
 export function startView({ topics, status, models, form, busy }) {
@@ -112,6 +112,7 @@ export function startView({ topics, status, models, form, busy }) {
     hint: startHint(place, status, places),
     models: models ? models.models.map((m) => ({ id: m.key, label: m.label, note: m.key === def ? PLACE_DEFAULT : "" })) : null,
     model,
+    initial: str(f.initial),
     count: draftCount(f.text),
     error: typeof f.error === "string" && f.error !== "" ? f.error : null,
     field: f.field === "text" ? "text" : null,

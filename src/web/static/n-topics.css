@@ -57,8 +57,52 @@
   transition: transform var(--d-fast) var(--eo);
 }
 
-.n-tp-start:active {
-  transform: scale(.97);
+@media (prefers-reduced-motion: no-preference) {
+  .n-tp-start:active {
+    transform: scale(.97);
+  }
+}
+
+/* 閉じた後に始められなかった理由（印の丸は --stop、字は --ink） */
+.n-tp-start-note {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s2);
+  max-width: var(--w-read);
+  margin: var(--s2) auto 0;
+  font-size: var(--t-s);
+  color: var(--ink);
+}
+
+.n-tp-start-note::before {
+  content: "";
+  flex: none;
+  width: var(--card-mk);
+  height: var(--card-mk);
+  border-radius: 50%;
+  background: var(--stop);
+}
+
+/* ［+］の在る見出し: 当たりは --hit のまま、上下は詰めて見出しの高さを替えない */
+.n-tp-h-add {
+  align-items: center;
+}
+
+.n-tp-add {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: var(--hit);
+  height: var(--hit);
+  margin: calc(var(--s3) * -1) calc(var(--s3) * -1) calc(var(--s3) * -1) auto;
+  border-radius: var(--r1);
+  color: var(--mute);
+  transition: background-color var(--d-fast), color var(--d-fast);
+}
+
+.n-tp-add:active {
+  background: var(--surface-2);
+  color: var(--ink);
 }
 
 .n-tp {

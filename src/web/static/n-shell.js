@@ -28,7 +28,7 @@ const ROOT = { plain: { class: "n-shell" }, typing: { class: "n-shell n-shell-ty
  * typing が真なら打っている間（§4.6 の N1b-3。タッチが主の端末で入力欄に焦点が在る間）で、下のタブを描かない。
  * on = { tab(id), look(), back(), gone(), theme(id), color(id), reopen(), open(id), hand(), older(), end(), scroll(box), input(id, text), send(id), key(id, k) → boolean,
  * live(), goLive(id), stop(id), cont(id)（§4.6 の N1c）, card(name, ...args)（§4.6 の N1d）, taskDone(id), taskReopen(id), remSkip(id), remAsk(id), remKeep(), remStop(id), taskMore()（§4.6 の N4a）, noteAct(id)（§4.6 の N4b）,
- * topicFind(text), topicDone(key), topicOthers()（§4.6 の N2a。行は open(id)・右腕は hand()・［設定］は look()）, start(), startPlace(id), startModel(id), startInput(text), startSubmit()（§4.6 の N2b） }
+ * topicFind(text), topicDone(key), topicOthers()（§4.6 の N2a。行は open(id)・右腕は hand()・［設定］は look()）, start(place?), startPlace(id), startModel(id), startInput(text), startSubmit()（§4.6 の N2b） }
  */
 export function Shell({ route, base, leaving, band, gate, pref, badges, talk, tasks, notices, topics, turn, start, typing, on }) {
   const h = on || {};
@@ -77,7 +77,7 @@ export function Shell({ route, base, leaving, band, gate, pref, badges, talk, ta
     done: (key) => call("topicDone", key),
     others: () => call("topicOthers"),
     look: () => call("look"),
-    start: () => call("start"),
+    start: (place) => call("start", place),
   };
   // 話題を始めるの口
   const startOn = {
