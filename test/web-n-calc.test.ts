@@ -825,8 +825,9 @@ test("n-calc: §2.6 pinStrip の場合の表（1〜7）", () => {
     { key: "pin:ch:9", kind: "pin", id: "ch:9", src: t9, turn: true, unread: false },
   ]);
   assert.deepEqual(keys(calc.pinStrip(view({ topics: { ...d, pins: ["9", "7"] } }), null)), ["hand:ch:100", "pin:ch:9", "pin:ch:7"]);
-  // 5 一覧に無い・右腕と同じ channelId は出さない（重なりも 1 つ）
-  assert.deepEqual(keys(calc.pinStrip(view({ topics: { ...d, pins: ["404", "100", "7", "7"] } }), null)), ["hand:ch:100", "pin:ch:7"]);
+  // 5 右腕と同じ channelId は出さない（重なりも 1 つ）。一覧に無い物は src: null で出す
+  assert.deepEqual(keys(calc.pinStrip(view({ topics: { ...d, pins: ["404", "100", "7", "7"] } }), null)), ["hand:ch:100", "pin:ch:404", "pin:ch:7"]);
+  assert.deepEqual(calc.pinStrip(view({ topics: { ...d, pins: ["404"] } }), "ch:404"), [r2[0], { key: "pin:ch:404", kind: "pin", id: "ch:404", src: null, turn: false, unread: false }]);
   // 上限は切らない
   const many = data({ topics: ["1", "2", "3", "4", "5", "6"].map((n) => topic("ch:" + n)), pins: ["1", "2", "3", "4", "5", "6"], pinMax: 4 });
   assert.equal(calc.pinStrip(view({ topics: many }), null).length, 6);
@@ -839,8 +840,8 @@ test("n-calc: §2.6 pinStrip の場合の表（1〜7）", () => {
   for (const openId of [null, undefined, "", "ch:100", "ch:7", "ch:9", "cc:abc"]) {
     assert.deepEqual(keys(calc.pinStrip(view({ topics: d }), openId)), ["hand:ch:100", "pin:ch:7", "pin:ch:9"], String(openId));
   }
-  // 留めたが一覧に無い話題を開いていても仮の項目にしない
-  assert.deepEqual(keys(calc.pinStrip(view({ topics: { ...d, pins: ["7", "404"] } }), "ch:404")), ["hand:ch:100", "pin:ch:7"]);
+  // 留めたが一覧に無い話題を開いている: 留めた札が出て、仮の項目は足さない
+  assert.deepEqual(keys(calc.pinStrip(view({ topics: { ...d, pins: ["7", "404"] } }), "ch:404")), ["hand:ch:100", "pin:ch:7", "pin:ch:404"]);
 });
 
 // ===== レビューの後に足した場合（実装を壊しても落ちなかった所。古いファイルを消す段 Z の後も残る決めた答え） =====
