@@ -11,6 +11,8 @@ const PLAIN_TABS = MAIN.filter((tab) => tab !== "talk");
 const PLAIN_PUSHES = ["new", "look"];
 /** 話題を始めるに渡すプロジェクトの名前（群の key の p: の後ろ。app/topics.ts の TOPIC_GROUP_PATTERN と同じ） */
 const PROJECT = /^[A-Za-z0-9_-]{1,64}$/;
+/** 取り込みの端末のセッションの id（cc/agents.ts の isUuid と同じ形。ほかの字は今の殻へ） */
+const SESSION = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** 今の殻（古い画面）の入口。新しい入口から古い画面へ送る道は、どれもここから組む（入れ替え S で "/static/v3.html" に替える） */
 export const OLD_SHELL = "/";
@@ -19,7 +21,7 @@ export const OLD_SHELL = "/";
 export const oldHref = (hash) => OLD_SHELL + (typeof hash === "string" ? hash : "");
 
 /** 押して入る画面の題 */
-export const PUSH_TITLE = Object.freeze({ new: "話題を始める", look: "設定", place: "場所を替える" });
+export const PUSH_TITLE = Object.freeze({ new: "話題を始める", look: "設定", place: "場所を替える", take: "取り込み" });
 
 const LEGACY = Object.freeze({ kind: "legacy" });
 const tab = (name, id) => ({ kind: "tab", tab: name, id });
@@ -52,6 +54,8 @@ export function parseRoute(hash) {
     if (parts.length === 4 && parts[2] === "p" && PROJECT.test(parts[3])) return push("new", "p:" + parts[3]);
     return LEGACY;
   }
+  // 取り込み（§4.6 の N2d。今の殻の cc: の行と同じ #/cc/<セッションの id>）
+  if (parts[1] === "cc") return parts.length === 3 && SESSION.test(parts[2]) ? push("take", parts[2]) : LEGACY;
   if (parts[1] !== "ch" || !ID.test(parts[2])) return LEGACY;
   if (parts.length === 3) return tab("talk", parts[2]);
   if (parts.length === 4 && parts[3] === "place") return push("place", parts[2]);
@@ -75,17 +79,22 @@ export function hashOf(route) {
     if (PLAIN_PUSHES.includes(route.name) && route.id === null) return "#/" + route.name;
     if (route.name === "new" && newPlace(route.id) !== null) return "#/new/" + route.id.replace(":", "/");
     if (route.name === "place" && typeof route.id === "string" && ID.test(route.id)) return "#/ch/" + route.id + "/place";
+    if (route.name === "take" && typeof route.id === "string" && SESSION.test(route.id)) return "#/cc/" + route.id;
   }
   return "";
 }
 
+/** 端末のセッション（一覧の cc: の行の id の後ろ）の行き先: 形の合う id はこの入口の取り込み、ほかは今の殻の同じ道 */
+export const takeHref = (sessionId) => hashOf(push("take", sessionId)) || oldHref("#/cc/" + encodeURIComponent(String(sessionId)));
+
 /**
  * 画面の下に在るタブの経路。タブならそれ自身。押して入る画面なら、入る前のタブ（under。正しいタブの経路の時だけ）。
- * under が無い（直に開いた）時は、場所を替える画面ならその会話、ほかは会話（id 無し）
+ * under が無い（直に開いた）時は、場所を替える画面ならその会話、取り込みは話題のタブ（入口の行が在るタブ）、ほかは会話（id 無し）
  */
 export function baseOf(route, under) {
   if (isTab(route)) return route;
   if (isTab(under)) return under;
   if (route && route.kind === "push" && route.name === "place" && typeof route.id === "string" && ID.test(route.id)) return tab("talk", route.id);
+  if (route && route.kind === "push" && route.name === "take") return tab("topics", null);
   return tab("talk", null);
 }

@@ -1,6 +1,6 @@
 // 新しい入口のあなたの番のタブの面（docs/plan/web-ui-home.md §4.6 の N3a）: n-turn.js の turnView が作った表を描く。props だけで描く（状態を持たない）。
 // 頭に番の数、番のカード（種類 · 場所 · 待ち始め、題、1 行の要約、［開く］。一番上の 1 枚だけ強い色）、その下に「返事が来ている」の節（番が 0 件ならこれが主役）。
-// ［開く］と返事の行は on.open(channelId)。cc: の話題は今の殻へのリンク。
+// ［開く］と返事の行は on.open(channelId)。cc: の話題は取り込み（#/cc/<id>）へのリンク。
 // その場で答える（§4.6 の N3b）: answer の在るカードは、1 行の要約の代わりに会話の中のカードの中身とボタン（n-card.js の CardBody）を出し、押す・選ぶは on.card(channelId, name, ...args)。
 // 通らなかった時の 1 行（note）はボタンの下。答えるボタンの在るカードの［開く］は控えめの地（答えるボタンの主より弱く）。中身の無い番は［開く］だけ
 import { html } from "./c-lib.js";
@@ -14,7 +14,7 @@ const KD = { plain: { class: "n-turn-kd" }, stop: { class: "n-turn-kd n-turn-sto
 const OPEN = { btn: { class: "n-rem-btn n-turn-open" }, quiet: { class: "n-rem-btn n-turn-open n-turn-open-q" }, row: { class: "n-reply" } };
 const SEP = " · ";
 
-/** 開く口（ch: はボタン、cc: は今の殻へのリンク、どちらでもなければ出さない） */
+/** 開く口（ch: はボタン、cc: は取り込みへのリンク、どちらでもなければ出さない） */
 function opener(r, call, cls, label, children) {
   if (r.href !== null) return html`<a class=${cls} href=${r.href} aria-label=${label}>${children}</a>`;
   if (r.id !== null) return html`<button type="button" class=${cls} aria-label=${label} onClick=${() => call("open", r.id)}>${children}</button>`;

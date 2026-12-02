@@ -5,7 +5,7 @@
 // 状態の語は c-list.js の TURN_LABEL・STOPPED_LABEL、済みは群ごとに 1 つだけ開いて ?done= で読む（新しい DONE_MAX 件まで）、「ほかのプロジェクト」の開閉は今の画面と同じ鍵で覚える。
 // 右腕の札の作業中は handRowModel と同じく実行中のターンで見る（running）
 import { isUnread, rowMark } from "./n-calc.js";
-import { oldHref } from "./n-route.js";
+import { takeHref } from "./n-route.js";
 import { stamp } from "./n-time.js";
 
 /** 待機に出す数（案 D の見本と同じ） */
@@ -67,7 +67,7 @@ function stateOf(topic, seen) {
 
 /**
  * 話題の 1 行。place は場所の名前を添える時の名前（群の中の行は null）。
- * 返す: { key, id（ch: の行はチャンネル、ほかは null）, href（cc: の行の古い画面の道。ほかは null）, title, mark, sub, unread, done, pin, hand, current }
+ * 返す: { key, id（ch: の行はチャンネル、ほかは null）, href（cc: の行の取り込みの道。n-route.js の takeHref。ほかは null）, title, mark, sub, unread, done, pin, hand, current }
  */
 function topicRow(t, place, ctx) {
   const s = stateOf(t, ctx.seen);
@@ -78,7 +78,7 @@ function topicRow(t, place, ctx) {
   return {
     key: str(t.id),
     id: channelId,
-    href: channelId === null && typeof t.id === "string" && t.id.startsWith("cc:") ? oldHref("#/cc/" + encodeURIComponent(t.id.slice(3))) : null,
+    href: channelId === null && typeof t.id === "string" && t.id.startsWith("cc:") ? takeHref(t.id.slice(3)) : null,
     title: str(t.title),
     mark: s.mark,
     sub: [place === null ? "" : place, s.word === null ? time : s.word, tag].filter((x) => x !== "").join(SEP),

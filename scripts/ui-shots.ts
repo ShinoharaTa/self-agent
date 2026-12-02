@@ -235,6 +235,8 @@ const NEXT_SHOTS: readonly string[] = [
   "phone-dark-next-topics", "phone-dark-next-topics-find", "phone-dark-next-topics-done", "phone-light-next-topics",
   // 話題を始める（§4.6 の N2b）
   "phone-dark-next-new", "phone-dark-next-new-typing", "phone-dark-next-new-model", "phone-dark-next-new-error", "phone-light-next-new",
+  // 取り込み（§4.6 の N2d）: 一覧の行・下見・確かめ・失敗・明るい断り
+  "phone-dark-next-take-list", "phone-dark-next-take", "phone-dark-next-take-confirm", "phone-dark-next-take-fail", "phone-light-next-take",
   // 会話の中のカード（§4.6 の N1d）: 種類ごとに明暗 1 組
   ...(["dark", "light"] as const).flatMap((theme) => ["permission", "question", "close", "move", "stop"].map((kind) => `phone-${theme}-next-card-${kind}`)),
 ];
@@ -9562,6 +9564,179 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
           } finally {
             await off();
             await offTopics();
+          }
+          finish(label, from, problems);
+        });
+      } finally {
+        await ctx.close();
+      }
+    }
+
+    // 取り込み（§4.6 の N2d）: 話題の一覧に端末のセッションの行（形の合う id）を 1 つ足し、取り込みの 4 つの口（判定・確かめ・進める・やめる）は作り物。
+    // 暗: 行から開く → 下見 → 確かめ → 進めて 409（字が残る）→ もう一度で出来た話題の会話に置き換わる。明: 直に開いて断り（実行中）
+    const TK_SID = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    const TK_ROW = tpTopic(`cc:${TK_SID}`, "CSV の読み込みを速くする", "p:kakeibo-app", { origin: "cc", sessionId: TK_SID, place: { dir: "kakeibo-app" }, activityAt: TP_AT(29, 1) });
+    const TK_READY = { takeable: true, state: "idle", reason: null, text: null, title: "CSV の読み込みを速くする", project: "kakeibo-app", activityAt: TP_AT(29, 1), rcUrl: "https://claude.ai/code/session_shots", last: null };
+    const TK_ASK = "「CSV の読み込みを速くする」（kakeibo-app）を取り込みます。端末の Claude Code は終了し、続きは新しいチャンネルで self-agent が引き継ぎます。許可のモードは acceptEdits になります（端末: auto）。モデルは self-agent の設定のものになります。";
+    const TK_FAIL = "10 秒待っても端末の Claude Code が終わりませんでした。取り込みはやめました。後から終わったら、もう一度取り込んでください";
+    type TkReply = { status: number; json: unknown };
+    async function fakeTake(page: Page, o: { check: TkReply; confirm: TkReply; posts: string[] }): Promise<() => Promise<void>> {
+      const topics = async (route: Route): Promise<void> => {
+        if (route.request().method() !== "GET") {
+          await route.fallback();
+          return;
+        }
+        const response = await route.fetch();
+        const json = (await response.json()) as Record<string, unknown>;
+        await route.fulfill({ response, json: { ...json, groups: TP_GROUPS, topics: [...TP_TOPICS, TK_ROW], cc: { enabled: true, stale: false, unreadable: false } } });
+      };
+      const check = async (route: Route): Promise<void> => {
+        if (route.request().method() === "GET") {
+          await route.fulfill({ status: o.check.status, json: o.check.json });
+          return;
+        }
+        o.posts.push("propose");
+        await route.fulfill({ status: 201, json: { id: 41, text: TK_ASK } });
+      };
+      const confirm = async (route: Route): Promise<void> => {
+        o.posts.push("confirm");
+        await route.fulfill({ status: o.confirm.status, json: o.confirm.json });
+      };
+      const cancel = async (route: Route): Promise<void> => {
+        o.posts.push("cancel");
+        await route.fulfill({ status: 200, json: { ok: true } });
+      };
+      const at = (url: URL): boolean => url.pathname === "/api/topics";
+      await page.route(at, topics);
+      await page.route("**/api/cc/sessions/*/takeover", check);
+      await page.route("**/api/cc/takeovers/*/confirm", confirm);
+      await page.route("**/api/cc/takeovers/*/cancel", cancel);
+      return async () => {
+        await page.unroute(at, topics);
+        await page.unroute("**/api/cc/sessions/*/takeover", check);
+        await page.unroute("**/api/cc/takeovers/*/confirm", confirm);
+        await page.unroute("**/api/cc/takeovers/*/cancel", cancel);
+      };
+    }
+    /** 取り込みの今（題・札の字・下の文・確かめ・［取り込む］・リンク・当たり・箱の幅） */
+    const takeNow = (page: Page) =>
+      page.evaluate(() => {
+        const push = document.querySelector(".n-push");
+        const body = push?.querySelector(".n-view-body") ?? null;
+        const hits = [...(push?.querySelectorAll(".n-new-go, .n-back, .n-card-btn, .n-take-link") ?? [])].map((e) => {
+          const r = e.getBoundingClientRect();
+          return { what: (e.textContent ?? "").trim().slice(0, 12) || e.className, width: r.width, height: r.height };
+        });
+        const go = push?.querySelector(".n-new-go") as HTMLButtonElement | null;
+        return {
+          title: push?.querySelector(".n-view-title")?.textContent ?? null,
+          card: push?.querySelector(".n-take > .n-card")?.textContent ?? null,
+          note: push?.querySelector(".n-take > .n-new-err, .n-take > .n-card-sub")?.textContent ?? null,
+          confirm: push?.querySelector(".n-take .n-card-strong")?.textContent ?? null,
+          go: go ? { text: go.textContent ?? "", disabled: go.disabled } : null,
+          links: [...(push?.querySelectorAll(".n-take-link") ?? [])].map((e) => e.getAttribute("href")),
+          hits,
+          body: body ? { scrollWidth: body.scrollWidth, clientWidth: body.clientWidth } : null,
+        };
+      });
+    type TakeNow = Awaited<ReturnType<typeof takeNow>>;
+    const takeProblems = (n: TakeNow, where: string): string[] => [
+      ...(n.title === "取り込み" ? [] : [`${where}: 題が ${String(n.title)}`]),
+      ...(n.body === null || n.body.scrollWidth > n.body.clientWidth ? [`d ${where}: 取り込みの箱が横にはみ出す（${JSON.stringify(n.body)}）`] : []),
+      ...n.hits.filter((r) => r.height < HIT_MIN.phone).map((r) => `${where}: ${r.what} の当たりが ${Math.round(r.width)}×${Math.round(r.height)}`),
+    ];
+    const takeNames = ["phone-dark-next-take-list", "phone-dark-next-take", "phone-dark-next-take-confirm", "phone-dark-next-take-fail"];
+    if (takeNames.some(wanted)) {
+      const label = "next-phone-dark-take";
+      const { ctx, page } = await contextFor("phone", "dark", label);
+      try {
+        await step("next-take", takeNames, async () => {
+          const from = logLines.length;
+          const problems: string[] = [];
+          const posts: string[] = [];
+          const reply = { check: { status: 200, json: TK_READY as unknown }, confirm: { status: 409, json: { error: "not_exited", text: TK_FAIL } as unknown }, posts };
+          const off = await fakeTake(page, reply);
+          try {
+            // 一覧: 端末のセッションの行は #/cc/<id> のリンク
+            await open(page, "#/topics");
+            const row = page.locator(`.n-tp-row[data-k="cc:${TK_SID}"]`);
+            if ((await row.getAttribute("href")) !== `#/cc/${TK_SID}`) problems.push(`一覧: 行の行き先が ${String(await row.getAttribute("href"))}`);
+            await row.scrollIntoViewIfNeeded();
+            await blurAll(page);
+            if (problems.length === 0) await shot(page, "phone-dark-next-take-list");
+            // 下見: 行を押すと #/cc/<id> を積み、判定を読んで［取り込む］が押せる
+            const start = await lookOf(page);
+            await row.click();
+            await settled(page);
+            const opened = await lookOf(page);
+            if (opened.hash !== `#/cc/${TK_SID}` || opened.history !== start.history + 1 || opened.dialogs !== 1) problems.push(`行を押す: ${opened.hash}・履歴 ${start.history} → ${opened.history}・dialog ${opened.dialogs}`);
+            const ready = await takeNow(page);
+            problems.push(...takeProblems(ready, "下見"));
+            if (!ready.card?.includes("CSV の読み込みを速くする") || !ready.card.includes("kakeibo-app") || !ready.card.includes("待機")) problems.push(`下見: 札が ${String(ready.card)}`);
+            if (ready.go === null || ready.go.text !== "取り込む" || ready.go.disabled) problems.push(`下見: ［取り込む］が ${JSON.stringify(ready.go)}`);
+            if (ready.links.join(",") !== `/#/cc/${TK_SID},https://claude.ai/code/session_shots`) problems.push(`下見: リンクが ${ready.links.join(",")}`);
+            await blurAll(page);
+            if (problems.length === 0) await shot(page, "phone-dark-next-take");
+            // 確かめ: 確かめの 1 枚が出て、下の［取り込む］は押せない
+            await page.locator(".n-new-go").click();
+            await settled(page);
+            const asking = await takeNow(page);
+            problems.push(...takeProblems(asking, "確かめ"));
+            if (!asking.confirm?.includes("取り込みますか") || !asking.confirm.includes("acceptEdits") || asking.go?.disabled !== true) problems.push(`確かめ: ${String(asking.confirm)}・［取り込む］${JSON.stringify(asking.go)}`);
+            await page.locator(".n-take .n-card-strong").scrollIntoViewIfNeeded();
+            await blurAll(page);
+            if (problems.length === 0) await shot(page, "phone-dark-next-take-confirm");
+            // 失敗: 409 の字が下の文に残り、また押せる
+            await page.locator(".n-take .n-card-btn-p").click();
+            await settled(page);
+            const failed = await takeNow(page);
+            problems.push(...takeProblems(failed, "失敗"));
+            if (failed.note !== TK_FAIL || failed.confirm !== null || failed.go?.disabled !== false || (await lookOf(page)).hash !== `#/cc/${TK_SID}`) problems.push(`失敗: 文 ${String(failed.note)}・確かめ ${String(failed.confirm)}・［取り込む］${JSON.stringify(failed.go)}`);
+            await blurAll(page);
+            if (problems.length === 0) await shot(page, "phone-dark-next-take-fail");
+            // 通る: #/cc/<id> を出来た話題の会話に置き換え（履歴は増えない）、会話のタブ
+            reply.confirm = { status: 200, json: { ok: true, id: `ch:${T.g3}`, text: "取り込みました" } };
+            await page.locator(".n-new-go").click();
+            await settled(page);
+            await page.locator(".n-take .n-card-btn-p").click();
+            await page.waitForSelector('[role="dialog"]', { state: "detached" });
+            await settled(page);
+            const done = await lookOf(page);
+            if (done.hash !== `#/ch/${T.g3}` || done.history !== opened.history || done.dialogs !== 0) problems.push(`通る: ${done.hash}・履歴 ${opened.history} → ${done.history}・dialog ${done.dialogs}`);
+            if (posts.join(",") !== "propose,confirm,propose,confirm") problems.push(`送った物が ${posts.join(",")}`);
+          } finally {
+            await off();
+          }
+          // 作り物の 409 の、要求の記録と console に出る物だけを外す
+          const expected = [`[${label}] HTTP 409 POST /api/cc/takeovers/41/confirm`, `[${label}] console.error: Failed to load resource: the server responded with a status of 409 (Conflict)`];
+          const rest = logLines.slice(from).filter((line) => !expected.includes(line));
+          if (logLines.length - from - rest.length !== 2) problems.push(`409 の記録が ${logLines.length - from - rest.length} 行（2 行のはず）`);
+          logLines.splice(from, logLines.length - from, ...rest);
+          finish(label, from, problems);
+        });
+      } finally {
+        await ctx.close();
+      }
+    }
+    if (wanted("phone-light-next-take")) {
+      const label = "next-phone-light-take";
+      const { ctx, page } = await contextFor("phone", "light", label);
+      try {
+        await step("next-take-light", ["phone-light-next-take"], async () => {
+          const from = logLines.length;
+          const problems: string[] = [];
+          const busy = { ...TK_READY, takeable: false, state: "running", reason: "busy", text: "実行中です。終わると取り込めます" };
+          const off = await fakeTake(page, { check: { status: 200, json: busy }, confirm: { status: 200, json: {} }, posts: [] });
+          try {
+            await open(page, `#/cc/${TK_SID}`);
+            const look = await lookOf(page);
+            const n = await takeNow(page);
+            problems.push(...metaProblems(look, "light"), ...takeProblems(n, "明るい断り"));
+            if (n.note !== "実行中です。終わると取り込めます" || n.go?.disabled !== true || !n.card?.includes("実行中")) problems.push(`明るい断り: 文 ${String(n.note)}・［取り込む］${JSON.stringify(n.go)}`);
+            await blurAll(page);
+            if (problems.length === 0) await shot(page, "phone-light-next-take");
+          } finally {
+            await off();
           }
           finish(label, from, problems);
         });

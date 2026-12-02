@@ -30,15 +30,18 @@
 // だめなら文を残して理由を 1 行。応答は送った時の番号の #/new が出ている時だけ画面に反映する（今の画面の startSeq と同じ。打つ・選ぶでは替わらない）。
 // 閉じた・開き直した後に返った応答は、成功なら何もしない。失敗なら文を次に開いた時の一言に戻し、話題のタブに理由を 1 行（今の画面のトーストと同じ字）
 // その場で答える（§4.6 の N3b）: 番のカードの中の 許可・質問・締めの確認・付け替えの提案 は n-turn-ask.js（送り方は会話の中のカードと同じ）
+// 取り込み（§4.6 の N2d）: 押して入る画面 #/cc/<セッションの id>（話題のタブ・あなたの番の cc: の行から）。状態は n-take.js の createTake が持ち、開いた・閉じた（出の始まり）を routed で伝える。
+// 済んだ時に画面が出ていれば、#/cc/<id> を出来た話題の会話に置き換えて開く。離れている間の済んだ・失敗は、話題のタブに 1 行（今の画面のトーストと同じ字）
 import { answerNote, cardKeys, cardsView, closeNote, emptyDraft, moveNote, permitNote, pickLabel, pickOther, questionPicks } from "./n-ask.js";
 import { BAND_HOLD_MS, bandOf } from "./n-band.js";
 import { OLDER_PX, PINCH_RECHECK_MS, PINCH_SLACK, canMarkRead, handChannel, keepTop, lastRowId, nearEnd, newBelow, viewFit } from "./n-calc.js";
 import { contNote, liveTitle, liveView, pruneStopping, runOf, stopNote, tailView } from "./n-live.js";
 import { NOTICES_SEEN_KEY, actNote, actResult, nextSeen, noticesView } from "./n-notice.js";
 import { COLOR_KEY, THEME_KEY, colorOf, rootAttrs, themeOf } from "./n-pref.js";
-import { baseOf, hashOf, parseRoute } from "./n-route.js";
+import { baseOf, hashOf, oldHref, parseRoute } from "./n-route.js";
 import { DRAFTS_KEY, composeView, draftCount, readDrafts, restoreDraft, sendGate, sendKey, sendNote, writeDrafts } from "./n-send.js";
 import { START_EMPTY, START_GENERAL, START_TURN_FAILED, modelsOf, startBody, startFailure, startView } from "./n-start.js";
+import { activityText, createTake, takeDoneText, takePlace, takeView } from "./n-take.js";
 import { talkView } from "./n-talk.js";
 import { DONE_MORE, DONE_SHOWN, RESULT_MS, doneText, placeOf, skipText, stopText, taskNote, tasksView } from "./n-task.js";
 import { zoned } from "./n-time.js";
@@ -176,6 +179,21 @@ export function createApp(env) {
   let runAt = clock.now();
   /** 経過を進める描き直しの予約（生きているのは 1 つだけ） */
   let tickTimer = null;
+
+  // 取り込み（§4.6 の N2d）。離れている間の知らせは、話題のタブの 1 行
+  const take = createTake({
+    store,
+    clock,
+    changed: () => draw(),
+    shown: (id) => takeOpen() && S.route.id === id,
+    done: takeDone,
+    away(text) {
+      S.topicMsg = text;
+      draw();
+    },
+  });
+  /** 開いていると伝えた取り込みのセッションの id（無ければ null） */
+  let takeShown = null;
 
   /** タスクのために読む種類（いつも・タスクのタブが下に在る間） */
   const TASKS_ALWAYS = ["today", "tasks"];
@@ -603,6 +621,7 @@ export function createApp(env) {
   /** 経路が変わった後: 会話を合わせて描き、タブの上で会話が替わったら題へ焦点 */
   function routed() {
     const moved = sync();
+    syncTake();
     draw();
     if (moved) page.focusTitle();
   }
@@ -676,6 +695,7 @@ export function createApp(env) {
       topics: topicsBase ? topicsOf(st) : null,
       turn: baseOf(S.next || S.route, S.under).tab === "turn" ? turn : null,
       start: S.start === null ? null : startView({ topics: st.topics, status: st.status, models: modelsOf(st.models), form: S.start, busy: !!st.pending.start }),
+      take: takeOf(st),
       typing: S.typing,
       on,
     });
@@ -784,6 +804,49 @@ export function createApp(env) {
         editStart(fail === null ? {} : { error: fail.text, field: fail.field });
       },
     );
+    draw();
+  }
+
+  // ===== 取り込み =====
+
+  /** #/cc/<id> が出ていて、出の最中でない */
+  function takeOpen() {
+    return S.route.kind === "push" && S.route.name === "take" && S.next === null;
+  }
+
+  /** 開いた・閉じた（出の始まり）を伝える。開いた時は話題のタブの 1 行を消す */
+  function syncTake() {
+    const id = takeOpen() ? S.route.id : null;
+    if (id === takeShown) return;
+    const prev = takeShown;
+    takeShown = id;
+    if (prev !== null) take.close(prev);
+    if (id !== null) {
+      S.topicMsg = null;
+      take.open(id);
+    }
+  }
+
+  /** 取り込みの形（#/cc/<id> の間だけ。出の動きの間も描き続ける）。行は cc: の行か、同じセッションの Claude Code のチャンネルの行 */
+  function takeOf(st) {
+    if (S.route.kind !== "push" || S.route.name !== "take") return null;
+    const id = S.route.id;
+    const list = st.topics && Array.isArray(st.topics.topics) ? st.topics.topics.filter((t) => t !== null && typeof t === "object") : [];
+    const row = list.find((t) => t.id === "cc:" + id) || list.find((t) => t.origin === "cc" && t.sessionId === id) || null;
+    const zone = st.status && typeof st.status.timeZone === "string" ? st.status.timeZone : null;
+    const at = row !== null && typeof row.activityAt === "string" && row.activityAt !== "" ? row.activityAt : take.checkAt(id);
+    return takeView(take.raw(id, row, row === null ? null : takePlace(row, null), at === null ? null : activityText(at, zone), oldHref("#/cc/" + id)));
+  }
+
+  /** 済んだ: 画面が出ていれば出来た話題の会話に置き換えて開く。離れていた・行き先が返らない時は話題のタブに 1 行 */
+  function takeDone(sessionId, channelId, title) {
+    if (channelId !== null && takeOpen() && S.route.id === sessionId) {
+      const next = parseRoute("#/ch/" + channelId);
+      nav.replace(null, hashOf(next));
+      moveTo(next);
+      return;
+    }
+    S.topicMsg = takeDoneText(title);
     draw();
   }
 
@@ -994,6 +1057,19 @@ export function createApp(env) {
       if (was.field === "text" || JSON.stringify(draftCount(was.text)) !== JSON.stringify(draftCount(text))) draw();
     },
     startSubmit: submitStart,
+    /** 取り込み: 下の［取り込む］（確かめを作る）・確かめの［取り込む］［やめる］・［確かめ直す］ */
+    takeGo() {
+      if (takeOpen()) take.take(S.route.id);
+    },
+    takeOk() {
+      if (takeOpen()) take.confirm(S.route.id);
+    },
+    takeNo() {
+      if (takeOpen()) take.cancel(S.route.id);
+    },
+    takeRecheck() {
+      if (takeOpen()) take.recheck(S.route.id);
+    },
     back: closePush,
     gone: finishLeave,
     theme: (id) => setPref(THEME_KEY, id),
@@ -1281,6 +1357,7 @@ export function createApp(env) {
     if (S.route.kind === "push" && marked()) S.under = nav.mark().under || null;
     applyPref();
     sync();
+    syncTake();
     draw();
     focusPush();
 
