@@ -355,7 +355,7 @@ export function createHandler(deps: HandlerDeps): Handler {
   };
   /**
    * 利用枠待ちの行の、やり直しで WebFetch に渡す URL（key は channelId。プロセス内。右腕・GitHub からの依頼は空）。
-   * 再起動で消えたら、retryLimited は依頼の本文の URL を使う
+   * 再起動で消えたら出どころが分からないので空（右腕・GitHub の依頼の URL を取らせない）
    */
   const retryUrls = new Map<string, string[]>();
   /** [もう一度送る] で送り直す依頼。自動のやり直しのターンなら、元の依頼の本文を owner の発言として送る（回数・「（自動の送信）」を持ち越さない） */
@@ -660,13 +660,13 @@ export function createHandler(deps: HandlerDeps): Handler {
       return { auto: false, reason };
     }
     const waiting = store.get(channelId);
-    // WebFetch で取得できる URL はメモリに持つ（まとめる時は和集合。再起動の後の行は retryLimited が依頼の本文から作る）
+    // WebFetch で取得できる URL はメモリに持つ（まとめる時は和集合。再起動の前の行の分は空）
     const urls = request.allowedUrls ?? extractUrls(request.content);
     const kept = retryUrls.get(channelId);
     retryUrls.set(
       channelId,
       request.retry === undefined && waiting !== undefined
-        ? [...new Set([...(kept ?? extractUrls(waiting.requestText)), ...urls])]
+        ? [...new Set([...(kept ?? []), ...urls])]
         : [...urls],
     );
     const base =
@@ -841,8 +841,8 @@ export function createHandler(deps: HandlerDeps): Handler {
       if (running.has(row.channelId) || queued.has(row.channelId) || queue.has(row.channelId)) return { result: "busy" };
       const taken = store.take(row.channelId, limitRetryFloor(at));
       if (taken === undefined) return { result: "gone" };
-      // メモリに無い（再起動の後）なら依頼の本文の URL
-      const allowedUrls = retryUrls.get(taken.channelId) ?? extractUrls(taken.requestText);
+      // メモリに無い（再起動の後）なら出どころが分からないので空
+      const allowedUrls = retryUrls.get(taken.channelId) ?? [];
       retryUrls.delete(taken.channelId);
       const done = submit({
         guildId: taken.guildId,

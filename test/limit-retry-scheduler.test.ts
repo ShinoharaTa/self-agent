@@ -560,7 +560,7 @@ test("諦めた後の［もう一度送る］: 元の依頼を owner の発言�
   assert.ok(texts(env.gateway).at(-1)!.startsWith("利用枠の上限で止まりました。"));
 });
 
-test("WebFetch の許可: 発言の URL はやり直しにも渡し（まとめる時は和集合）、右腕からの依頼は空。再起動の後は依頼の本文の URL", async (t) => {
+test("WebFetch の許可: 発言の URL はやり直しにも渡し（まとめる時は和集合）、右腕からの依頼は空。再起動の後は空（出どころが分からない）", async (t) => {
   const reset = new Date(NOW.getTime() + HOUR);
   const env = setup(t, [limited(reset), limited(reset), ok("見ました"), limited(reset), ok("見ました")]);
   await env.handler.handleMessage(message("inbox-1", "https://a.example/x を見て"));
@@ -583,7 +583,7 @@ test("WebFetch の許可: 発言の URL はやり直しにも渡し（まとめ�
   restarted.limitRetries.put({ ...row, channelId: "inbox-1", requestText: "https://d.example/w を見て", dueAt: NOW });
   restarted.clock.now = new Date(NOW.getTime() + 3 * HOUR);
   await restarted.tick();
-  assert.deepEqual(restarted.runner.inputs.at(-1)!.allowedUrls, ["https://d.example/w"]);
+  assert.deepEqual(restarted.runner.inputs.at(-1)!.allowedUrls, []);
 });
 
 test("持ち主の Bot がまだ繋がっていなければ放たない（行は残す）", async (t) => {
