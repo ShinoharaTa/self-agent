@@ -10,6 +10,7 @@ import {
   toModal,
   toModalInteraction,
   toPayload,
+  toReplyPayload,
   toSelectInteraction,
 } from "../src/discord/convert.ts";
 
@@ -194,6 +195,20 @@ test("toPayload: 通知は返信先だけ。components を省略したらキー�
     content: "x",
     allowedMentions: { parse: [], repliedUser: true },
     components: [{ type: 1, components: [{ type: 2, customId: "a:b", label: "B", style: 2, disabled: false }] }],
+  });
+});
+
+test("toReplyPayload: 返信先が消えていても投稿する。返信先の人は pingReply のときだけ鳴らす（失敗の返事は今までの send の返信と同じく鳴らす）", () => {
+  assert.deepEqual(json(toReplyPayload({ text: "確認", replyToId: "m-1" })), {
+    content: "確認",
+    allowedMentions: { parse: [], repliedUser: false },
+    reply: { messageReference: "m-1", failIfNotExists: false },
+  });
+  assert.deepEqual(json(toReplyPayload({ text: "失敗", replyToId: "m-1", pingReply: true, components: [] })), {
+    content: "失敗",
+    allowedMentions: { parse: [], repliedUser: true },
+    components: [],
+    reply: { messageReference: "m-1", failIfNotExists: false },
   });
 });
 
