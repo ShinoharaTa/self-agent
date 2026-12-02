@@ -7,7 +7,7 @@ import { expand, find, textOf, type El } from "./helpers/vnode.ts";
 type Obj = Record<string, any>;
 // 素の JS で型が無いので、URL を変数にして型の解決を避ける（test/web-vendor.test.ts と同じ）
 const load = async (name: string): Promise<Obj> => (await import(new URL(`../src/web/static/${name}`, import.meta.url).href)) as Obj;
-const { QUEUED_TEXT, clockText, runElapsed, nowText, runOf, liveView, tailView, pruneStopping, stopNote, contNote } = await load("n-live.js");
+const { QUEUED_TEXT, clockText, runElapsed, nowText, runOf, liveView, tailView, pruneStopping, stopNote, contNote, resendNote } = await load("n-live.js");
 const { Conv } = (await load("n-conv.js")) as { Conv(props: Obj): unknown };
 
 const run = (channelId: string, o: Obj = {}): Obj => ({ channelId, turnSeq: 3, toolCalls: 5, elapsedMs: 65_000, label: "Bash npm test", steps: ["Read a.ts", "Bash npm test"], abortable: true, ...o });
@@ -92,15 +92,27 @@ test("n-live: 会話の尾は 動いている行・順番待ちの文・［続�
 test("n-live: ［続ける］は 最後の行が手順の上限で止まった返事・セッション・実行中でない・まだ受け付けていない時だけ（今の画面の continuable）", () => {
   const base = { id: "5", chan: "session", topics: topics(), at: 0, now: 0, stopping: new Map(), continued: new Set(), continuing: new Set(), running: [] };
   const turns = { turns: [agent(1, "done"), agent(2, "max_turns")] };
-  assert.deepEqual(tailView({ ...base, turns }).cont, { key: 2, busy: false });
-  assert.deepEqual(tailView({ ...base, turns, continuing: new Set(["5"]) }).cont, { key: 2, busy: true });
+  assert.deepEqual(tailView({ ...base, turns }).cont, { key: 2, busy: false, kind: "cont" });
+  assert.deepEqual(tailView({ ...base, turns, continuing: new Set(["5"]) }).cont, { key: 2, busy: true, kind: "cont" });
   assert.equal(tailView({ ...base, turns, continued: new Set([2]) }), null);
   assert.equal(tailView({ ...base, turns, chan: "inbox" }), null);
   assert.equal(tailView({ ...base, turns: { turns: [agent(2, "max_turns"), { id: 3, kind: "notice", text: "x" }] } }), null);
-  assert.equal(tailView({ ...base, turns: { turns: [agent(2, "failed")] } }), null);
+  assert.equal(tailView({ ...base, turns: { turns: [agent(2, "aborted")] } }), null);
+  assert.equal(tailView({ ...base, turns: { turns: [agent(2, "done")] } }), null);
   const busy = tailView({ ...base, turns, running: [run("5")] });
   assert.equal(busy.cont, null);
   assert.notEqual(busy.run, null);
+});
+
+test("n-live: ［もう一度送る］は 最後の行が失敗で止まった返事・セッション・実行中でない・まだ受け付けていない時だけ（#622）", () => {
+  const base = { id: "5", chan: "session", topics: topics(), at: 0, now: 0, stopping: new Map(), continued: new Set(), continuing: new Set(), running: [] };
+  const turns = { turns: [agent(1, "done"), agent(2, "failed")] };
+  assert.deepEqual(tailView({ ...base, turns }).cont, { key: 2, busy: false, kind: "resend" });
+  assert.deepEqual(tailView({ ...base, turns, continuing: new Set(["5"]) }).cont, { key: 2, busy: true, kind: "resend" });
+  assert.equal(tailView({ ...base, turns, continued: new Set([2]) }), null);
+  assert.equal(tailView({ ...base, turns, chan: "inbox" }), null);
+  assert.equal(tailView({ ...base, turns: { turns: [agent(2, "failed"), { id: 3, kind: "owner", text: "x" }] } }), null);
+  assert.equal(tailView({ ...base, turns, running: [run("5")] }).cont, null);
 });
 
 test("n-live: 止めている印は、そのターンが消えた・別のターンになった会話から外す（替わらなければ同じ物）", () => {
@@ -123,6 +135,13 @@ test("n-live: 通らなかった時の字（401 は null・409 は古い・つ�
   assert.equal(contNote({ status: 409, code: "stale" }), "この操作は古くなっています");
   assert.equal(contNote({ status: 0 }), "続けられませんでした。サーバーにつながりません");
   assert.equal(contNote({ status: 401 }), null);
+  assert.equal(resendNote({ status: 409, code: "running" }), "実行中のターンがあります");
+  assert.equal(resendNote({ status: 409, code: "not_failed" }), "この操作は古くなっています");
+  // 口がまだ無い（V2a の前のサーバー）
+  assert.equal(resendNote({ status: 404, code: "not_found" }), "この操作は古くなっています");
+  assert.equal(resendNote({ status: 0 }), "送り直せませんでした。サーバーにつながりません");
+  assert.equal(resendNote({ status: 500 }), "送り直せませんでした。もう一度試してください");
+  assert.equal(resendNote({ status: 401 }), null);
 });
 
 // ===== 会話の面（n-conv.js） =====
@@ -166,6 +185,12 @@ test("n-conv: 順番待ちの文と［続ける］（押している間は disab
   const busy = find(find(tree(ready({ tail: { run: null, wait: null, cont: { key: 2, busy: true } } })), "n-live-cont")[0] as El, "n-conv-btn")[0];
   assert.equal(busy?.props.disabled, true);
   assert.equal(find(tree(ready()), "n-live-tail").length, 0);
+  // 失敗で止まった返事は［もう一度送る］（同じ口 cont）
+  calls.length = 0;
+  const again = find(find(tree(ready({ tail: { run: null, wait: null, cont: { key: 2, busy: false, kind: "resend" } } })), "n-live-cont")[0] as El, "n-conv-btn")[0];
+  assert.deepEqual([textOf(again as El), again?.props.disabled], ["もう一度送る", false]);
+  press(again);
+  assert.deepEqual(calls, ["cont 5"]);
 });
 
 test("n-conv: 頭の「動いている N · 待ち N」は題の右。押すと on.live、開いている間は頭の下に一覧（行で on.goLive・［止める］で on.stop）", () => {

@@ -38,7 +38,7 @@
 import { answerNote, cardKeys, cardsView, closeNote, emptyDraft, moveNote, permitNote, pickLabel, pickOther, questionPicks } from "./n-ask.js";
 import { BAND_HOLD_MS, bandOf } from "./n-band.js";
 import { OLDER_PX, PINCH_RECHECK_MS, PINCH_SLACK, canMarkRead, findMod, handChannel, keepTop, lastRowId, nearEnd, newBelow, viewFit } from "./n-calc.js";
-import { contNote, liveTitle, liveView, pruneStopping, runOf, stopNote, tailView } from "./n-live.js";
+import { contNote, liveTitle, liveView, pruneStopping, resendNote, runOf, stopNote, tailView } from "./n-live.js";
 import { NOTICES_SEEN_KEY, actNote, actResult, nextSeen, noticesView } from "./n-notice.js";
 import { MODE_ROWS, SUMMARY_MAX_MS, lastRealId, modeNote, modeText, opNote, opsView, summaryLive, waitText } from "./n-op.js";
 import { moreItems, pinMax, pinNote, placeAccepted, placeNote, placeView } from "./n-place.js";
@@ -1538,17 +1538,18 @@ export function createApp(env) {
     },
     /**
      * ［続ける］: 手順の上限で止まった最後の返事の続きを頼む（今の会話で、出せる時だけ。送っている最中は押せない）。
-     * 受け付けたらその返事には出さない。通らなかったら入力欄の上に理由を 1 行
+     * 失敗で止まった返事なら［もう一度送る］（#622）として最後の発言を送り直す。受け付けたらその返事には出さない。通らなかったら入力欄の上に理由を 1 行
      */
     cont(id) {
       if (typeof id !== "string" || talkSub === null || talkSub.id !== id || S.continuing.has(id)) return;
       const tail = shownTalk === null ? null : tailOf(shownTalk.view, store.get(), clock.now());
       if (tail === null || tail.cont === null) return;
       const key = tail.cont.key;
+      const resend = tail.cont.kind === "resend";
       S.continuing.add(id);
       S.notes.delete(id);
       draw();
-      store.resume(id).then(
+      (resend ? store.resend(id) : store.resume(id)).then(
         () => {
           S.continuing.delete(id);
           S.continued.add(key);
@@ -1556,7 +1557,7 @@ export function createApp(env) {
         },
         (err) => {
           S.continuing.delete(id);
-          const note = contNote(err);
+          const note = resend ? resendNote(err) : contNote(err);
           if (note !== null) S.notes.set(id, note);
           drawSettled();
         },

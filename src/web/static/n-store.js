@@ -844,6 +844,8 @@ export function createStore(env) {
       return onChannel(channelId, (id) => "abort:" + id, (id) => "/api/channels/" + id + "/turns/" + s + "/abort", {}, (id) => ["running", "turns:" + id]);
     },
     resume: (channelId) => onChannel(channelId, (id) => "resume:" + id, (id) => "/api/channels/" + id + "/continue", {}, (id) => ["running", "turns:" + id, "topics"]),
+    /** ［もう一度送る］（#622）: 最後のターンが失敗の話題の、最後の発言を同じ会話へ送り直す */
+    resend: (channelId) => onChannel(channelId, (id) => "resend:" + id, (id) => "/api/channels/" + id + "/resend", {}, (id) => ["running", "turns:" + id, "topics"]),
     permit(channelId, permissionId, decision, requestHash) {
       const pid = idOf(permissionId);
       if (pid === null) return bad("bad_id");

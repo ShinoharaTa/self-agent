@@ -111,9 +111,10 @@ export function liveView({ running, topics, at, now, stopping, open }) {
 }
 
 /**
- * 会話の尾（行の後ろ）。id は開いている会話、chan はチャンネルの種類、turns はデータ層の turns[id]（読めた物）、continued は［続ける］を受け付けた返事の id の Set、
- * continuing は［続ける］を送っている最中の会話の Set。{ run, wait, cont } か、どれも無ければ null。
- * run: 実行中のターン（runRow の形）。wait: 順番待ちなら QUEUED_TEXT。cont: 最後の行が手順の上限で止まった返事で、セッションで、実行中のターンが無く、まだ受け付けていない時だけ { key, busy }
+ * 会話の尾（行の後ろ）。id は開いている会話、chan はチャンネルの種類、turns はデータ層の turns[id]（読めた物）、continued は［続ける］・［もう一度送る］を受け付けた返事の id の Set、
+ * continuing はそれを送っている最中の会話の Set。{ run, wait, cont } か、どれも無ければ null。
+ * run: 実行中のターン（runRow の形）。wait: 順番待ちなら QUEUED_TEXT。cont: 最後の行が止まった返事で、セッションで、実行中のターンが無く、まだ受け付けていない時だけ { key, busy, kind }。
+ * kind は手順の上限なら "cont"（［続ける］）、失敗（利用枠の上限を含む）なら "resend"（［もう一度送る］。#622）
  */
 export function tailView({ id, chan, turns, running, topics, at, now, stopping, continued, continuing }) {
   if (typeof id !== "string" || id === "") return null;
@@ -122,8 +123,9 @@ export function tailView({ id, chan, turns, running, topics, at, now, stopping, 
   const wait = run === null && queuedIds(topics, runs).includes(id) ? QUEUED_TEXT : null;
   const rows = listOf(turns, "turns");
   const last = rows.length > 0 ? rows[rows.length - 1] : null;
-  const canGo = !!last && typeof last === "object" && last.kind === "agent" && last.outcome === "max_turns" && chan === "session" && run === null && !(continued instanceof Set && continued.has(last.id));
-  const cont = canGo ? { key: last.id, busy: continuing instanceof Set && continuing.has(id) } : null;
+  const stopped = !!last && typeof last === "object" && last.kind === "agent" && chan === "session" && run === null && !(continued instanceof Set && continued.has(last.id));
+  const kind = stopped && last.outcome === "max_turns" ? "cont" : stopped && last.outcome === "failed" ? "resend" : null;
+  const cont = kind !== null ? { key: last.id, busy: continuing instanceof Set && continuing.has(id), kind } : null;
   if (run === null && wait === null && cont === null) return null;
   return { run: run === null ? null : runRow(run, at, now, stopping), wait, cont };
 }
@@ -150,3 +152,5 @@ function noteOf(err, other, codes) {
 export const stopNote = (err) => noteOf(err, "止められませんでした。", { stale: "この操作は古くなっています" });
 /** ［続ける］が通らなかった時の字（今の画面と同じ: 実行中は「実行中のターンがあります」） */
 export const contNote = (err) => noteOf(err, "続けられませんでした。", { running: "実行中のターンがあります", stale: "この操作は古くなっています" });
+/** ［もう一度送る］が通らなかった時の字（実行中は［続ける］と同じ。最後が失敗でなくなった・口が無い（404）は「この操作は古くなっています」） */
+export const resendNote = (err) => noteOf(err, "送り直せませんでした。", { running: "実行中のターンがあります", not_failed: "この操作は古くなっています" });
