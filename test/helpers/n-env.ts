@@ -260,15 +260,16 @@ export function fakeEnv(o: { hash?: string; mark?: Mark; kept?: Record<string, s
       log.push("focusPush");
       page.focusPushes++;
     },
-    focusPushSel(sel: string): void {
-      log.push(`focusPushSel ${sel}`);
-    },
     focusTitle(): void {
       log.push("focusTitle");
       page.focusTitles++;
     },
     focusSel(sel: string, lost?: boolean): void {
       log.push(`focusSel ${sel}${lost === true ? " lost" : ""}`);
+      if (lost === true && page.lost) page.lost = false;
+    },
+    focusPushSel(sel: string, lost?: boolean): void {
+      log.push(`focusPushSel ${sel}${lost === true ? " lost" : ""}`);
       if (lost === true && page.lost) page.lost = false;
     },
     talkBox(): Box | null {

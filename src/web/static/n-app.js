@@ -75,11 +75,6 @@ const app = createApp({
       const target = el && el.isConnected ? el : document.querySelector('.n-tab[aria-current="page"]');
       if (target) target.focus();
     },
-    /** 押して入る画面の中で sel に当たる最初の要素へ焦点を送る（無ければ何もしない。取り込みの確かめの［やめる］） */
-    focusPushSel(sel) {
-      const el = document.querySelector(".n-push " + sel);
-      if (el) el.focus();
-    },
     /** 押して入る画面の戻るへ（焦点がその中に在れば動かさない） */
     focusPush() {
       const push = document.querySelector(".n-push");
@@ -138,6 +133,13 @@ const app = createApp({
       const now = document.activeElement;
       if (lost === true && now && now !== document.body && now.isConnected) return;
       const el = document.querySelector(".n-main " + sel);
+      if (el) el.focus();
+    },
+    /** 押して入る画面の中で sel に当たる最初の要素へ焦点を送る（無ければ何もしない。lost が真なら焦点が失われている時だけ。取り込みの確かめの［やめる］・§4.6 の N2c） */
+    focusPushSel(sel, lost) {
+      const now = document.activeElement;
+      if (lost === true && now && now !== document.body && now.isConnected) return;
+      const el = document.querySelector(".n-push " + sel);
       if (el) el.focus();
     },
     /** 今 焦点が入力欄に在るか（測るだけ） */

@@ -2403,7 +2403,7 @@ test("n-store: 書く操作は決めた道・body・pending の鍵で送り、�
     ["moveAnswer keep", (s) => s.moveAnswer("5", "12", "keep"), "/api/topics/moves/12/keep", {}, "move:12", ["turns", "/api/topics"]],
     ["close", (s) => s.close("5"), "/api/sessions/5/close", {}, "close:5", ["turns", "/api/topics"]],
     ["closeConfirm", (s) => s.closeConfirm("5", ["a"]), "/api/sessions/5/close/confirm", { selected: ["a"] }, "close:5", ["turns", "/api/topics"]],
-    ["wait", (s) => s.wait("5"), "/api/sessions/5/wait", {}, "wait:5", ["/api/topics"]],
+    ["wait", (s) => s.wait("5"), "/api/sessions/5/wait", {}, "wait:5", ["turns", "/api/topics"]],
     ["renew", (s) => s.renew("5"), "/api/channels/5/renew", {}, "renew:5", ["turns", "/api/topics"]],
     ["pin", (s) => s.pin("5", false), "/api/topics/ch:5/pin", { on: false }, "pin:5", ["/api/topics"]],
     ["place", (s) => s.place("5", "p2"), "/api/topics/ch:5/place", { place: "p2" }, "place:5", ["/api/topics", "turns"]],

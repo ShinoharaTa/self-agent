@@ -95,6 +95,8 @@
   --tp-mk: 8px;
   --tp-av: 28px;
   --w-pn: 30px;
+  /* 会話の頭の `⋯` の小さい一覧の幅（§4.6 の N2c） */
+  --w-menu: 220px;
   --w-read: 640px;
   --w-app: 640px;
   --ol: 3px;

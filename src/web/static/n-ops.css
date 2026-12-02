@@ -1,0 +1,161 @@
+/* 新しい入口の「この話題」の 1 枚（n-ops.js。docs/plan/web-ui-home.md §2.4 の 5〜7・§4.6 の N2c）。操作の行・確かめ・許可のモード・リンク。数と色は n-tokens.css のトークンだけ */
+.n-ops {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s5);
+}
+
+/* 上の話題の題（案 D の見本の「場所を替える」と同じく、薄い字で 1 つ） */
+.n-ops-for {
+  margin: 0;
+  font-size: var(--t-m);
+  color: var(--mute);
+  overflow-wrap: anywhere;
+}
+
+.n-ops-note {
+  margin: 0;
+  font-size: var(--t-m);
+  color: var(--mute);
+}
+
+.n-ops-list,
+.n-ops-links {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* 操作の行のボタン: 面の上の札と同じ地で、幅いっぱい */
+.n-ops-btn {
+  width: 100%;
+  min-height: var(--h-pick);
+  padding: 0 var(--s4);
+  border-radius: var(--r1);
+  background: var(--surface);
+  font-size: var(--t-b);
+  text-align: start;
+  color: var(--ink);
+  transition: background-color var(--d-fast), transform var(--d-fast) var(--eo);
+}
+
+.n-ops-btn:active:not(:disabled) {
+  transform: scale(.98);
+  background: var(--surface-2);
+}
+
+.n-ops-btn:disabled {
+  cursor: default;
+  color: var(--mute);
+}
+
+/* 押せない理由・結果・失敗の 1 行（ボタンの下） */
+.n-ops-why,
+.n-ops-msg {
+  margin: var(--s1) 0 0;
+  padding: 0 var(--s1);
+  font-size: var(--t-s);
+  overflow-wrap: anywhere;
+}
+
+.n-ops-why {
+  color: var(--mute);
+}
+
+/* 失敗は前に --stop の丸（字は --ink） */
+.n-ops-err::before {
+  content: "";
+  display: inline-block;
+  width: var(--s2);
+  height: var(--s2);
+  margin-right: var(--s2);
+  border-radius: 50%;
+  background: var(--stop);
+}
+
+/* 確かめ: 行の場所に、題・対象・本文と［やめる］［押す字］ */
+.n-ops-ask {
+  padding: var(--s3) var(--s4);
+  border-radius: var(--r1);
+  background: var(--surface);
+}
+
+.n-ops-q {
+  margin: 0;
+  font-size: var(--t-b);
+  font-weight: 700;
+}
+
+.n-ops-target,
+.n-ops-body {
+  margin: var(--s1) 0 0;
+  font-size: var(--t-s);
+  overflow-wrap: anywhere;
+}
+
+.n-ops-body {
+  color: var(--mute);
+}
+
+.n-ops-acts {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--s2);
+  margin-top: var(--s3);
+}
+
+.n-ops-acts .n-ops-btn {
+  width: auto;
+  min-height: var(--hit);
+  background: var(--surface-2);
+  font-size: var(--t-s);
+  text-align: center;
+}
+
+.n-ops-acts .n-ops-yes,
+.n-ops-acts .n-ops-yes:active {
+  background: var(--ink);
+  color: var(--ground);
+}
+
+/* リンク: 字と外へ出る印 */
+.n-ops-link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  min-height: var(--h-pick);
+  padding: 0 var(--s4);
+  border-radius: var(--r1);
+  background: var(--surface);
+  font-size: var(--t-b);
+  color: var(--ink);
+  text-decoration: none;
+  transition: background-color var(--d-fast);
+}
+
+.n-ops-link .n-ic {
+  color: var(--mute);
+}
+
+.n-ops-link:active {
+  background: var(--surface-2);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .n-ops-btn:hover:not(:disabled),
+  .n-ops-link:hover {
+    background: var(--surface-2);
+  }
+
+  .n-ops-acts .n-ops-btn:hover {
+    background: var(--surface-3);
+  }
+
+  .n-ops-acts .n-ops-yes:hover {
+    background: var(--ink);
+  }
+}

@@ -856,7 +856,8 @@ export function createStore(env) {
     },
     close: (channelId) => onChannel(channelId, (id) => "close:" + id, (id) => "/api/sessions/" + id + "/close", {}, (id) => ["turns:" + id, "topics"]),
     closeConfirm: (channelId, selected) => onChannel(channelId, (id) => "close:" + id, (id) => "/api/sessions/" + id + "/close/confirm", { selected }, (id) => ["turns:" + id, "topics"]),
-    wait: (channelId) => onChannel(channelId, (id) => "wait:" + id, (id) => "/api/sessions/" + id + "/wait", {}, () => ["topics"]),
+    // 待ちの印は会話の読み（channel.state）にも出るので、会話も読み直す（今の画面の reloadAfterOp と同じ）
+    wait: (channelId) => onChannel(channelId, (id) => "wait:" + id, (id) => "/api/sessions/" + id + "/wait", {}, (id) => ["turns:" + id, "topics"]),
     renew: (channelId) => onChannel(channelId, (id) => "renew:" + id, (id) => "/api/channels/" + id + "/renew", {}, (id) => ["turns:" + id, "topics"]),
     // : は % にしない（サーバーはデコード前の道に当てる）
     pin(channelId, on) {

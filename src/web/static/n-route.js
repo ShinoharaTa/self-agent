@@ -21,7 +21,9 @@ export const OLD_SHELL = "/";
 export const oldHref = (hash) => OLD_SHELL + (typeof hash === "string" ? hash : "");
 
 /** 押して入る画面の題 */
-export const PUSH_TITLE = Object.freeze({ new: "話題を始める", look: "設定", place: "場所を替える", take: "取り込み" });
+export const PUSH_TITLE = Object.freeze({ new: "話題を始める", look: "設定", place: "場所を替える", take: "取り込み", topic: "この話題" });
+/** 会話ごとの押して入る画面（#/ch/<id>/<名前>） */
+const TALK_PUSHES = ["place", "topic"];
 
 const LEGACY = Object.freeze({ kind: "legacy" });
 const tab = (name, id) => ({ kind: "tab", tab: name, id });
@@ -58,7 +60,7 @@ export function parseRoute(hash) {
   if (parts[1] === "cc") return parts.length === 3 && SESSION.test(parts[2]) ? push("take", parts[2]) : LEGACY;
   if (parts[1] !== "ch" || !ID.test(parts[2])) return LEGACY;
   if (parts.length === 3) return tab("talk", parts[2]);
-  if (parts.length === 4 && parts[3] === "place") return push("place", parts[2]);
+  if (parts.length === 4 && TALK_PUSHES.includes(parts[3])) return push(parts[3], parts[2]);
   return LEGACY;
 }
 
@@ -78,7 +80,7 @@ export function hashOf(route) {
   if (route && route.kind === "push") {
     if (PLAIN_PUSHES.includes(route.name) && route.id === null) return "#/" + route.name;
     if (route.name === "new" && newPlace(route.id) !== null) return "#/new/" + route.id.replace(":", "/");
-    if (route.name === "place" && typeof route.id === "string" && ID.test(route.id)) return "#/ch/" + route.id + "/place";
+    if (TALK_PUSHES.includes(route.name) && typeof route.id === "string" && ID.test(route.id)) return "#/ch/" + route.id + "/" + route.name;
     if (route.name === "take" && typeof route.id === "string" && SESSION.test(route.id)) return "#/cc/" + route.id;
   }
   return "";
@@ -89,12 +91,12 @@ export const takeHref = (sessionId) => hashOf(push("take", sessionId)) || oldHre
 
 /**
  * 画面の下に在るタブの経路。タブならそれ自身。押して入る画面なら、入る前のタブ（under。正しいタブの経路の時だけ）。
- * under が無い（直に開いた）時は、場所を替える画面ならその会話、取り込みは話題のタブ（入口の行が在るタブ）、ほかは会話（id 無し）
+ * under が無い（直に開いた）時は、会話ごとの画面（場所を替える・この話題）ならその会話、取り込みは話題のタブ（入口の行が在るタブ）、ほかは会話（id 無し）
  */
 export function baseOf(route, under) {
   if (isTab(route)) return route;
   if (isTab(under)) return under;
-  if (route && route.kind === "push" && route.name === "place" && typeof route.id === "string" && ID.test(route.id)) return tab("talk", route.id);
+  if (route && route.kind === "push" && TALK_PUSHES.includes(route.name) && typeof route.id === "string" && ID.test(route.id)) return tab("talk", route.id);
   if (route && route.kind === "push" && route.name === "take") return tab("topics", null);
   return tab("talk", null);
 }
