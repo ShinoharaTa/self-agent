@@ -71,6 +71,12 @@ function entries(topics) {
   return out;
 }
 
+/** 会話の題（一覧で引けた物。無ければ「会話」） */
+export function liveTitle(topics, id) {
+  const e = entries(topics).get(id);
+  return str(e && e.title) || "会話";
+}
+
 /** 順番待ちの会話の id（一覧で queued が真で、実行中のターンが無い物。一覧の順） */
 function queuedIds(topics, runs) {
   const busy = new Set(runs.map((r) => r.channelId));
@@ -96,8 +102,7 @@ export function liveView({ running, topics, at, now, stopping, open }) {
   const runs = runsOf(running);
   const waits = queuedIds(topics, runs);
   if (runs.length === 0 && waits.length === 0) return null;
-  const known = entries(topics);
-  const title = (id) => str(known.get(id) && known.get(id).title) || "会話";
+  const title = (id) => liveTitle(topics, id);
   const rows = [
     ...runs.map((r) => ({ id: r.channelId, kind: "run", title: title(r.channelId), ...runRow(r, at, now, stopping) })),
     ...waits.map((id) => ({ id, kind: "wait", title: title(id), now: NOW_QUEUED, elapsed: null, steps: null, stop: null })),
