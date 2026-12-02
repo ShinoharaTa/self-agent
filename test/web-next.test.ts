@@ -72,11 +72,11 @@ const TOKEN_RULES: Array<{ at: string[]; selector: string }> = [
 const rule = (n: number): Map<string, string> => declsOf(TOKENS[n - 1]);
 /** 明暗で替わる色の名前（規則 1・2・3 が持つ） */
 const COLOR_NAMES = [
-  "--ground", "--surface", "--surface-2", "--surface-3", "--ink", "--mute", "--line", "--accent", "--on-accent", "--on-accent-2", "--on-accent-3",
+  "--ground", "--surface", "--surface-2", "--surface-3", "--ink", "--mute", "--line", "--accent", "--on-accent", "--on-accent-2", "--on-accent-3", "--on-accent-4",
   "--sw-ai", "--sw-wakatake", "--sw-kaki", "--sw-nezumi", "--stop", "--live", "--scrim", "--shadow",
 ];
-/** 色の組が替える 8 つ */
-const SET_NAMES = ["--ground", "--surface", "--surface-2", "--surface-3", "--accent", "--on-accent", "--on-accent-2", "--on-accent-3"];
+/** 色の組が替える 9 つ */
+const SET_NAMES = ["--ground", "--surface", "--surface-2", "--surface-3", "--accent", "--on-accent", "--on-accent-2", "--on-accent-3", "--on-accent-4"];
 /** 色の組の明・暗（指定）の規則の番号 */
 const SETS: Record<string, { light: number; dark: number } | null> = { ai: null, wakatake: { light: 4, dark: 6 }, kaki: { light: 7, dark: 9 }, nezumi: { light: 10, dark: 12 } };
 /** n-*.css が var() で使って良い名前（規則 1 に在る物） */
@@ -357,7 +357,7 @@ test("web next: n-tokens.css の暗の 2 つの書き方（OS・指定）は、�
   }
 });
 
-test("web next: n-tokens.css の色の組はどれも同じ 8 つの名前を定義している", () => {
+test("web next: n-tokens.css の色の組はどれも同じ 9 つの名前を定義している", () => {
   for (let n = 4; n <= 12; n++) assert.deepEqual([...rule(n).keys()].sort(), [...SET_NAMES].sort(), `規則 ${n}`);
   for (const n of [2, 3]) assert.deepEqual([...rule(n).keys()].sort(), [...COLOR_NAMES, "color-scheme"].sort(), `規則 ${n}`);
   for (const name of [...COLOR_NAMES, "color-scheme"]) assert.ok(rule(1).has(name), `規則 1 に ${name} が無い`);
@@ -381,7 +381,7 @@ test("web next: n-tokens.css は 8 通り（明暗 × 色の組 4 つ）で、�
     ...["--sw-ai", "--sw-wakatake", "--sw-kaki", "--sw-nezumi"].map((sw): [string, string[]] => [sw, ["--surface"]]),
   ];
   // 見張らない物: --mute・--accent／--surface-3（押した時の地と浮かせる小さい札の地。その上の字は --ink だけの決まり）、--sw-*／--ink（選んだ札の丸は飾り。選んだ事は札の地・太字・丸の中の印・checked が運ぶ）、
-  // --line・--on-accent-2・--scrim・--shadow（字でも印でもない）。半分透ける --on-accent-3 は --accent に重ねてから比べる
+  // --line・--on-accent-2・--scrim・--shadow（字でも印でもない）、--on-accent-4（押せないボタンの字。決まりの外）。半分透ける --on-accent-3 は --accent に重ねてから比べる
   let count = 0;
   for (const theme of ["light", "dark"] as const) {
     for (const color of Object.keys(SETS)) {
