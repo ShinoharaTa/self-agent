@@ -413,6 +413,7 @@ export async function startFixtureServer(options: { log?: (line: string) => void
       submitText: async (): Promise<SubmitTextResult> => ({ result: "not_accepted" }),
       abortTurn: (): boolean => false,
       continueTurn: async (): Promise<void> => undefined,
+      resendTurn: () => ({ result: "not_failed" as const }),
     };
     const personas = new PersonaRouter({
       personas: [{ id: "default", name: "default", engine: "claude", runner: {} as AgentRunner, gateway: {} as Gateway, connected: () => true }],

@@ -1,5 +1,5 @@
 // CC14: Claude Code のチャンネルを Web の会話のタブで見る（docs/plan/claude-code-channels.md §5.2）。
-// /api/channels の kind cc・/turns・POST /messages（submitWeb）・/abort・/continue の 404・POST /api/cc/channels/<id>/close・webChannelNamer
+// /api/channels の kind cc・/turns・POST /messages（submitWeb）・/abort・/continue・/resend の 404・POST /api/cc/channels/<id>/close・webChannelNamer
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { request } from "node:http";
@@ -111,8 +111,8 @@ async function setup(t: TestContext) {
   const closes: string[] = [];
   const closedPosts: Array<{ channelId: string; text: string }> = [];
   const nextClose: CcCloseResult[] = [];
-  const handlerCalls = { submits: [] as string[], aborts: [] as string[], continues: [] as string[] };
-  const handler: Pick<Handler, "submitText" | "runningTurns" | "abortTurn" | "continueTurn"> = {
+  const handlerCalls = { submits: [] as string[], aborts: [] as string[], continues: [] as string[], resends: [] as string[] };
+  const handler: Pick<Handler, "submitText" | "runningTurns" | "abortTurn" | "continueTurn" | "resendTurn"> = {
     submitText: async (input) => {
       handlerCalls.submits.push(input.channelId);
       return { result: "accepted", turnId: 1, messageId: "m" };
@@ -124,6 +124,10 @@ async function setup(t: TestContext) {
     },
     continueTurn: async (_guildId, channelId) => {
       handlerCalls.continues.push(channelId);
+    },
+    resendTurn: (_guildId, channelId) => {
+      handlerCalls.resends.push(channelId);
+      return { result: "accepted", done: Promise.resolve() };
     },
   };
   const logs: string[] = [];
@@ -276,12 +280,14 @@ test("POST /messages（cc）: submitWeb で積んで 202 と sendId・写しへ�
   for (const line of env.logs) assert.doesNotMatch(line, /300|届けて|本文/);
 });
 
-test("POST /turns/<seq>/abort・/continue: Claude Code のチャンネルは SDK のターンが無いので 404 で handler を呼ばない", async (t) => {
+test("POST /turns/<seq>/abort・/continue・/resend: Claude Code のチャンネルは SDK のターンが無いので 404 で handler を呼ばない", async (t) => {
   const env = await setup(t);
   assert.deepEqual(await call(env.server, "POST", "/api/channels/300/turns/1/abort", {}), { status: 404, json: { error: "not_found" } });
   assert.deepEqual(await call(env.server, "POST", "/api/channels/300/continue", {}), { status: 404, json: { error: "not_found" } });
   assert.deepEqual(env.handler.aborts, []);
+  assert.deepEqual(await call(env.server, "POST", "/api/channels/300/resend", {}), { status: 404, json: { error: "not_found" } });
   assert.deepEqual(env.handler.continues, []);
+  assert.deepEqual(env.handler.resends, []);
 });
 
 test("POST /api/cc/channels/<id>/close: /cc close と同じ close で 200、結果の文をチャンネルに投稿する。/messages と同じ引き方で cc でなければ 404、閉じている・起動中は 409", async (t) => {
