@@ -100,7 +100,7 @@ v1 §1 の事実（静的サーバーの `allowedLogin`、Tailscale KB の `Tail
 | 実行中 | `/api/running`（§5.2） | — | W3 |
 | 会話ログ | `/api/devlog/days`・`/api/devlog?date=&kind=&channel=&persona=&last=`（dev モードでなければ 404） | — | W2 |
 | タスク | `/api/tasks?status=` | `/api/tasks/<id>/complete`・`/api/tasks/<id>/reopen`（取り消し） | W4 |
-| リマインド | `/api/reminders` | `/api/reminders/<id>/cancel`・`/skip` | W4 |
+| リマインド | `/api/reminders`・`/api/reminders/fired?last=50`（鳴ったリマインド。知らせた notify を最後に知らせた新しい順に `[{ id, text, rule, ruleText, firedAt, status, channelId, channelName, taskId, link }]`。記録は 1 件に最後の 1 回だけ・予約した依頼は入れない。#623） | `/api/reminders/<id>/cancel`・`/skip` | W4 |
 | 記憶 | `/api/memories` | `/api/memories/<id>/forget`・`/restore` | W4 |
 | 新しいセッション | （`/api/channels` の `personas`・`guilds`） | `/api/sessions` | W5 |
 | セッションの操作 | — | `/api/sessions/<id>/wait`・`/continue`・`/close`・`/close/confirm`・`/api/channels/<id>/renew` | W5 |

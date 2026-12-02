@@ -1,17 +1,20 @@
 // GET /api/reminders・POST /api/reminders/<id>/cancel・/skip（docs/plan/web-ui.md §3.4）。active のリマインドと予約した依頼の一覧と、止める・次の回を飛ばす。
+// GET /api/reminders/fired?last=50 は鳴ったリマインド（知らせた notify の最後の回。新しい入口の通知のタブ。docs/plan/web-ui-home.md §4.6 の N4b）。
 // 操作は Discord の /reminders と同じ reminders-ops.ts。log に本文・チャンネル ID は出さない
 import type { Config } from "../../config.ts";
 import { describeRule } from "../../app/recurrence.ts";
 import { cancelOf, skipNextOf } from "../../app/reminders-ops.ts";
-import type { Reminder, ReminderStore } from "../../store/reminders.ts";
+import { REMINDER_FIRED_LIST_MAX, type Reminder, type ReminderStore } from "../../store/reminders.ts";
 import type { Route, RouteResult } from "../server.ts";
 
 /** 一覧に出す件数の上限（active の上限と同じ。/reminders の一覧と同じ） */
 export const WEB_REMINDER_LIST_LIMIT = 50;
+/** /api/reminders/fired の last の既定（上限は REMINDER_FIRED_LIST_MAX） */
+export const FIRED_DEFAULT_LAST = 50;
 
 export type ReminderRouteDeps = {
   cfg: Pick<Config, "timeZone">;
-  reminders: Pick<ReminderStore, "listActive" | "get" | "cancel" | "skipNext">;
+  reminders: Pick<ReminderStore, "listActive" | "listFired" | "get" | "cancel" | "skipNext">;
   /** チャンネルの表示名（channels.ts の webChannelNamer）。Web で開けないチャンネルは null */
   channelName: (channelId: string) => string | null;
   log: (message: string) => void;
@@ -19,6 +22,15 @@ export type ReminderRouteDeps = {
 
 const NOT_FOUND: RouteResult = { status: 404, json: { error: "not_found" } };
 const STALE: RouteResult = { status: 409, json: { error: "stale" } };
+const BAD_REQUEST: RouteResult = { status: 400, json: { error: "bad_request" } };
+
+/** 1〜max の整数。省略は fallback、それ以外の形は undefined（notices.ts と同じ） */
+function boundedInt(value: string | null, fallback: number, max: number): number | undefined {
+  if (value === null) return fallback;
+  if (!/^\d+$/.test(value)) return undefined;
+  const parsed = Number(value);
+  return parsed >= 1 && parsed <= max ? parsed : undefined;
+}
 
 /** 次に知らせる時刻（next_at と snooze_at の早い方。ISO）。どちらも無ければ null */
 function earliestAt(reminder: Reminder): string | null {
@@ -50,6 +62,35 @@ export function reminderRoutes(deps: ReminderRouteDeps): Route[] {
           })),
         },
       }),
+    },
+    {
+      method: "GET",
+      pattern: /^\/api\/reminders\/fired$/,
+      handle: async ({ query }) => {
+        const last = boundedInt(query.get("last"), FIRED_DEFAULT_LAST, REMINDER_FIRED_LIST_MAX);
+        if (last === undefined) return BAD_REQUEST;
+        return {
+          status: 200,
+          json: {
+            reminders: reminders.listFired(last).map((reminder) => ({
+              id: reminder.id,
+              text: reminder.text,
+              rule: reminder.rule,
+              ruleText: reminder.rule === null ? null : describeRule(reminder.rule),
+              firedAt: reminder.lastFiredAt,
+              status: reminder.status,
+              channelId: reminder.channelId,
+              channelName: channelName(reminder.channelId),
+              taskId: reminder.taskId,
+              // 最後に知らせたメッセージ（出したチャンネルは移した先・ほかの場所のことがある）
+              link:
+                reminder.lastMessageId === null
+                  ? null
+                  : `https://discord.com/channels/${reminder.guildId}/${reminder.lastMessageChannelId ?? reminder.channelId}/${reminder.lastMessageId}`,
+            })),
+          },
+        };
+      },
     },
     {
       method: "POST",

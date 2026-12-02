@@ -145,3 +145,52 @@ test("POST /api/reminders/<id>/cancel: 止めて 200、2 回目は 409、無い 
   assert.deepEqual(await call(server, "POST", "/api/reminders/99/cancel"), { status: 404, json: { error: "not_found" } });
   assert.deepEqual(logs, [`Web でリマインドを止めました（#${once.id}）`]);
 });
+
+test("GET /api/reminders/fired: 知らせた notify を最後に知らせた新しい順に。link は最後のメッセージ（出したチャンネル）、last の範囲外は 400", async (t) => {
+  const { server, reminders } = await setup(t);
+  const daily = reminders.add({ guildId: GUILD, channelId: "100", kind: "notify", text: "薬を飲む", rule: "daily@21:00", nextAt: new Date("2026-10-12T12:00:00.000Z") });
+  const once = reminders.add({ guildId: GUILD, channelId: "200", kind: "notify", text: "家賃の振込", taskId: 7, nextAt: new Date("2026-10-13T00:00:00.000Z") });
+  const prompt = reminders.add({ guildId: GUILD, channelId: "101", kind: "prompt", text: "今週のタスク", nextAt: new Date("2026-10-13T00:10:00.000Z") });
+  reminders.add({ guildId: GUILD, channelId: "100", kind: "notify", text: "まだ", nextAt: new Date("2026-10-14T00:00:00.000Z") });
+  reminders.markFired(daily.id, 0, {
+    nextAt: new Date("2026-10-13T12:00:00.000Z"),
+    status: "active",
+    firedAt: new Date("2026-10-12T12:00:00.000Z"),
+    messageId: "900",
+  });
+  reminders.markFired(once.id, 0, { nextAt: null, status: "fired", firedAt: new Date("2026-10-13T00:00:00.000Z"), messageId: "901", messageChannelId: "100" });
+  reminders.claim(prompt.id, 0, { nextAt: null, status: "done", firedAt: new Date("2026-10-13T00:10:00.000Z") });
+
+  const { status, json } = await call(server, "GET", "/api/reminders/fired");
+  assert.equal(status, 200);
+  assert.deepEqual(json.reminders, [
+    {
+      id: once.id,
+      text: "家賃の振込",
+      rule: null,
+      ruleText: null,
+      firedAt: "2026-10-13T00:00:00.000Z",
+      status: "fired",
+      channelId: "200",
+      channelName: "引っ越しの手続き",
+      taskId: 7,
+      link: `https://discord.com/channels/${GUILD}/100/901`,
+    },
+    {
+      id: daily.id,
+      text: "薬を飲む",
+      rule: "daily@21:00",
+      ruleText: "毎日 21:00",
+      firedAt: "2026-10-12T12:00:00.000Z",
+      status: "active",
+      channelId: "100",
+      channelName: "#inbox",
+      taskId: null,
+      link: `https://discord.com/channels/${GUILD}/100/900`,
+    },
+  ]);
+  assert.deepEqual((await call(server, "GET", "/api/reminders/fired?last=1")).json.reminders, [(json.reminders as unknown[])[0]]);
+  for (const last of ["0", "201", "x"]) {
+    assert.deepEqual(await call(server, "GET", `/api/reminders/fired?last=${last}`), { status: 400, json: { error: "bad_request" } });
+  }
+});
