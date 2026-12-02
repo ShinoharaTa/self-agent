@@ -137,7 +137,7 @@ export function fakeEnv(o: { hash?: string; mark?: Mark; kept?: Record<string, s
     },
   };
 
-  /** 画面と履歴の口が呼ばれた順（draw・paint・holdFocus・backFocus・focusPush・focusTitle・talkBox・talkTo・draft・grow・refocus・fit・pin・push・replace・back・POST の道） */
+  /** 画面と履歴の口が呼ばれた順（draw・paint・holdFocus・backFocus・focusPush・focusTitle・focusSel・talkBox・talkTo・draft・grow・refocus・fit・pin・push・replace・back・POST の道） */
   const log: string[] = [];
 
   // ===== 履歴（積んだ物と今の位置。back は 1 つ前に戻して記録するだけで、routeChanged は検査が呼ぶ） =====
@@ -263,6 +263,9 @@ export function fakeEnv(o: { hash?: string; mark?: Mark; kept?: Record<string, s
     focusTitle(): void {
       log.push("focusTitle");
       page.focusTitles++;
+    },
+    focusSel(sel: string): void {
+      log.push(`focusSel ${sel}`);
     },
     talkBox(): Box | null {
       log.push("talkBox");
