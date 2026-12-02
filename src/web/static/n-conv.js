@@ -3,8 +3,11 @@
 // 読めた会話だけ: 上端の行（［前の会話を読む］は on.older()・読んでいる間は同じボタンが「読み込み中」で押せない）、「↓ 新しい返事」は on.end()、縦に送る箱の scroll は on.scroll({ scrollTop, clientHeight, scrollHeight })。
 // §4.6 の N1b-2: 送っている最中の仮の行は「あなた」の後ろに「送っています」。入力欄（Compose。view.compose が在る時だけ）は箱の外の foot に置き、打つ・送る・鍵は on.input・on.send・on.key へ。
 // §4.6 の N1b-3: 入力欄の焦点の出入りは on.focus()・on.blur() へ
+// §4.6 の N1c: 読めた会話の行の後ろに尾（「動いている」行と［止める］・順番待ちの文・［続ける］）。頭の題の右に「動いている N · 待ち N」（押すと on.live()）、開いている間は頭の下に一覧（行は on.goLive(id)、［止める］は on.stop(id)）。
+// ［止める］・［続ける］は押している間 disabled。経過の字は 1 秒ごとに替わるので aria-live を付けない
 import { html } from "./c-lib.js";
 import { Compose } from "./n-compose.js";
+import { Icon } from "./n-icon.js";
 import { Md } from "./n-md.js";
 import { View } from "./n-view.js";
 
@@ -83,6 +86,67 @@ const boxOf = (event) => {
   return el ? { scrollTop: el.scrollTop, clientHeight: el.clientHeight, scrollHeight: el.scrollHeight } : null;
 };
 
+/** 動いている印（明滅する輪）と順番待ちの印（点線の輪）のクラス（字をつないで作らない） */
+const LIVE_MK = { run: { class: "n-live-mk" }, wait: { class: "n-live-mk n-live-mk-wait" } };
+
+/** ［止める］（stop が null なら出さない。busy の間は「止めています」で押せない） */
+function stopButton(id, stop, call) {
+  if (!stop || typeof stop !== "object") return null;
+  const busy = stop.busy === true;
+  return html`<button type="button" class="n-live-stop" disabled=${busy} onClick=${() => call("stop", id)}>${busy ? "止めています" : "止める"}</button>`;
+}
+
+/** 頭の「動いている N · 待ち N」（live が null なら出さない。どちらかが 0 ならその片方だけ） */
+function liveToggle(live, call) {
+  if (!live || typeof live !== "object") return null;
+  return html`<button type="button" class="n-live-tog" aria-expanded=${live.open === true ? "true" : "false"} aria-controls="n-live-list" onClick=${() => call("live")}>
+    ${live.run > 0 ? html`<span class=${LIVE_MK.run.class} aria-hidden="true"></span><span>動いている <b class="n-num">${live.run}</b></span>` : null}
+    ${live.run > 0 && live.wait > 0 ? html`<span aria-hidden="true">·</span>` : null}
+    ${live.wait > 0 ? html`<span>待ち <b class="n-num">${live.wait}</b></span>` : null}
+    <${Icon} name="down" size="xs" />
+  </button>`;
+}
+
+/** 頭の下の一覧（開いている時だけ）。行は 印・題・経過 と いま・手順の数、動いている行の右に［止める］ */
+function liveList(live, call) {
+  if (!live || typeof live !== "object" || live.open !== true) return null;
+  const rows = Array.isArray(live.rows) ? live.rows : [];
+  return html`<div id="n-live-list" class="n-live-list">
+    <ul class="n-live-rows" aria-label="動いている話題">
+      ${rows.map(
+        (r) => html`<li key=${r.id} class="n-live-row">
+          <button type="button" class="n-live-go" onClick=${() => call("goLive", r.id)}>
+            <span class=${r.kind === "run" ? LIVE_MK.run.class : LIVE_MK.wait.class} aria-hidden="true"></span>
+            <span class="n-live-t">${r.title}</span>
+            <span class="n-live-r n-num">${r.elapsed || ""}</span>
+            <span class="n-live-now">${r.now}</span>
+            <span class="n-live-r">${typeof r.steps === "number" ? html`手順 <span class="n-num">${r.steps}</span>` : ""}</span>
+          </button>
+          ${stopButton(r.id, r.stop, call)}
+        </li>`,
+      )}
+    </ul>
+  </div>`;
+}
+
+/** 会話の尾（tail が null なら出さない）: 「動いている」行（印・いま · 経過 · 手順 n・［止める］）・順番待ちの文・［続ける］ */
+function tailRow(tail, id, call) {
+  if (!tail || typeof tail !== "object") return null;
+  const run = tail.run && typeof tail.run === "object" ? tail.run : null;
+  const cont = tail.cont && typeof tail.cont === "object" ? tail.cont : null;
+  return html`<div class="n-live-tail">
+    ${run
+      ? html`<div class="n-live-line" role="group" aria-label="動いている">
+          <span class=${LIVE_MK.run.class} aria-hidden="true"></span>
+          <p class="n-live-tx"><span class="n-live-now">${run.now}</span><span class="n-live-meta">· <span class="n-num">${run.elapsed}</span> · 手順 <span class="n-num">${run.steps}</span></span></p>
+          ${stopButton(id, run.stop, call)}
+        </div>`
+      : null}
+    ${tail.wait ? html`<p class="n-live-wait"><span class=${LIVE_MK.wait.class} aria-hidden="true"></span>${tail.wait}</p>` : null}
+    ${cont ? html`<div class="n-live-cont"><button type="button" class="n-conv-btn" disabled=${cont.busy === true} onClick=${() => call("cont", id)}>続ける</button></div>` : null}
+  </div>`;
+}
+
 /** 会話の頭（右腕は印・名前・1 文、話題は 人格 · 場所 · 始めた日 と題） */
 function intro(i) {
   if (!i || typeof i !== "object") return null;
@@ -98,7 +162,10 @@ function intro(i) {
   </header>`;
 }
 
-/** 会話の面。view は talkView の結果に配線が below・compose を足した物（無ければ読み込み中）、on = { open(id), hand(), older(), end(), scroll(box), input(id, text), send(id), key(id, k) → boolean, focus(), blur() } */
+/**
+ * 会話の面。view は talkView の結果に配線が below・compose・live・tail を足した物（無ければ読み込み中）、
+ * on = { open(id), hand(), older(), end(), scroll(box), input(id, text), send(id), key(id, k) → boolean, focus(), blur(), live(), goLive(id), stop(id), cont(id) }
+ */
 export function Conv({ view, on }) {
   const v = view && typeof view === "object" ? view : { state: "wait", title: "会話" };
   const h = on || {};
@@ -116,6 +183,7 @@ export function Conv({ view, on }) {
       ${intro(v.intro)}
       ${rows.length > 0 ? html`<ol class="n-conv-rows">${rows.map((r) => row(r, v.names, open))}</ol>` : null}
       ${v.empty === true ? html`<p class="n-conv-msg">まだ何も書かれていません。</p>` : null}
+      ${tailRow(v.tail, v.id, call)}
     </div>`;
     const over = v.below === true
       ? html`<button type="button" class="n-conv-new" onClick=${() => call("end")}><span aria-hidden="true">↓</span> 新しい返事</button>`
@@ -123,7 +191,7 @@ export function Conv({ view, on }) {
     const compose = v.compose && typeof v.compose === "object"
       ? html`<${Compose} view=${v.compose} on=${{ input: (id, text) => call("input", id, text), send: (id) => call("send", id), key: (id, k) => typeof h.key === "function" && h.key(id, k) === true, focus: () => call("focus"), blur: () => call("blur") }} />`
       : null;
-    return html`<${View} title=${v.title || "会話"} onScroll=${(event) => call("scroll", boxOf(event))} over=${over} foot=${compose}>${body}<//>`;
+    return html`<${View} title=${v.title || "会話"} onScroll=${(event) => call("scroll", boxOf(event))} over=${over} foot=${compose} tools=${liveToggle(v.live, call)} drop=${liveList(v.live, call)}>${body}<//>`;
   } else if (v.state === "missing") {
     body = html`<div class="n-conv">
       <p class="n-conv-msg">${v.id === null ? "開ける会話がありません。" : "この話題は開けません。"}</p>
@@ -132,5 +200,5 @@ export function Conv({ view, on }) {
   } else {
     body = html`<div class="n-conv"><p class="n-conv-msg" aria-busy="true">読み込み中</p></div>`;
   }
-  return html`<${View} title=${v.title || "会話"}>${body}<//>`;
+  return html`<${View} title=${v.title || "会話"} tools=${liveToggle(v.live, call)} drop=${liveList(v.live, call)}>${body}<//>`;
 }
