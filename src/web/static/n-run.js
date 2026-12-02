@@ -37,6 +37,7 @@ import { BAND_HOLD_MS, bandOf } from "./n-band.js";
 import { OLDER_PX, PINCH_RECHECK_MS, PINCH_SLACK, canMarkRead, handChannel, keepTop, lastRowId, nearEnd, newBelow, viewFit } from "./n-calc.js";
 import { contNote, liveTitle, liveView, pruneStopping, runOf, stopNote, tailView } from "./n-live.js";
 import { NOTICES_SEEN_KEY, actNote, actResult, nextSeen, noticesView } from "./n-notice.js";
+import { MODE_ROWS, SUMMARY_MAX_MS, lastRealId, modeNote, modeText, opNote, opsView, summaryLive, waitText } from "./n-op.js";
 import { COLOR_KEY, THEME_KEY, colorOf, rootAttrs, themeOf } from "./n-pref.js";
 import { baseOf, hashOf, oldHref, parseRoute } from "./n-route.js";
 import { DRAFTS_KEY, composeView, draftCount, readDrafts, restoreDraft, sendGate, sendKey, sendNote, writeDrafts } from "./n-send.js";
@@ -53,6 +54,8 @@ import { createTurnAsk } from "./n-turn-ask.js";
 export const PUSH_LEAVE_MS = 400;
 /** 動いているターンが在る間に描き直す間隔（ms。経過の字を進める） */
 export const LIVE_TICK_MS = 1000;
+/** `⋯` の小さい一覧の行（§2.1 の「小さい物」。この話題 → 押して入る「この話題」・設定 → 押して入る「設定」） */
+const MORE_ITEMS = Object.freeze([Object.freeze({ key: "topic", label: "この話題" }), Object.freeze({ key: "look", label: "設定" })]);
 
 /**
  * env = { store, draw(props), nav: { hash, mark, push, replace, back, toOld, reopen }, keep: { get, set }, clock: { now, set, clear },
@@ -60,8 +63,7 @@ export const LIVE_TICK_MS = 1000;
  * touch はタッチが主の端末か、draft は入力欄の字と伸びの写しを書く・grow は写しだけ書く（どちらも入力欄が無ければ何もしない）。
  * refocus は焦点が失われている時だけ、"input" なら入力欄（無ければ題）・ほかは題へ送る。inInput は今 焦点が入力欄に在るか。
  * view は見えている所の { height, width, top, scale }（無ければ null）、fit は viewFit の答えを根に書く（null なら全部 外す）、pin はずらされたページを上へ戻す。
- * focusSel(sel, lost) は下のタブの面の中で sel に当たる最初の要素へ焦点を送る（無ければ何もしない。lost が真なら焦点が失われている時だけ））。
- * focusPushSel(sel) は押して入る画面の中で sel に当たる最初の要素へ焦点を送る（取り込みの確かめの［やめる］）。
+ * focusSel(sel, lost) は下のタブの面の中で sel に当たる最初の要素へ焦点を送る（無ければ何もしない。lost が真なら焦点が失われている時だけ））。focusPushSel(sel, lost) は押して入る画面の中で同じ事をする（取り込みの確かめの［やめる］・「この話題」）。
  * 返す口は start・on・routeChanged・keyDown(key, composing)・kept(key)・shown・schemeChanged・resized・viewport（n-app.js がイベントにつなぐ）
  */
 export function createApp(env) {
@@ -140,6 +142,16 @@ export function createApp(env) {
     startBack: null,
     /** 閉じた後に失敗した時の、話題のタブの 1 行（次に #/new を開くまで。無ければ null） */
     topicMsg: null,
+    /** `⋯` の小さい一覧を開いている会話の id（閉じていれば null） */
+    menu: null,
+    /** 「この話題」で確かめを出している操作（"close" | "renew" | null） */
+    opAsk: null,
+    /** 「この話題」の押した行の 1 行（{ key, kind, text } か null） */
+    opMsg: null,
+    /** 要約を待つ印（会話の id → { kind, afterId, at }。この画面の間だけ） */
+    summing: new Map(),
+    /** 送っている許可のモード（{ id, value }。読みがその値になる・だめだった・画面を出たら null。返るまで札を選んだ値のままにする） */
+    modeWant: null,
   };
   /** あなたの番のタブでその場で答える（§4.6 の N3b） */
   const turnAsk = createTurnAsk({
@@ -309,11 +321,11 @@ export function createApp(env) {
   function withBelow(view, st) {
     const now = clock.now();
     const live = liveView({ running: st.running, topics: st.topics, at: runAt, now, stopping: S.stopping, open: S.liveOpen });
-    if (view.state !== "ready") return { ...view, compose: null, live, tail: null, cards: [] };
+    if (view.state !== "ready") return { ...view, compose: null, live, tail: null, cards: [], more: null };
     const t = st.turns[view.id];
     const turns = t && Array.isArray(t.turns) ? t.turns.filter((turn) => turn && typeof turn === "object") : [];
     const seenId = st.seen ? st.seen[view.id] : undefined;
-    return { ...view, below: newBelow({ nearEnd: S.near !== false, turns, seenId }), compose: formOf(view), live, tail: tailOf(view, st, now), cards: cardsOf(view, st, now) };
+    return { ...view, below: newBelow({ nearEnd: S.near !== false, turns, seenId }), compose: formOf(view), live, tail: tailOf(view, st, now), cards: cardsOf(view, st, now), more: { open: S.menu === view.id, items: MORE_ITEMS } };
   }
 
   /** カードの入力（answered と pending は呼ぶ側が足す） */
@@ -655,6 +667,8 @@ export function createApp(env) {
     } else if (prev !== null && talk !== null && talk !== prev.view && prev.view.state === "ready" && talk.state === "ready" && talk.id === prev.view.id) {
       before = measured || page.talkBox();
     }
+    // `⋯` の一覧は、その会話を会話のタブで見ている間だけ
+    if (S.menu !== null && (talk === null || talk.state !== "ready" || talk.id !== S.menu || pushed() || S.next !== null)) S.menu = null;
     const shown = talk === null ? null : withBelow(talk, st);
     const form = shown === null ? null : shown.compose;
     const next = form !== null && form.kind === "input" ? form.id : null;
@@ -675,6 +689,13 @@ export function createApp(env) {
     pruneAnswered(st);
     const turn = turnView({ topics: st.topics, seen: st.seen, zone: st.status && typeof st.status.timeZone === "string" ? st.status.timeZone : null, now: clock.now(), ask: turnAsk.input(st) });
     // 話題を始めるの形は #/new に入った時に作り、出たら捨てる（出の動きの間は描き続ける）
+    // 「この話題」の確かめ・押した行の 1 行・送っているモードは、画面を出たら戻す
+    const onOps = S.route.kind === "push" && S.route.name === "topic";
+    if (!onOps) {
+      S.opAsk = null;
+      S.opMsg = null;
+      S.modeWant = null;
+    }
     const onNew = S.route.kind === "push" && S.route.name === "new";
     if (!onNew) S.start = null;
     else if (S.start === null) {
@@ -699,6 +720,7 @@ export function createApp(env) {
       turn: baseOf(S.next || S.route, S.under).tab === "turn" ? turn : null,
       start: S.start === null ? null : startView({ topics: st.topics, status: st.status, models: modelsOf(st.models), form: S.start, busy: !!st.pending.start }),
       take: takeOf(st),
+      ops: onOps ? opsOf(st, talk) : null,
       typing: S.typing,
       on,
     });
@@ -745,6 +767,83 @@ export function createApp(env) {
     const current = S.talkId !== null ? S.talkId : handChannel(st.topics);
     const view = topicsView({ topics: st.topics, seen: st.seen, done: st.topicsDone, open: S.doneGroup, q: S.topicQ, others: S.othersOpen, current, running: st.running, zone, now: clock.now() });
     return { ...view, dev: !!(st.status && st.status.devMode === true), startNote: S.topicMsg };
+  }
+
+  // ===== `⋯` と「この話題」 =====
+
+  /**
+   * 「この話題」の形（#/ch/<id>/topic の id の会話。題は会話の面の題）。要約を待つ印が終わっていれば外し、送っているモードは読みがその値になるまで札をその値にする
+   */
+  function opsOf(st, talk) {
+    const id = S.route.kind === "push" && S.route.name === "topic" ? S.route.id : null;
+    const turns = id === null ? undefined : st.turns[id];
+    const now = clock.now();
+    const mark = id === null ? null : S.summing.get(id) || null;
+    if (mark !== null && !summaryLive(mark, turns, now)) S.summing.delete(id);
+    const v = opsView({ id, turns, topics: st.topics, title: talk && talk.id === id ? talk.title : null, pending: st.pending, summing: S.summing.get(id) || null, ask: S.opAsk, msg: S.opMsg, now });
+    const want = S.modeWant;
+    if (want === null || want.id !== id || v.mode === null) return v;
+    if (v.mode.value === want.value && !st.pending["mode:" + id]) {
+      S.modeWant = null;
+      return v;
+    }
+    return { ...v, mode: { ...v.mode, value: want.value } };
+  }
+
+  /** 今出ている「この話題」の形（出ていない・出の最中は null） */
+  function opsNow() {
+    if (!(S.route.kind === "push" && S.route.name === "topic") || S.next !== null) return null;
+    const st = store.get();
+    const v = opsOf(st, talkBase() ? talkOf(st) : null);
+    return v.state === "ready" ? v : null;
+  }
+
+  /** 押した行の 1 行を置く（「この話題」が同じ会話のまま出ている時だけ。描かない） */
+  function opLine(id, key, kind, text) {
+    if (text === null || !(S.route.kind === "push" && S.route.name === "topic" && S.route.id === id) || S.next !== null) return;
+    S.opMsg = { key, kind, text };
+  }
+
+  /** 終わった後の焦点: 失われていれば押した行のボタン、それも押せなければ戻る */
+  function opFocus(key) {
+    page.focusPushSel('[data-k="' + key + '"] .n-ops-btn', true);
+    page.focusPush();
+  }
+
+  /**
+   * 待ちにする・閉じる・会話を新しくするを送る。待ちは通ったら「待ちにしました」の 1 行、閉じる・新しくするは通ったら要約を待つ印を付け（その間は押せない）、
+   * SUMMARY_MAX_MS 経っても終わらなければ外して会話を読み直す。だめなら理由を 1 行
+   */
+  function runOp(id, key) {
+    const st = store.get();
+    const t = st.turns[id];
+    const ch = t && t.channel && typeof t.channel === "object" ? t.channel : {};
+    const afterId = lastRealId(t);
+    S.opMsg = null;
+    const p = key === "wait" ? store.wait(id) : key === "close" ? store.close(id) : store.renew(id);
+    draw();
+    p.then(
+      () => {
+        if (key === "wait") opLine(id, key, "ok", waitText(ch.title));
+        else {
+          const mark = { kind: key, afterId, at: clock.now() };
+          S.summing.set(id, mark);
+          clock.set(() => {
+            if (S.summing.get(id) !== mark) return;
+            S.summing.delete(id);
+            store.refresh("turns:" + id);
+            draw();
+          }, SUMMARY_MAX_MS);
+        }
+        draw();
+        opFocus(key);
+      },
+      (err) => {
+        opLine(id, key, "err", opNote(err));
+        draw();
+        opFocus(key);
+      },
+    );
   }
 
   // ===== 話題を始める =====
@@ -1072,6 +1171,81 @@ export function createApp(env) {
     },
     takeRecheck() {
       if (takeOpen()) take.recheck(S.route.id);
+    },
+    /** 会話の頭の `⋯`: 小さい一覧を開く・閉じる（読めた会話を会話のタブで見ている間だけ）。開いたら、タッチが主でない端末は最初の行へ焦点 */
+    more() {
+      const view = shownTalk === null ? null : shownTalk.view;
+      if (!view || view.state !== "ready" || !talkBase() || pushed() || S.next !== null) return;
+      S.menu = S.menu === view.id ? null : view.id;
+      draw();
+      if (S.menu !== null && !page.touch()) page.focusSel(".n-more-list button");
+    },
+    /** 一覧の外を押した: 閉じる（焦点が失われていれば `⋯` へ） */
+    moreOff() {
+      if (S.menu === null) return;
+      S.menu = null;
+      draw();
+      page.focusSel(".n-more-btn", true);
+    },
+    /** 一覧の行（この話題・設定）。閉じて `⋯` へ焦点を置いてから押して入る（戻った時の焦点の行き先） */
+    moreGo(key) {
+      const id = S.menu;
+      if (id === null || !MORE_ITEMS.some((i) => i.key === key)) return;
+      S.menu = null;
+      draw();
+      page.focusSel(".n-more-btn");
+      if (key === "topic") openPush("topic", id);
+      else openPush("look");
+    },
+    /** 「この話題」の操作の行: 待ちにするはすぐ送り、閉じる・新しくするはその行に確かめを出して［やめる］へ焦点（押せない行は何もしない） */
+    opAct(key) {
+      const v = opsNow();
+      const a = v ? v.acts.find((x) => x.key === key) : null;
+      if (!a || a.off) return;
+      if (key === "wait") {
+        runOp(S.route.id, key);
+        return;
+      }
+      S.opAsk = key;
+      S.opMsg = null;
+      draw();
+      page.focusPushSel(".n-ops-ask .n-ops-btn");
+    },
+    /** 確かめの［やめる］: 確かめを消し、その行のボタンへ焦点 */
+    opKeep() {
+      const key = S.opAsk;
+      if (key === null) return;
+      S.opAsk = null;
+      draw();
+      page.focusPushSel('[data-k="' + key + '"] .n-ops-btn');
+    },
+    /** 確かめの押す字（閉じる・新しくする）。確かめを出している行が押せる間だけ送る */
+    opYes(key) {
+      const v = opsNow();
+      if (!v || S.opAsk !== key || !v.ask || v.ask.key !== key) return;
+      S.opAsk = null;
+      runOp(S.route.id, key);
+    },
+    /** 許可のモードを選んだ（今の値・押せない間・知らない値は何もしない）。返るまで札は選んだ値。結果と失敗はモードの下に 1 行 */
+    opMode(value) {
+      const v = opsNow();
+      if (!v || v.mode === null || v.mode.off || value === v.mode.value || !MODE_ROWS.some((m) => m.id === value)) return;
+      const id = S.route.id;
+      S.opMsg = null;
+      S.modeWant = { id, value };
+      const p = store.mode(id, value);
+      draw();
+      p.then(
+        () => {
+          opLine(id, "mode", "ok", modeText(value));
+          draw();
+        },
+        (err) => {
+          if (S.modeWant !== null && S.modeWant.id === id && S.modeWant.value === value) S.modeWant = null;
+          opLine(id, "mode", "err", modeNote(err));
+          draw();
+        },
+      );
     },
     back: closePush,
     gone: finishLeave,
@@ -1406,11 +1580,19 @@ export function createApp(env) {
   }
 
   /**
-   * キーを押した。Esc で押して入る画面を閉じに行ったら true（つなぎ直しの面が出ている間は聞かない。裏の経路が押して入る画面のままでも、黙って戻らない）。
+   * キーを押した。Esc で `⋯` の一覧を閉じた・押して入る画面を閉じに行ったら true（一覧が先。つなぎ直しの面が出ている間は聞かない。裏の経路が押して入る画面のままでも、黙って戻らない）。
    * composing は変換中か（変換を取り消す Esc で画面を閉じない）
    */
   function keyDown(key, composing) {
-    if (composing === true || key !== "Escape" || !pushed() || store.get().conn === "auth") return false;
+    if (composing === true || key !== "Escape" || store.get().conn === "auth") return false;
+    // `⋯` の一覧が開いていれば、先に閉じて `⋯` へ
+    if (S.menu !== null) {
+      S.menu = null;
+      draw();
+      page.focusSel(".n-more-btn");
+      return true;
+    }
+    if (!pushed()) return false;
     closePush();
     return true;
   }
