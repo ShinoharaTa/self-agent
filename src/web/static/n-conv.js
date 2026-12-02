@@ -3,7 +3,7 @@
 // 読めた会話だけ: 上端の行（［前の会話を読む］は on.older()・読んでいる間は同じボタンが「読み込み中」で押せない）、「↓ 新しい返事」は on.end()、縦に送る箱の scroll は on.scroll({ scrollTop, clientHeight, scrollHeight })。
 // §4.6 の N1b-2: 送っている最中の仮の行は「あなた」の後ろに「送っています」。入力欄（Compose。view.compose が在る時だけ）は箱の外の foot に置き、打つ・送る・鍵は on.input・on.send・on.key へ。
 // §4.6 の N1b-3: 入力欄の焦点の出入りは on.focus()・on.blur() へ
-// §4.6 の N1c: 読めた会話の行の後ろに尾（「動いている」行と［止める］・順番待ちの文・［続ける］）。頭の題の右に「動いている N · 待ち N」（押すと on.live()）、開いている間は頭の下に一覧（行は on.goLive(id)、［止める］は on.stop(id)）。
+// §4.6 の N1c: 読めた会話の行の後ろに尾（「動いている」行と［止める］・順番待ちの文・［続ける］・利用枠待ちの文と［やり直さない］（#483。on.noretry(id)））。頭の題の右に「動いている N · 待ち N」（押すと on.live()）、開いている間は頭の下に一覧（行は on.goLive(id)、［止める］は on.stop(id)）。
 // ［止める］・［続ける］は押している間 disabled。経過の字は 1 秒ごとに替わるので aria-live を付けない
 // §4.6 の N1d: 行と尾の間にカード（n-card.js の Cards。view.cards）。押す・選ぶは on.card(name, ...args) へ
 // §4.6 の N5: 頭のすぐ下に 1 段（Strip。view.strip は n-strip.js の stripView。右腕 → 留めた話題 → 仮の 1 つ。横に送る）。札を押すと on.open(チャンネルの番号)。どの状態の会話でも出す
@@ -91,8 +91,8 @@ const boxOf = (event) => {
   return el ? { scrollTop: el.scrollTop, clientHeight: el.clientHeight, scrollHeight: el.scrollHeight } : null;
 };
 
-/** 動いている印（明滅する輪）と順番待ちの印（点線の輪）のクラス（字をつないで作らない） */
-const LIVE_MK = { run: { class: "n-live-mk" }, wait: { class: "n-live-mk n-live-mk-wait" } };
+/** 動いている印（明滅する輪）・順番待ちの印（点線の輪）・利用枠待ちの印（--stop の輪。#483）のクラス（字をつないで作らない） */
+const LIVE_MK = { run: { class: "n-live-mk" }, wait: { class: "n-live-mk n-live-mk-wait" }, limit: { class: "n-live-mk n-live-mk-limit" } };
 
 /** ［止める］（stop が null なら出さない。busy の間は「止めています」で押せない） */
 function stopButton(id, stop, call) {
@@ -134,11 +134,12 @@ function liveList(live, call) {
   </div>`;
 }
 
-/** 会話の尾（tail が null なら出さない）: 「動いている」行（印・いま · 経過 · 手順 n・［止める］）・順番待ちの文・［続ける］か［もう一度送る］ */
+/** 会話の尾（tail が null なら出さない）: 「動いている」行（印・いま · 経過 · 手順 n・［止める］）・順番待ちの文・［続ける］か［もう一度送る］・利用枠待ちの文と［やり直さない］（押している間は「取り消しています」で押せない） */
 function tailRow(tail, id, call) {
   if (!tail || typeof tail !== "object") return null;
   const run = tail.run && typeof tail.run === "object" ? tail.run : null;
   const cont = tail.cont && typeof tail.cont === "object" ? tail.cont : null;
+  const limit = tail.limit && typeof tail.limit === "object" ? tail.limit : null;
   return html`<div class="n-live-tail">
     ${run
       ? html`<div class="n-live-line" role="group" aria-label="動いている">
@@ -149,6 +150,13 @@ function tailRow(tail, id, call) {
       : null}
     ${tail.wait ? html`<p class="n-live-wait"><span class=${LIVE_MK.wait.class} aria-hidden="true"></span>${tail.wait}</p>` : null}
     ${cont ? html`<div class="n-live-cont"><button type="button" class="n-conv-btn" disabled=${cont.busy === true} onClick=${() => call("cont", id)}>${cont.kind === "resend" ? "もう一度送る" : "続ける"}</button></div>` : null}
+    ${limit
+      ? html`<div class="n-live-limit" role="group" aria-label="利用枠待ち">
+          <span class=${LIVE_MK.limit.class} aria-hidden="true"></span>
+          <p class="n-live-lt">${limit.text}</p>
+          <button type="button" class="n-live-stop" disabled=${limit.busy === true} onClick=${() => call("noretry", id)}>${limit.busy === true ? "取り消しています" : "やり直さない"}</button>
+        </div>`
+      : null}
   </div>`;
 }
 
@@ -173,6 +181,7 @@ const STRIP_MK = Object.freeze({
   stop: { class: "n-tp-mk n-tp-mk-stop" },
   run: { class: "n-tp-mk n-tp-mk-run" },
   queued: { class: "n-tp-mk n-tp-mk-queued" },
+  limit: { class: "n-tp-mk n-tp-mk-limit" },
   unread: { class: "n-tp-mk n-tp-mk-unread" },
   done: { class: "n-tp-mk n-tp-mk-done" },
   idle: { class: "n-tp-mk" },
@@ -196,7 +205,7 @@ function Strip({ items, onOpen }) {
 
 /**
  * 会話の面。view は talkView の結果に配線が below・compose・live・tail を足した物（無ければ読み込み中）、
- * on = { open(id), hand(), older(), end(), scroll(box), input(id, text), send(id), key(id, k) → boolean, focus(), blur(), live(), goLive(id), stop(id), cont(id), card(name, ...args), more(), moreOff(), moreGo(key) }
+ * on = { open(id), hand(), older(), end(), scroll(box), input(id, text), send(id), key(id, k) → boolean, focus(), blur(), live(), goLive(id), stop(id), cont(id), noretry(id), card(name, ...args), more(), moreOff(), moreGo(key) }
  */
 export function Conv({ view, on }) {
   const v = view && typeof view === "object" ? view : { state: "wait", title: "会話" };

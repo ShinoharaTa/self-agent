@@ -16,6 +16,7 @@ const MARK = {
   stop: { class: "n-tp-mk n-tp-mk-stop" },
   run: { class: "n-tp-mk n-tp-mk-run" },
   queued: { class: "n-tp-mk n-tp-mk-queued" },
+  limit: { class: "n-tp-mk n-tp-mk-limit" },
   unread: { class: "n-tp-mk n-tp-mk-unread" },
   done: { class: "n-tp-mk n-tp-mk-done" },
   idle: { class: "n-tp-mk" },

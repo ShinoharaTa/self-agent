@@ -3125,7 +3125,7 @@ test("n-run: 会話のタブで会話が決まっている間は running も読�
   const t = boot({ hash: "#/ch/5" }, w.routes);
   await flush();
   assert.equal(t.http.gets("/api/running"), 1);
-  assert.deepEqual(t.last().talk.tail, { run: { now: "Bash npm test", elapsed: "0:05", steps: 3, stop: { busy: false } }, wait: null, cont: null });
+  assert.deepEqual(t.last().talk.tail, { run: { now: "Bash npm test", elapsed: "0:05", steps: 3, stop: { busy: false } }, wait: null, cont: null, limit: null });
   // 予約は 1 つだけ。鳴ると、読まなくても描き直して受け取った後の時間を足す
   assert.equal(ticks(t).length, 1);
   t.clock.late(2000);
@@ -3203,7 +3203,7 @@ test("n-run: 順番待ちの会話に文が出る（一覧の queued。動き出
   w.routes["/api/topics"] = { status: 200, body };
   const t = boot({ hash: "#/ch/7" }, w.routes);
   await flush();
-  assert.deepEqual(t.last().talk.tail, { run: null, wait: "順番待ち。前の話題が終わると始まります。", cont: null });
+  assert.deepEqual(t.last().talk.tail, { run: null, wait: "順番待ち。前の話題が終わると始まります。", cont: null, limit: null });
   w.live.list = [liveRun("7")];
   await t.clock.advance(POLL.RUNNING_IDLE);
   assert.equal(t.last().talk.tail.wait, null);
@@ -3272,6 +3272,47 @@ test("n-run: ［もう一度送る］は失敗で止まった最後の返事に�
     assert.deepEqual(v.last().talk.tail.cont, { key: 22, busy: false, kind: "resend" }, error);
     assert.equal(formOf(v).note, note, error);
   }
+});
+
+test("n-run: 利用枠待ちの会話の尾に［やり直さない］。押すと noretry の POST。返るまで押せず、受け付けたら消える。409 stale は理由を 1 行（#483）", async () => {
+  const UNTIL = "2026-11-29T06:00:00.000Z";
+  const limitedBody = (): Obj => {
+    const body = topicsBody();
+    body.topics[0].limited = { until: UNTIL };
+    return body;
+  };
+  const w = liveWorld();
+  w.db["5"]?.push(row(22, "agent", "利用枠の上限で止まりました。15:00 ごろ自動でやり直します。", { outcome: "failed" }));
+  w.routes["/api/topics"] = { status: 200, body: limitedBody() };
+  const h = held();
+  w.routes["/api/channels/5/noretry"] = h.route;
+  const t = boot({ hash: "#/ch/5" }, w.routes);
+  await flush();
+  const tail = t.last().talk.tail;
+  assert.deepEqual([tail.cont, tail.limit.key, tail.limit.busy], [null, "5|" + UNTIL, false]);
+  assert.match(tail.limit.text, /^利用枠の上限で止まりました。\d\d:\d\d ごろ自動でやり直します$/);
+  const btn = find(liveEls(t, "n-live-limit")[0] as El, "n-live-stop")[0];
+  assert.equal(textOf(btn as El), "やり直さない");
+  (btn?.props.onClick as () => void)();
+  t.app.on.noretry("5");
+  assert.equal(t.log.filter((x) => x === "POST /api/channels/5/noretry").length, 1);
+  assert.equal(t.last().talk.tail.limit.busy, true);
+  // 受け付けたら（一覧がまだ limited を返していても）消える
+  await h.release({ status: 200, body: { dropped: true } });
+  assert.equal(t.last().talk.tail, null);
+  // 409 stale は出したまま、理由を 1 行
+  const u = liveWorld();
+  u.routes["/api/topics"] = { status: 200, body: limitedBody() };
+  u.routes["/api/channels/5/noretry"] = { status: 409, body: { error: "stale" } };
+  const v = boot({ hash: "#/ch/5" }, u.routes);
+  await flush();
+  v.app.on.noretry("5");
+  await flush();
+  assert.equal(v.last().talk.tail.limit.busy, false);
+  assert.equal(formOf(v).note, "この操作は古くなっています");
+  // 開いていない会話には送らない
+  v.app.on.noretry("7");
+  assert.equal(v.log.filter((x) => x.endsWith("/noretry")).length, 1);
 });
 
 test("n-run: 頭の「動いている N · 待ち N」を押すと一覧が開き、行を押すと閉じてその会話へ（履歴に積む）。無くなったら閉じる", async () => {

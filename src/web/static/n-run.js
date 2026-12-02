@@ -41,7 +41,7 @@
 import { answerNote, cardKeys, cardsView, closeNote, emptyDraft, moveNote, permitNote, pickLabel, pickOther, questionPicks } from "./n-ask.js";
 import { BAND_HOLD_MS, bandOf } from "./n-band.js";
 import { OLDER_PX, PINCH_RECHECK_MS, PINCH_SLACK, canMarkRead, findMod, handChannel, keepTop, lastRowId, nearEnd, newBelow, viewFit } from "./n-calc.js";
-import { contNote, liveTitle, liveView, livesView, pruneStopping, resendNote, runIds, runOf, stopNote, tailView } from "./n-live.js";
+import { contNote, liveTitle, liveView, livesView, noretryNote, pruneStopping, resendNote, runIds, runOf, stopNote, tailView } from "./n-live.js";
 import { NOTICES_SEEN_KEY, actNote, actResult, nextSeen, noticesView } from "./n-notice.js";
 import { MODE_ROWS, SUMMARY_MAX_MS, lastRealId, modeNote, modeText, opNote, opsView, summaryLive, waitText } from "./n-op.js";
 import { moreItems, pinMax, pinNote, placeAccepted, placeNote, placeView } from "./n-place.js";
@@ -118,6 +118,10 @@ export function createApp(env) {
     continuing: new Set(),
     /** ［続ける］を受け付けた返事の行の id（もう出さない。この画面の間だけ） */
     continued: new Set(),
+    /** ［やり直さない］を送っている最中の会話の id の集まり（約束が返るまで。#483） */
+    noretrying: new Set(),
+    /** ［やり直さない］を受け付けた利用枠待ち（"<id>|<until>"。一覧が読み直されるまで尾に出さない。この画面の間だけ） */
+    noretried: new Set(),
     /** 止める前の確かめを出しているリマインドの鍵（"rem:<id>"。無ければ null） */
     ask: null,
     /** タスクのタブの押した行の 1 行（n-task.js の tasksView の msg。無ければ null） */
@@ -400,7 +404,7 @@ export function createApp(env) {
     // 1024px 以上は頭の「動いている N · 待ち N」を出さない（右の柱の札がその代わり。§4.6 の N6b）
     const live = S.wide ? null : liveView({ running: st.running, topics: st.topics, at: runAt, now, stopping: S.stopping, open: S.liveOpen });
     // 会話の上の 1 段（§4.6 の N5。読めていない・消えた会話でも出す）
-    const strip = stripView({ topics: st.topics, seen: st.seen, running: st.running, open: view.id, title: view.title });
+    const strip = stripView({ topics: st.topics, seen: st.seen, running: st.running, open: view.id, title: view.title, zone: st.status && typeof st.status.timeZone === "string" ? st.status.timeZone : null });
     if (view.state !== "ready") return { ...view, compose: null, live, tail: null, cards: [], more: null, strip };
     const t = st.turns[view.id];
     const turns = t && Array.isArray(t.turns) ? t.turns.filter((turn) => turn && typeof turn === "object") : [];
@@ -569,7 +573,8 @@ export function createApp(env) {
   /** 会話の尾（n-live.js の tailView。読めた会話だけ） */
   function tailOf(view, st, now) {
     if (!view || view.state !== "ready") return null;
-    return tailView({ id: view.id, chan: view.chan, turns: st.turns[view.id], running: st.running, topics: st.topics, at: runAt, now, stopping: S.stopping, continued: S.continued, continuing: S.continuing });
+    const zone = st.status && typeof st.status.timeZone === "string" ? st.status.timeZone : null;
+    return tailView({ id: view.id, chan: view.chan, turns: st.turns[view.id], running: st.running, topics: st.topics, at: runAt, now, stopping: S.stopping, continued: S.continued, continuing: S.continuing, zone, dropped: S.noretried, noretrying: S.noretrying });
   }
 
   /** 経過を進める予約を合わせる（会話のタブを描いていて、表に出ていて、動いているターンが在る間だけ 1 つ） */
@@ -858,7 +863,8 @@ export function createApp(env) {
    * 入力欄の形は会話の入力欄と同じ composeView（下書き・送っている最中・入力欄の上の 1 行は会話ごとに同じ物）。読めていない会話は入力欄なし
    */
   function livesOf(st, center) {
-    const view = livesView({ running: st.running, topics: st.topics, turns: st.turns, sends: st.sends, at: runAt, now: clock.now(), stopping: S.stopping });
+    const zone = st.status && typeof st.status.timeZone === "string" ? st.status.timeZone : null;
+    const view = livesView({ running: st.running, topics: st.topics, turns: st.turns, sends: st.sends, at: runAt, now: clock.now(), stopping: S.stopping, zone });
     const hand = handChannel(st.topics);
     const cards = view.cards.map((c) => {
       const t = st.turns[c.id];
@@ -1598,6 +1604,32 @@ export function createApp(env) {
         (err) => {
           S.continuing.delete(id);
           const note = resend ? resendNote(err) : contNote(err);
+          if (note !== null) S.notes.set(id, note);
+          drawSettled();
+        },
+      );
+    },
+    /**
+     * ［やり直さない］（#483）: 利用枠待ちの依頼の自動のやり直しを取り消す（今の会話で、尾に出ている時だけ。送っている最中は押せない）。
+     * 受け付けたら尾から消す（一覧が読み直されると limited も消える）。通らなかったら入力欄の上に理由を 1 行
+     */
+    noretry(id) {
+      if (typeof id !== "string" || talkSub === null || talkSub.id !== id || S.noretrying.has(id)) return;
+      const tail = shownTalk === null ? null : tailOf(shownTalk.view, store.get(), clock.now());
+      if (tail === null || tail.limit === null) return;
+      const key = tail.limit.key;
+      S.noretrying.add(id);
+      S.notes.delete(id);
+      draw();
+      store.noretry(id).then(
+        () => {
+          S.noretrying.delete(id);
+          S.noretried.add(key);
+          drawSettled();
+        },
+        (err) => {
+          S.noretrying.delete(id);
+          const note = noretryNote(err);
           if (note !== null) S.notes.set(id, note);
           drawSettled();
         },

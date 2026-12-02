@@ -1,6 +1,10 @@
 // 新しい入口の「動いている」（docs/plan/web-ui-home.md §4.6 の N1c）: 実行中のターン・順番待ち・［続ける］の形を作る純粋な関数と字。画面の物・時計に触らない（今の時刻は呼ぶ側が now で渡す）。引数が変でも投げない。
 // 決まりは今の画面と同じ: 許可待ちの字は api.js の waitingText、経過は受け取った後の時間を足す（api.js の runningElapsed）、［続ける］を出す条件は chat.js の continuable、［止める］は実行中のターンが消えるまで押せない（chat.js の aborting）
 // 見た目の字は案 D の見本（いま · 経過、「順番待ち。前の話題が終わると始まります。」、「動いている N · 待ち N」）
+// 利用枠待ち（docs/plan/rate-limit-retry.md §4.6。#483 の PR-3b）: 会話の尾に「利用枠の上限で止まりました。HH:MM ごろ自動でやり直します」と［やり直さない］、右の柱の順番待ちの後ろに利用枠待ちの行
+import { hm } from "./n-time.js";
+import { limitText, limitedUntil } from "./n-topic.js";
+
 
 /** 順番待ちの会話の文 */
 export const QUEUED_TEXT = "順番待ち。前の話題が終わると始まります。";
@@ -82,6 +86,12 @@ export function liveTitle(topics, id) {
   return str(e && e.title) || "会話";
 }
 
+/** 会話の尾の利用枠待ちの文（時刻が読めなければ時刻を除く） */
+export function limitTail(until, zone) {
+  const t = hm(until, zone);
+  return "利用枠の上限で止まりました。" + (t === "" ? "" : t + " ごろ") + "自動でやり直します";
+}
+
 /** 順番待ちの会話の id（一覧で queued が真で、実行中のターンが無い物。一覧の順） */
 function queuedIds(topics, runs) {
   const busy = new Set(runs.map((r) => r.channelId));
@@ -119,9 +129,11 @@ export function liveView({ running, topics, at, now, stopping, open }) {
  * 会話の尾（行の後ろ）。id は開いている会話、chan はチャンネルの種類、turns はデータ層の turns[id]（読めた物）、continued は［続ける］・［もう一度送る］を受け付けた返事の id の Set、
  * continuing はそれを送っている最中の会話の Set。{ run, wait, cont } か、どれも無ければ null。
  * run: 実行中のターン（runRow の形）。wait: 順番待ちなら QUEUED_TEXT。cont: 最後の行が止まった返事で、セッションで、実行中のターンが無く、まだ受け付けていない時だけ { key, busy, kind }。
- * kind は手順の上限なら "cont"（［続ける］）、失敗（利用枠の上限を含む）なら "resend"（［もう一度送る］。#622）
+ * kind は手順の上限なら "cont"（［続ける］）、失敗（利用枠の上限を含む）なら "resend"（［もう一度送る］。#622）。
+ * limit: 一覧でその会話が利用枠待ち（limited）で、Claude Code のチャンネルでなく、実行中のターンが無く、［やり直さない］をまだ受け付けていない時だけ { key, text, busy }（#483）。
+ * key は "<id>|<until>"（dropped は受け付けた key の Set。一覧が読み直されるまで出さない）、busy は送っている最中（noretrying は会話の id の Set）。zone は時刻の字のため
  */
-export function tailView({ id, chan, turns, running, topics, at, now, stopping, continued, continuing }) {
+export function tailView({ id, chan, turns, running, topics, at, now, stopping, continued, continuing, zone, dropped, noretrying }) {
   if (typeof id !== "string" || id === "") return null;
   const runs = runsOf(running);
   const run = runs.find((r) => r.channelId === id) || null;
@@ -138,8 +150,14 @@ export function tailView({ id, chan, turns, running, topics, at, now, stopping, 
         ? "resend"
         : null;
   const cont = kind !== null ? { key: last.id, busy: continuing instanceof Set && continuing.has(id), kind } : null;
-  if (run === null && wait === null && cont === null) return null;
-  return { run: run === null ? null : runRow(run, at, now, stopping), wait, cont };
+  const until = run === null && chan !== "cc" ? limitedUntil(entries(topics).get(id)) : null;
+  const limitKey = until === null ? null : id + "|" + until;
+  const limit =
+    limitKey !== null && !(dropped instanceof Set && dropped.has(limitKey))
+      ? { key: limitKey, text: limitTail(until, zone), busy: noretrying instanceof Set && noretrying.has(id) }
+      : null;
+  if (run === null && wait === null && cont === null && limit === null) return null;
+  return { run: run === null ? null : runRow(run, at, now, stopping), wait, cont, limit };
 }
 
 /** 送り直せる失敗の返事の字（サーバーの FAILURE_REPLY。利用枠の上限で止まった時も同じ字） */
@@ -169,6 +187,8 @@ export const stopNote = (err) => noteOf(err, "止められませんでした。"
 export const contNote = (err) => noteOf(err, "続けられませんでした。", { running: "実行中のターンがあります", stale: "この操作は古くなっています" });
 /** ［もう一度送る］が通らなかった時の字（実行中は［続ける］と同じ。送り直せない（再起動の後・区切りの後など）は「この返事は送り直せません」、口が無い（404）は「この操作は古くなっています」） */
 export const resendNote = (err) => noteOf(err, "送り直せませんでした。", { running: "実行中のターンがあります", not_failed: "この返事は送り直せません" });
+/** ［やり直さない］が通らなかった時の字（409 stale = もう利用枠待ちでない（放った・取り消した・諦めた）は［止める］と同じ「この操作は古くなっています」） */
+export const noretryNote = (err) => noteOf(err, "取り消せませんでした。", { stale: "この操作は古くなっています" });
 
 // ===== 右の柱の「動いている」の札（§4.6 の N6b。1024px 以上だけ） =====
 // 形は案 D の PC の右の柱: 札ごとに 題・直近 3 行・いま · 経過・［止める］・小さい入力欄。札の下に順番待ちの行。行の字は案 D の logLines と同じ削り方（知らせの行は入れない）
@@ -207,9 +227,10 @@ function cardLines(t, sends, names) {
 /**
  * 右の柱の札の形（livesView）。running・topics・at・now・stopping は liveView と同じ、turns と sends はデータ層の turns・sends（会話の id → 物）。
  * { run, wait, cards, waits }。cards は動いている会話ごと（受け取った順）に { id, title, lines, now, elapsed, stop }（lines は { key, me, text }。読めていない会話は空）、
- * waits は順番待ちの会話ごと（一覧の順）に { id, title }。入力欄の形は呼ぶ側が足す（n-send.js の composeView）
+ * waits は順番待ちの会話ごと（一覧の順）に { id, title, limit: null }、その後ろに利用枠待ちの会話（動いている・順番待ちでない物。一覧の順）ごとに { id, title, limit: 「利用枠待ち · HH:MM ごろ」 }（#483）。
+ * 入力欄の形は呼ぶ側が足す（n-send.js の composeView）。zone は利用枠待ちの時刻の字のため
  */
-export function livesView({ running, topics, turns, sends, at, now, stopping }) {
+export function livesView({ running, topics, turns, sends, at, now, stopping, zone }) {
   const runs = runsOf(running);
   const names = new Map([...entries(topics)].filter(([, e]) => str(e.title) !== "").map(([id, e]) => [id, e.title]));
   const tt = turns && typeof turns === "object" ? turns : {};
@@ -218,6 +239,11 @@ export function livesView({ running, topics, turns, sends, at, now, stopping }) 
     const row = runRow(r, at, now, stopping);
     return { id: r.channelId, title: liveTitle(topics, r.channelId), lines: cardLines(tt[r.channelId], ss[r.channelId], names), now: row.now, elapsed: row.elapsed, stop: row.stop };
   });
-  const waits = queuedIds(topics, runs).map((id) => ({ id, title: liveTitle(topics, id) }));
+  const queued = queuedIds(topics, runs);
+  const busy = new Set([...runs.map((r) => r.channelId), ...queued]);
+  const limits = [...entries(topics)]
+    .filter(([id, e]) => !busy.has(id) && limitedUntil(e) !== null)
+    .map(([id, e]) => ({ id, title: liveTitle(topics, id), limit: limitText(limitedUntil(e), zone) }));
+  const waits = [...queued.map((id) => ({ id, title: liveTitle(topics, id), limit: null })), ...limits];
   return { run: cards.length, wait: waits.length, cards, waits };
 }

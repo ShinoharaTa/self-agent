@@ -6,7 +6,7 @@
 // 右腕の札の作業中は handRowModel と同じく実行中のターンで見る（running）
 import { isUnread, rowMark } from "./n-calc.js";
 import { takeHref } from "./n-route.js";
-import { stamp } from "./n-time.js";
+import { hm, stamp } from "./n-time.js";
 
 /** 待機に出す数（案 D の見本と同じ） */
 export const WAIT_MAX = 5;
@@ -27,6 +27,8 @@ const STOPPED_WORD = Object.freeze({ max_turns: "上限で停止", failed: "失�
 /** 止まって番になった種類（印を止まった色にする） */
 const STOP_KINDS = Object.freeze(["max_turns", "failed"]);
 const SEP = " · ";
+/** 利用枠待ちの語（docs/plan/rate-limit-retry.md §4.6。#483 の PR-3b） */
+const LIMIT_WORD = "利用枠待ち";
 
 const str = (value) => (typeof value === "string" ? value : "");
 const filled = (value) => typeof value === "string" && value !== "";
@@ -46,14 +48,26 @@ export function topicHits(topic, place, words) {
   return words.every((w) => text.includes(w));
 }
 
+/** 利用枠待ちのやり直す予定の時刻（/api/topics の limited.until。無ければ null） */
+export function limitedUntil(entry) {
+  const l = entry && typeof entry === "object" && entry.limited && typeof entry.limited === "object" ? entry.limited : null;
+  return l !== null && filled(l.until) ? l.until : null;
+}
+
+/** 「利用枠待ち · 15:00 ごろ」（時刻が読めなければ「利用枠待ち」だけ） */
+export function limitText(until, zone) {
+  const t = hm(until, zone);
+  return t === "" ? LIMIT_WORD : LIMIT_WORD + SEP + t + " ごろ";
+}
+
 /** ch: の話題のチャンネル（ほかは null） */
 const channelOf = (id) => (typeof id === "string" && id.startsWith("ch:") && id.length > 3 ? id.slice(3) : null);
 
 /**
- * 行の印と状態の語。印は "turn"（番）・"stop"（上限・失敗で止まった番）・"run"・"queued"・"unread"・"done"・"idle"。
- * 語は あなたの番 > 作業中 > 順番待ち > 止まった の 1 つ（無ければ null。今の画面の rowModel と同じ順）
+ * 行の印と状態の語。印は "turn"（番）・"stop"（上限・失敗で止まった番）・"run"・"queued"・"limit"（利用枠待ち。#483）・"unread"・"done"・"idle"。
+ * 語は あなたの番 > 作業中 > 順番待ち > 利用枠待ち > 止まった の 1 つ（無ければ null。今の画面の rowModel と同じ順）。zone は利用枠待ちの時刻の字のため
  */
-export function stateOf(topic, seen) {
+export function stateOf(topic, seen, zone) {
   const mark = rowMark(topic, (channelId, last) => isUnread(channelId, last, seen));
   const kind = topic.turn && typeof topic.turn === "object" ? topic.turn.kind : null;
   if (mark === "turn") return { mark: STOP_KINDS.includes(kind) ? "stop" : "turn", word: "あなたの番" + (Object.hasOwn(TURN_WORD, kind) ? SEP + TURN_WORD[kind] : "") };
@@ -61,6 +75,9 @@ export function stateOf(topic, seen) {
   // 済みも、最後の返事を読んでいなければ未読の印（今の画面の rowMark と同じ）
   if (topic.state === "done") return { mark: mark === "unread" ? "unread" : "done", word: null };
   if (topic.queued === true) return { mark: "queued", word: "順番待ち" };
+  // 利用枠待ち（サーバーが止まったにも番にもしない。未読でも印は利用枠待ち）
+  const until = limitedUntil(topic);
+  if (until !== null) return { mark: "limit", word: limitText(until, zone) };
   if (topic.stopped === true) return { mark: mark === "unread" ? "unread" : "idle", word: Object.hasOwn(STOPPED_WORD, topic.ended) ? STOPPED_WORD[topic.ended] : "停止" };
   return { mark: mark === "unread" ? "unread" : "idle", word: null };
 }
@@ -70,7 +87,7 @@ export function stateOf(topic, seen) {
  * 返す: { key, id（ch: の行はチャンネル、ほかは null）, href（cc: の行の取り込みの道。n-route.js の takeHref。ほかは null）, title, mark, sub, unread, done, pin, hand, current }
  */
 function topicRow(t, place, ctx) {
-  const s = stateOf(t, ctx.seen);
+  const s = stateOf(t, ctx.seen, ctx.zone);
   const channelId = channelOf(t.id);
   // 状態の語が無い時だけ、最後に動いた時刻（今の画面と同じ。履歴の無い行は出さない）
   const time = s.word === null && filled(t.activityAt) ? stamp(t.activityAt, ctx.now, ctx.zone) : "";
@@ -90,16 +107,25 @@ function topicRow(t, place, ctx) {
   };
 }
 
-/** 右腕の行（右腕が無ければ { none: true, note }）。番 > 作業中（実行中のターンが在る）> 未読 > いつでも話せる */
+/** 右腕の行（右腕が無ければ { none: true, note }）。番 > 作業中（実行中のターンが在る）> 利用枠待ち > 未読 > いつでも話せる */
 export function handRow(data, ctx) {
   const h = listOf(data, "rightHands")[0];
   if (!h || !filled(h.id)) return { none: true, note: HAND_NONE };
   const channelId = channelOf(h.id);
   const kind = h.turn && typeof h.turn === "object" ? h.turn.kind : null;
   const running = !h.turn && channelId !== null && ctx.running.includes(channelId);
-  const unread = !h.turn && !running && channelId !== null && isUnread(channelId, h.last, ctx.seen);
-  const mark = h.turn ? (STOP_KINDS.includes(kind) ? "stop" : "turn") : running ? "run" : unread ? "unread" : "idle";
-  const word = h.turn ? "あなたの番" + (Object.hasOwn(TURN_WORD, kind) ? SEP + TURN_WORD[kind] : "") : running ? "動いている" : unread ? "未読の返事" : "いつでも話せる";
+  const until = !h.turn && !running ? limitedUntil(h) : null;
+  const unread = !h.turn && !running && until === null && channelId !== null && isUnread(channelId, h.last, ctx.seen);
+  const mark = h.turn ? (STOP_KINDS.includes(kind) ? "stop" : "turn") : running ? "run" : until !== null ? "limit" : unread ? "unread" : "idle";
+  const word = h.turn
+    ? "あなたの番" + (Object.hasOwn(TURN_WORD, kind) ? SEP + TURN_WORD[kind] : "")
+    : running
+      ? "動いている"
+      : until !== null
+        ? limitText(until, ctx.zone)
+        : unread
+          ? "未読の返事"
+          : "いつでも話せる";
   return { none: false, id: channelId, mark, sub: word, unread, current: channelId !== null && channelId === ctx.current };
 }
 

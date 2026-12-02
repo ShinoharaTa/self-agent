@@ -135,6 +135,26 @@ test("n-topic: 右腕の行（番・止まった番・未読・無い・開い�
   assert.equal(view({ current: HAND }).hand.current, true);
 });
 
+test("n-topic: 利用枠待ち（#483）は 順番待ちの後・止まったの前で、印 limit と「利用枠待ち · HH:MM ごろ」。未読でも印は利用枠待ち。右腕も同じ", () => {
+  const limited = { until: "2026-11-29T06:00:00.000Z" };
+  const rows = (list: Obj[]): Obj[] => {
+    const v = topicsView({ topics: data({ topics: list }), seen: {}, done: null, open: null, q: "", others: false, current: null, zone: ZONE, now: NOW });
+    return [...v.waiting, ...v.groups.flatMap((g: Obj) => g.rows)];
+  };
+  const [a] = rows([topic("ch:31", { limited, last: { id: 9, at: "2026-11-29T02:00:00.000Z", kind: "agent" } })]);
+  assert.deepEqual([a!.mark, a!.sub, a!.unread], ["limit", "kakeibo · 利用枠待ち · 15:00 ごろ", false]);
+  // 番・作業中・順番待ちが先
+  assert.equal(rows([topic("ch:32", { limited, mark: "running" })])[0]!.mark, "run");
+  assert.equal(rows([topic("ch:33", { limited, queued: true })])[0]!.mark, "queued");
+  // limited が null・変な形なら今と同じ
+  assert.equal(rows([topic("ch:34", { limited: null })])[0]!.mark, "idle");
+  assert.equal(rows([topic("ch:35", { limited: { until: 5 } })])[0]!.mark, "idle");
+  const hand = view({ topics: data({ rightHands: [{ id: `ch:${HAND}`, title: "右腕", turn: null, last: { id: 3, at: "", kind: "agent" }, limited }] }) }).hand;
+  assert.deepEqual([hand.mark, hand.sub, hand.unread], ["limit", "利用枠待ち · 15:00 ごろ", false]);
+  const turn = view({ topics: data({ rightHands: [{ id: `ch:${HAND}`, title: "右腕", turn: { kind: "permission" }, last: null, limited }] }) }).hand;
+  assert.equal(turn.mark, "turn");
+});
+
 test("n-topic: 探す（題・場所・人格。語は全部。待機を出さず群に戻す。右腕は「右腕」の時だけ。当たらなければ文）", () => {
   assert.deepEqual(filterWords("  CSV  書き "), ["csv", "書き"]);
   assert.equal(topicHits({ title: "x", persona: "書き手" }, "blog", ["blog", "書き"]), true);

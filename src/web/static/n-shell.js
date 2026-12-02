@@ -70,6 +70,7 @@ export function Shell({ route, base, leaving, band, gate, pref, badges, talk, ta
     goLive: (id) => call("goLive", id),
     stop: (id) => call("stop", id),
     cont: (id) => call("cont", id),
+    noretry: (id) => call("noretry", id),
     card: (name, ...args) => call("card", name, ...args),
     more: () => call("more"),
     moreOff: () => call("moreOff"),
