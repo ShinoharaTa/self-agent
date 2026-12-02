@@ -353,6 +353,17 @@ export function createHandler(deps: HandlerDeps): Handler {
       session?.closedAt ?? null,
     ]);
   };
+  /**
+   * 利用枠待ちの行の、やり直しで WebFetch に渡す URL（key は channelId。プロセス内。右腕・GitHub からの依頼は空）。
+   * 再起動で消えたら、retryLimited は依頼の本文の URL を使う
+   */
+  const retryUrls = new Map<string, string[]>();
+  /** [もう一度送る] で送り直す依頼。自動のやり直しのターンなら、元の依頼の本文を owner の発言として送る（回数・「（自動の送信）」を持ち越さない） */
+  const resendable = (request: TurnRequest): TurnRequest => {
+    if (request.retry === undefined) return request;
+    const { retry, ...rest } = request;
+    return { ...rest, content: retry.requestText };
+  };
   /** 積んだが、まだ始まっていない発言のターンの数（key は channelId。0 になったら消す） */
   const queued = new Map<string, number>();
   const unqueue = (channelId: string): void => {
@@ -514,7 +525,8 @@ export function createHandler(deps: HandlerDeps): Handler {
     /** 取り消しの 1 行を先頭に付けた返信の本文（history の行には付けない） */
     const withCancelled = (text: string): string => (cancelled ? `${LIMIT_RETRY_CANCELLED_LINE}\n${text}` : text);
     // 返事の行は返信の後に書く（text は REVIVED_NOTE を付ける前の返信の本文）
-    const recordReply = (text: string, withButtons = false): number | undefined => {
+    /** turnEnd が偽なら統括のまとめに渡さない（利用枠待ちの待つ間の返事は番でも失敗でもない。決定 7） */
+    const recordReply = (text: string, withButtons = false, turnEnd = true): number | undefined => {
       const stored = storedOutcome(outcome);
       const durationMs = finished.ok ? finished.durationMs : now().getTime() - startedAt;
       const rowId = recordHistory(
@@ -535,7 +547,7 @@ export function createHandler(deps: HandlerDeps): Handler {
         log,
       );
       // 統括のまとめは話題（セッションのチャンネル）のターンだけ。返信・history・ターンの結果は変えない
-      if (kind !== "session" || deps.onTurnEnd === undefined) return rowId;
+      if (kind !== "session" || deps.onTurnEnd === undefined || !turnEnd) return rowId;
       try {
         deps.onTurnEnd({
           guildId,
@@ -544,8 +556,10 @@ export function createHandler(deps: HandlerDeps): Handler {
           outcome: stored,
           ...(request.via === undefined ? {} : { via: request.via }),
           byRightHand: current?.origin === "inbox",
-          // Discord のオーナーの発言への返信で返した（上限の 1 通は返信にしない）。やり直しのターンの終わりは鳴らさない（§5.3）ので、鳴った扱いにする
-          pinged: request.retry !== undefined || (request.source === "discord" && request.replyToId !== undefined && !withButtons),
+          // Discord のオーナーの発言への返信で返した（上限の 1 通は返信にしない）
+          pinged: request.source === "discord" && request.replyToId !== undefined && !withButtons,
+          // 利用枠待ちの自動のやり直しのターンの終わりは鳴らさない（§5.3）
+          ...(request.retry === undefined ? {} : { quiet: true }),
         });
       } catch {
         log("まとめの受け付けに失敗しました");
@@ -586,9 +600,9 @@ export function createHandler(deps: HandlerDeps): Handler {
         components: [{ kind: "buttons", buttons: [noRetryButton(channelId)] }],
         ...(request.replyToId === undefined ? {} : { replyToId: request.replyToId }),
       });
-      const rowId = recordReply(text, true);
+      const rowId = recordReply(text, true, false);
       // ［もう一度送る］（Web の口）で送り直せるよう、セッションのチャンネルでは依頼を覚えておく（送り直したら予約は消す）
-      if (kind === "session") failedRequests.set(channelId, { request, rowId, conversation: conversationOf(channelId) });
+      if (kind === "session") failedRequests.set(channelId, { request: resendable(request), rowId, conversation: conversationOf(channelId) });
       return;
     }
     // sdk-runner は result の失敗を subtype から書き始める
@@ -601,7 +615,7 @@ export function createHandler(deps: HandlerDeps): Handler {
           components: [{ kind: "buttons", buttons: [resendTurnButton(channelId)] }],
           ...(request.replyToId === undefined ? {} : { replyToId: request.replyToId, pingReply: true }),
         });
-        failedRequests.set(channelId, { request, rowId: recordReply(recorded), conversation: conversationOf(channelId) });
+        failedRequests.set(channelId, { request: resendable(request), rowId: recordReply(recorded), conversation: conversationOf(channelId) });
         return;
       }
       await reply(request, withCancelled(recorded));
@@ -639,12 +653,22 @@ export function createHandler(deps: HandlerDeps): Handler {
     const attempts = request.retry === undefined ? 0 : nextLimitRetryAttempts(request.retry.attempts);
     if (!plan.auto || attempts === undefined) {
       store.remove(channelId);
+      retryUrls.delete(channelId);
       const reason: LimitRetryGiveUp = !plan.auto ? plan.reason : "gave_up";
       if (reason === "stale") log(`利用枠の解除の時刻が古すぎるため自動でやり直しません（guild=${guildId}）`);
       if (reason === "gave_up") log(`利用枠待ちの依頼をやり直しても上限だったため諦めました（guild=${guildId}）`);
       return { auto: false, reason };
     }
     const waiting = store.get(channelId);
+    // WebFetch で取得できる URL はメモリに持つ（まとめる時は和集合。再起動の後の行は retryLimited が依頼の本文から作る）
+    const urls = request.allowedUrls ?? extractUrls(request.content);
+    const kept = retryUrls.get(channelId);
+    retryUrls.set(
+      channelId,
+      request.retry === undefined && waiting !== undefined
+        ? [...new Set([...(kept ?? extractUrls(waiting.requestText)), ...urls])]
+        : [...urls],
+    );
     const base =
       request.retry !== undefined
         ? { stoppedAt: request.retry.stoppedAt, attempts, requestText: request.retry.requestText }
@@ -797,7 +821,7 @@ export function createHandler(deps: HandlerDeps): Handler {
       // 送り直したら、利用枠待ちの自動のやり直しは取り消す（§4.5。知らせは出さない）
       if (deps.limitRetries?.remove(channelId) === true) log(`[もう一度送る] で利用枠待ちの依頼の自動のやり直しを取り消しました（guild=${guildId}）`);
       // owner の行は submit で書き直す（Web の発言の行の id は持ち越さない）
-      const { historyId: _, ...rest } = failed.request;
+      const { historyId: _, retry: _retry, ...rest } = failed.request;
       const done = submit({ ...rest, at }).catch((error: unknown) => {
         log(`ターンの処理中にエラーが発生しました: ${describeError(error)}`);
       });
@@ -812,9 +836,14 @@ export function createHandler(deps: HandlerDeps): Handler {
         if (session === undefined || session.state === "done" || session.state === "deleted") return { result: "gone" };
       }
       if (deps.stopping?.() === true) return { result: "busy" };
+      // 持ち主の Bot がまだ Discord に繋がっていない（足した人格のログイン前）なら待つ
+      if (deps.ownerConnected?.(row.channelId) === false) return { result: "busy" };
       if (running.has(row.channelId) || queued.has(row.channelId) || queue.has(row.channelId)) return { result: "busy" };
       const taken = store.take(row.channelId, limitRetryFloor(at));
       if (taken === undefined) return { result: "gone" };
+      // メモリに無い（再起動の後）なら依頼の本文の URL
+      const allowedUrls = retryUrls.get(taken.channelId) ?? extractUrls(taken.requestText);
+      retryUrls.delete(taken.channelId);
       const done = submit({
         guildId: taken.guildId,
         channelId: taken.channelId,
@@ -822,8 +851,7 @@ export function createHandler(deps: HandlerDeps): Handler {
         content: limitRetryPrompt(taken.requestText),
         at,
         source: "discord",
-        // 引用の中の URL は WebFetch の許可に入れない（元の依頼の入口は表に無い）
-        allowedUrls: [],
+        allowedUrls,
         retry: { stoppedAt: taken.stoppedAt, attempts: taken.attempts, requestText: taken.requestText },
       }).catch((error: unknown) => {
         log(`ターンの処理中にエラーが発生しました: ${describeError(error)}`);

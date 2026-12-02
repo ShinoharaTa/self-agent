@@ -114,6 +114,9 @@ test("n-live: ［もう一度送る］は 最後の行が失敗で止まった�
   assert.deepEqual(tailView({ ...base, turns }).cont, { key: 2, busy: false, kind: "resend" });
   // 失敗の返事でない字の失敗（プロジェクトのセッションを動かせない等）はサーバーが送り直さないので出さない
   assert.equal(tailView({ ...base, turns: { turns: [agent(2, "failed")] } }), null);
+  // 利用枠の上限で自動にしない・諦めた返事（失敗の返事の後に理由。#483）でも出す
+  const gaveUp = { ...agent(2, "failed"), text: `${RESENDABLE_TEXT}（自動ではやり直しません: 3 回やり直しても上限でした）` };
+  assert.deepEqual(tailView({ ...base, turns: { turns: [gaveUp] } }).cont, { key: 2, busy: false, kind: "resend" });
   assert.deepEqual(tailView({ ...base, turns, continuing: new Set(["5"]) }).cont, { key: 2, busy: true, kind: "resend" });
   assert.equal(tailView({ ...base, turns, continued: new Set([2]) }), null);
   assert.equal(tailView({ ...base, turns, chan: "inbox" }), null);

@@ -228,6 +228,14 @@ test("inScope: all・long（via 在り／120 秒ちょうど／done 以外／ど
   assert.equal(inScope({ ...short, outcome: "failed", via: "github", durationMs: LEAD_LONG_MS }, "right_hand"), false);
 });
 
+test("ringsFor: quiet（利用枠待ちの自動のやり直しのターン。#483）はどの値でも鳴らさない", () => {
+  for (const ring of ["off", "all", "stopped", "long"] as const) {
+    for (const outcome of ["done", "max_turns", "failed", "aborted"] as const) {
+      assert.equal(ringsFor(event("111", { outcome, durationMs: LEAD_LONG_MS, quiet: true }), ring), false, `${ring} ${outcome}`);
+    }
+  }
+});
+
 test("ringsFor: 4 つの値 ×（done 短い／done 120 秒以上／max_turns／failed／aborted）× pinged", () => {
   const cases: Array<[string, Partial<TurnEndEvent>]> = [
     ["doneShort", { outcome: "done", durationMs: LEAD_LONG_MS - 1 }],
