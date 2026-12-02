@@ -10,7 +10,7 @@
   display: flex;
   align-items: flex-end;
   gap: var(--s3);
-  margin: 0 0 var(--s3);
+  margin: 0 0 var(--s5);
 }
 
 .n-turn-n {
@@ -130,8 +130,9 @@
   background: var(--on-accent);
 }
 
+/* 強い地の上では、止まった番も --on-accent の丸（--stop を強い地に置かない） */
 .n-turn-strong .n-turn-stop::before {
-  background: var(--stop);
+  background: var(--on-accent);
 }
 
 .n-turn-strong .n-turn-open,

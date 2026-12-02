@@ -7,12 +7,11 @@ import { Gate } from "./n-gate.js";
 import { Look } from "./n-look.js";
 import { Notices } from "./n-notices.js";
 import { PUSH_TITLE } from "./n-route.js";
-import { Soon } from "./n-soon.js";
 import { Tabs } from "./n-tabs.js";
 import { Tasks } from "./n-tasks.js";
 import { Topics } from "./n-topics.js";
 import { Turns } from "./n-turns.js";
-import { Push, View } from "./n-view.js";
+import { Push } from "./n-view.js";
 
 /** タブの面の題（あなたの番は、0 件でタブの名前が「次にやる事」でも同じ題） */
 export const TAB_TITLE = Object.freeze({ talk: "会話", topics: "話題", turn: "あなたの番", tasks: "タスク", notices: "通知" });
@@ -92,9 +91,7 @@ export function Shell({ route, base, leaving, band, gate, pref, badges, talk, ta
         ? html`<${Notices} view=${notices} on=${noticesOn} />`
         : tab === "topics"
         ? html`<${Topics} view=${topics} on=${topicsOn} />`
-        : tab === "turn"
-        ? html`<${Turns} view=${turn} on=${{ open: (id) => call("open", id) }} />`
-        : html`<${View} title=${TAB_TITLE[tab]}><${Soon} onLook=${() => call("look")} /><//>`}
+        : html`<${Turns} view=${turn} on=${{ open: (id) => call("open", id) }} />`}
     </main>
     ${hide ? null : html`<${Tabs} current=${tab} badges=${badges} onTab=${(id) => call("tab", id)} inert=${pushed} />`}
     ${pushed

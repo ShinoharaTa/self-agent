@@ -229,7 +229,7 @@ const NEXT_SHOTS: readonly string[] = [
   "phone-dark-next-running", "phone-light-next-queued", "phone-dark-next-stopping", "phone-dark-next-stopped", "phone-dark-next-continue",
   "phone-dark-next-tasks", "phone-dark-next-tasks-result", "phone-dark-next-tasks-ask", "phone-dark-next-tasks-zero", "phone-light-next-tasks-kaki",
   "phone-dark-next-notices-badge", "phone-dark-next-notices", "phone-dark-next-notices-act", "phone-dark-next-notices-zero", "phone-light-next-notices",
-  "phone-dark-next-turn", "phone-dark-next-turn-replies", "phone-dark-next-turn-zero", "phone-dark-next-turn-none", "phone-light-next-turn",
+  "phone-dark-next-turn", "phone-dark-next-turn-replies", "phone-dark-next-turn-zero", "phone-dark-next-turn-none", "phone-dark-next-turn-stopped", "phone-light-next-turn",
   "phone-dark-next-topics", "phone-dark-next-topics-find", "phone-dark-next-topics-done", "phone-light-next-topics",
   // 会話の中のカード（§4.6 の N1d）: 種類ごとに明暗 1 組
   ...(["dark", "light"] as const).flatMap((theme) => ["permission", "question", "close", "move", "stop"].map((kind) => `phone-${theme}-next-card-${kind}`)),
@@ -7339,11 +7339,9 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
             if (now.history !== before) problems.push(`タブ ${i + 1}: 履歴が ${before} → ${now.history}`);
             if (now.title !== title) problems.push(`タブ ${i + 1}: 面の題が ${String(now.title)}`);
             problems.push(...tabProblems(now, i + 1, `タブ ${i + 1}`));
-            // 準備中の面（［設定］と今までの画面へのリンク）はどのタブにも残らない（話題は話題の面。§4.6 の N2a。あなたの番はあなたの番の面。N3a。タスクはタスクの面。N4a。通知は通知の面。N4b）
-            const link = await page.evaluate(() => document.querySelector(".n-main .n-soon-link")?.getAttribute("href") ?? null);
+            // どのタブもその面（話題は §4.6 の N2a。あなたの番は N3a。タスクは N4a。通知は N4b）
             const FACE: Record<string, string> = { "#/topics": ".n-main .n-tp", "#/turn": ".n-main .n-turns", "#/tasks": ".n-main .n-tasks", "#/notices": ".n-main .n-notes" };
-            const face = FACE[hash] ?? ".n-main .n-soon";
-            if (link !== null || (await page.locator(face).count()) !== 1) problems.push(`タブ ${i + 1}: ${title}の面が無い（準備中の面のリンク ${String(link)}）`);
+            if ((await page.locator(FACE[hash] ?? "").count()) !== 1) problems.push(`タブ ${i + 1}: ${title}の面が無い`);
           }
           // 古い経路は、同じ hash を付けて / へ（/ は空の html に差し替え、今の殻を起こさない）
           const legacy = base + "/";
@@ -8626,16 +8624,16 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
     // あなたの番のタブ（§4.6 の N3a）: 一覧の応答を作り物に差し替える（ほかの欄は本物のまま）。番は 右腕・許可・質問・判断待ち・締めの確認・付け替えの提案・上限・失敗・cc: の 9 つ、
     // 返事が来ている話題は 3 つ（最後の行を見ていない返事に）。0 件（返事だけ）と、どちらも無い面、明るい藍。数とカードの数が同じ・［開く］で会話へ・cc: は今の殻へのリンク・当たり・横にはみ出さない
     const turnAt = (min: number): string => new Date(Date.now() - min * 60000).toISOString();
-    /** 番と返事を作り物にし（mode: all は番と返事、replies は返事だけ、none はどちらも無し）、返す関数で外す */
-    async function fakeTurns(page: Page, mode: "all" | "replies" | "none"): Promise<() => Promise<void>> {
+    /** 番と返事を作り物にし（mode: all は番と返事、replies は返事だけ、none はどちらも無し、stopped は上限・失敗の番 2 つだけ（一番上が止まった番）)、返す関数で外す */
+    async function fakeTurns(page: Page, mode: "all" | "replies" | "none" | "stopped"): Promise<() => Promise<void>> {
       const match = (url: URL): boolean => url.pathname === "/api/topics";
       const handler = async (route: Route): Promise<void> => {
         const response = await route.fetch();
         const json = (await response.json()) as Record<string, any>;
         const topics: Array<Record<string, any>> = Array.isArray(json.topics) ? json.topics : [];
         const open = topics.filter((t) => typeof t.id === "string" && t.id.startsWith("ch:") && t.state !== "done" && t.pinned !== true && t.mark !== "running");
-        const turns = mode === "all" ? open.slice(0, 7) : [];
-        const replies = mode === "none" ? [] : open.slice(7, 10);
+        const turns = mode === "all" ? open.slice(0, 7) : mode === "stopped" ? open.slice(0, 2) : [];
+        const replies = mode === "all" || mode === "replies" ? open.slice(7, 10) : [];
         const KINDS = [
           { kind: "permission", summary: "Bash: npm test -- receipts", since: turnAt(3) },
           { kind: "question", summary: "見出しはいくつにしますか", since: turnAt(12) },
@@ -8647,7 +8645,7 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
         ];
         const next = topics.map((t) => {
           const i = turns.indexOf(t);
-          if (i >= 0) return { ...t, mark: "turn", turn: { expiresAt: null, ...KINDS[i] } };
+          if (i >= 0) return { ...t, mark: "turn", turn: { expiresAt: null, ...KINDS[mode === "stopped" ? i + 5 : i] } };
           const r = replies.indexOf(t);
           if (r >= 0) return { ...t, mark: null, turn: null, activityAt: turnAt(5 + r * 50), last: { id: 990100 + r, at: turnAt(5 + r * 50), kind: "agent" } };
           // ほかの話題は番も未読の返事も無しに
@@ -8689,7 +8687,7 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
       ...(n.body === null || n.body.scrollWidth > n.body.clientWidth ? [`d ${where}: あなたの番の箱が横にはみ出す（${JSON.stringify(n.body)}）`] : []),
       ...n.hits.filter((r) => r.height < HIT_MIN.phone || r.width < HIT_MIN.phone).map((r) => `${where}: 当たりが ${Math.round(r.width)}×${Math.round(r.height)}`),
     ];
-    const turnNames = ["phone-dark-next-turn", "phone-dark-next-turn-replies", "phone-dark-next-turn-zero", "phone-dark-next-turn-none"];
+    const turnNames = ["phone-dark-next-turn", "phone-dark-next-turn-replies", "phone-dark-next-turn-zero", "phone-dark-next-turn-none", "phone-dark-next-turn-stopped"];
     if (turnNames.some(wanted)) {
       const label = "next-phone-dark-turn";
       const { ctx, page } = await contextFor("phone", "dark", label);
@@ -8742,6 +8740,21 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
             problems.push(...turnProblems(e, "無し"));
             if (e.cards.length !== 0 || e.replies.length !== 0 || e.msgs.join("・") !== "番は片付きました。新しい返事もありません。") problems.push(`無し: カード ${e.cards.length}・返事 ${e.replies.length}・文 ${e.msgs.join("・")}`);
             if (problems.length === 0) await shot(page, "phone-dark-next-turn-none");
+            // 一番上の強いカードが止まった番: 丸は強い地の上の色（--on-accent。--stop を強い地に置かない）
+            await off();
+            off = await fakeTurns(page, "stopped");
+            await open(page, "#/turn");
+            const st = await turnOf(page);
+            problems.push(...turnProblems(st, "止まった"));
+            const dots = await page.evaluate(() =>
+              [...document.querySelectorAll(".n-turn")].map((card) => {
+                const kd = card.querySelector(".n-turn-kd");
+                return { dot: kd ? getComputedStyle(kd, "::before").backgroundColor : "", ground: getComputedStyle(card).color };
+              }),
+            );
+            if (st.cards.length !== 2 || st.stops !== 2 || st.strong[0] !== st.cards[0]) problems.push(`止まった: カード ${st.cards.length}・止まった印 ${st.stops}・強い ${st.strong.join(",")}`);
+            if (dots.length !== 2 || dots[0]?.dot !== dots[0]?.ground || dots[1]?.dot === dots[0]?.dot) problems.push(`止まった: 丸の色が ${JSON.stringify(dots)}（一番上は字と同じ --on-accent、2 枚目は --stop のはず）`);
+            if (problems.length === 0) await shot(page, "phone-dark-next-turn-stopped");
           } finally {
             await off();
           }
