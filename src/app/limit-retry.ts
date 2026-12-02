@@ -1,4 +1,4 @@
-import { FAILURE_REPLY } from "./handler.ts";
+import { FAILURE_REPLY } from "./turn-replies.ts";
 
 // 利用枠の上限で止まったターンを、解けたら自動でやり直す（docs/plan/rate-limit-retry.md。#483）。
 // ここは PR-2a の線引きの純関数と文面だけ。予約係（tick・放つ・取り消し）は PR-2b で足す。まだどこからも呼ばない

@@ -28,16 +28,15 @@ import type { OwnerPosts, PersonaRouter } from "./personas.ts";
 import { applySessionEvent } from "./session-state.ts";
 import { ABORTED_ERROR, MAX_TURNS_ERROR_PREFIX, PROJECT_NEEDS_CC_ERROR, runChannelTurn, type TurnDeps } from "./turn.ts";
 import { extractUrls } from "./urls.ts";
+import { ABORTED_REPLY, EMPTY_REPLY, FAILURE_REPLY } from "./turn-replies.ts";
 
 // 手順の上限で止まったときの返信は、その [続ける] と同じ turn-controls.ts に置く
 export { MAX_TURNS_REPLY };
+// 失敗・中断・空の返信は turn-replies.ts に置く（limit-retry.ts と分け合う）
+export { ABORTED_REPLY, EMPTY_REPLY, FAILURE_REPLY };
 
-export const FAILURE_REPLY = "処理に失敗しました。時間をおいてもう一度送ってください。";
-/** [中断] で止めたターンの返信 */
-export const ABORTED_REPLY = "中断しました。続けるときは発言してください";
 /** [続ける] で入れるターンの本文（オーナーの発言として扱う） */
 export const CONTINUE_PROMPT = "続けてください";
-export const EMPTY_REPLY = "（返答が空でした）";
 /** そのターンで compaction が起きたとき、返信の末尾に足す 1 行 */
 export const COMPACTED_NOTE = "（会話が長くなったため、古い部分を要約しました）";
 /** 発言で待ち・完了から進行中に戻したターンの、返信の先頭に足す 1 行（成功したときだけ） */

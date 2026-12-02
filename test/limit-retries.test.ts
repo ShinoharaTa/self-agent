@@ -13,7 +13,7 @@ import {
   nextLimitRetryAttempts,
   planLimitRetry,
 } from "../src/app/limit-retry.ts";
-import { FAILURE_REPLY } from "../src/app/handler.ts";
+import { FAILURE_REPLY } from "../src/app/turn-replies.ts";
 import { MIGRATIONS, openDb } from "../src/store/db.ts";
 import { HistoryStore } from "../src/store/history.ts";
 import { type LimitRetry, LimitRetryStore } from "../src/store/limit-retries.ts";
