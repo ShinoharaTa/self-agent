@@ -234,7 +234,8 @@ function boot(hash: string, o: { mark?: { n: number; under?: unknown } | null; t
 test("n-run: 読めた会話の頭に `⋯`。押すと一覧が開き（タッチが主でなければ最初の行へ焦点）、もう 1 回・外・Esc で閉じる（Esc は `⋯` へ焦点）", async () => {
   const t = boot("#/ch/5");
   await flush();
-  assert.deepEqual(t.last().talk.more, { open: false, items: [{ key: "topic", label: "この話題" }, { key: "look", label: "設定" }] });
+  assert.deepEqual(t.last().talk.more.open, false);
+  assert.deepEqual(t.last().talk.more.items.map((i: Obj) => i.key), ["pin", "place", "topic", "look"]);
   t.last().on.more();
   assert.equal(t.last().talk.more.open, true);
   assert.equal(t.log.at(-1), "focusSel .n-more-list button");

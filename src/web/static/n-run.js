@@ -38,6 +38,7 @@ import { OLDER_PX, PINCH_RECHECK_MS, PINCH_SLACK, canMarkRead, handChannel, keep
 import { contNote, liveTitle, liveView, pruneStopping, runOf, stopNote, tailView } from "./n-live.js";
 import { NOTICES_SEEN_KEY, actNote, actResult, nextSeen, noticesView } from "./n-notice.js";
 import { MODE_ROWS, SUMMARY_MAX_MS, lastRealId, modeNote, modeText, opNote, opsView, summaryLive, waitText } from "./n-op.js";
+import { moreItems, pinMax, pinNote, placeAccepted, placeNote, placeView } from "./n-place.js";
 import { COLOR_KEY, THEME_KEY, colorOf, rootAttrs, themeOf } from "./n-pref.js";
 import { baseOf, hashOf, oldHref, parseRoute } from "./n-route.js";
 import { DRAFTS_KEY, composeView, draftCount, readDrafts, restoreDraft, sendGate, sendKey, sendNote, writeDrafts } from "./n-send.js";
@@ -54,8 +55,6 @@ import { createTurnAsk } from "./n-turn-ask.js";
 export const PUSH_LEAVE_MS = 400;
 /** 動いているターンが在る間に描き直す間隔（ms。経過の字を進める） */
 export const LIVE_TICK_MS = 1000;
-/** `⋯` の小さい一覧の行（§2.1 の「小さい物」。この話題 → 押して入る「この話題」・設定 → 押して入る「設定」） */
-const MORE_ITEMS = Object.freeze([Object.freeze({ key: "topic", label: "この話題" }), Object.freeze({ key: "look", label: "設定" })]);
 
 /**
  * env = { store, draw(props), nav: { hash, mark, push, replace, back, toOld, reopen }, keep: { get, set }, clock: { now, set, clear },
@@ -152,6 +151,10 @@ export function createApp(env) {
     summing: new Map(),
     /** 送っている許可のモード（{ id, value }。読みがその値になる・だめだった・画面を出たら null。返るまで札を選んだ値のままにする） */
     modeWant: null,
+    /** 「場所を替える」で確かめを出している場所の key（無ければ null） */
+    placeAsk: null,
+    /** 「場所を替える」の 1 行（{ kind, text } か null） */
+    placeMsg: null,
   };
   /** あなたの番のタブでその場で答える（§4.6 の N3b） */
   const turnAsk = createTurnAsk({
@@ -325,7 +328,7 @@ export function createApp(env) {
     const t = st.turns[view.id];
     const turns = t && Array.isArray(t.turns) ? t.turns.filter((turn) => turn && typeof turn === "object") : [];
     const seenId = st.seen ? st.seen[view.id] : undefined;
-    return { ...view, below: newBelow({ nearEnd: S.near !== false, turns, seenId }), compose: formOf(view), live, tail: tailOf(view, st, now), cards: cardsOf(view, st, now), more: { open: S.menu === view.id, items: MORE_ITEMS } };
+    return { ...view, below: newBelow({ nearEnd: S.near !== false, turns, seenId }), compose: formOf(view), live, tail: tailOf(view, st, now), cards: cardsOf(view, st, now), more: { open: S.menu === view.id, items: menuOf(view, st) } };
   }
 
   /** カードの入力（answered と pending は呼ぶ側が足す） */
@@ -696,6 +699,12 @@ export function createApp(env) {
       S.opMsg = null;
       S.modeWant = null;
     }
+    // 「場所を替える」の確かめと 1 行も、画面を出たら戻す
+    const onPlace = S.route.kind === "push" && S.route.name === "place";
+    if (!onPlace) {
+      S.placeAsk = null;
+      S.placeMsg = null;
+    }
     const onNew = S.route.kind === "push" && S.route.name === "new";
     if (!onNew) S.start = null;
     else if (S.start === null) {
@@ -721,6 +730,7 @@ export function createApp(env) {
       start: S.start === null ? null : startView({ topics: st.topics, status: st.status, models: modelsOf(st.models), form: S.start, busy: !!st.pending.start }),
       take: takeOf(st),
       ops: onOps ? opsOf(st, talk) : null,
+      place: onPlace ? placeShape(st) : null,
       typing: S.typing,
       on,
     });
@@ -788,6 +798,24 @@ export function createApp(env) {
       return v;
     }
     return { ...v, mode: { ...v.mode, value: want.value } };
+  }
+
+  /** `⋯` の一覧の行（右腕の会話には 留める・場所を替える を出さない） */
+  function menuOf(view, st) {
+    return moreItems({ id: view.id, hand: view.hand === true, topics: st.topics, pending: st.pending });
+  }
+
+  /** 「場所を替える」の形（#/ch/<id>/place の id の話題） */
+  function placeShape(st) {
+    const id = S.route.kind === "push" && S.route.name === "place" ? S.route.id : null;
+    return placeView({ id, topics: st.topics, pending: st.pending, ask: S.placeAsk, msg: S.placeMsg });
+  }
+
+  /** 今出ている「場所を替える」の形（出ていない・出の最中・読めていない間は null） */
+  function placeNow() {
+    if (!(S.route.kind === "push" && S.route.name === "place") || S.next !== null) return null;
+    const v = placeShape(store.get());
+    return v.state === "ready" ? v : null;
   }
 
   /** 今出ている「この話題」の形（出ていない・出の最中は null） */
@@ -1187,15 +1215,77 @@ export function createApp(env) {
       draw();
       page.focusSel(".n-more-btn", true);
     },
-    /** 一覧の行（この話題・設定）。閉じて `⋯` へ焦点を置いてから押して入る（戻った時の焦点の行き先） */
+    /**
+     * 一覧の行（留める・場所を替える・この話題・設定。押せない行は何もしない）。閉じて `⋯` へ焦点を置いてから押して入る（戻った時の焦点の行き先）。
+     * 留める・外すはその場で送り（データ層が先に手元を変える）、通らなかったらその会話の入力欄の上に理由を 1 行
+     */
     moreGo(key) {
       const id = S.menu;
-      if (id === null || !MORE_ITEMS.some((i) => i.key === key)) return;
+      const view = shownTalk === null ? null : shownTalk.view;
+      const item = id === null || !view || view.id !== id ? null : menuOf(view, store.get()).find((i) => i.key === key);
+      if (!item || item.off === true) return;
       S.menu = null;
       draw();
       page.focusSel(".n-more-btn");
-      if (key === "topic") openPush("topic", id);
+      if (key === "pin") {
+        const st = store.get();
+        const on = !(Array.isArray(st.topics && st.topics.pins) && st.topics.pins.includes(id));
+        S.notes.delete(id);
+        store.pin(id, on).then(
+          () => draw(),
+          (err) => {
+            const note = pinNote(err, pinMax(store.get().topics));
+            if (note !== null) S.notes.set(id, note);
+            draw();
+          },
+        );
+        draw();
+      } else if (key === "place") openPush("place", id);
+      else if (key === "topic") openPush("topic", id);
       else openPush("look");
+    },
+    /** 「場所を替える」の場所を押した: その行に確かめを出して［やめる］へ焦点（押せない行は何もしない） */
+    placePick(key) {
+      const v = placeNow();
+      const x = v ? v.places.find((p) => p.id === key) : null;
+      if (!x || x.off) return;
+      S.placeAsk = key;
+      S.placeMsg = null;
+      draw();
+      page.focusPushSel(".n-ops-ask .n-ops-btn");
+    },
+    /** 確かめの［やめる］: 確かめを消し、その場所の行へ焦点 */
+    placeKeep() {
+      const key = S.placeAsk;
+      if (key === null) return;
+      S.placeAsk = null;
+      draw();
+      page.focusPushSel('[data-k="' + key + '"] .n-ops-btn');
+    },
+    /** 確かめの［変える］: POST。受け付けたら「変えています」の 1 行、だめなら理由。焦点が失われていれば戻るへ */
+    placeYes(key) {
+      const v = placeNow();
+      if (!v || !v.ask || v.ask.key !== key || S.placeAsk !== key) return;
+      const id = S.route.id;
+      const name = (v.places.find((p) => p.id === key) || { label: key }).label;
+      S.placeAsk = null;
+      S.placeMsg = null;
+      const p = store.place(id, key);
+      draw();
+      const here = () => S.route.kind === "push" && S.route.name === "place" && S.route.id === id && S.next === null;
+      p.then(
+        () => {
+          if (here()) S.placeMsg = { kind: "ok", text: placeAccepted(name) };
+          draw();
+          page.focusPush();
+        },
+        (err) => {
+          const text = placeNote(err);
+          if (here() && text !== null) S.placeMsg = { kind: "err", text };
+          draw();
+          page.focusPush();
+        },
+      );
     },
     /** 「この話題」の操作の行: 待ちにするはすぐ送り、閉じる・新しくするはその行に確かめを出して［やめる］へ焦点（押せない行は何もしない） */
     opAct(key) {

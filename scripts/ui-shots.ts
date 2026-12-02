@@ -239,6 +239,8 @@ const NEXT_SHOTS: readonly string[] = [
   "phone-dark-next-take-list", "phone-dark-next-take", "phone-dark-next-take-confirm", "phone-dark-next-take-fail", "phone-light-next-take",
   // `⋯` の小さい一覧と「この話題」（§4.6 の N2c）
   "phone-dark-next-more", "phone-dark-next-topic", "phone-dark-next-topic-ask", "phone-dark-next-topic-done", "phone-light-next-more", "phone-light-next-topic",
+  // 留める・場所を替える（§4.6 の N2c）
+  "phone-dark-next-pin-full", "phone-dark-next-place", "phone-dark-next-place-ask", "phone-dark-next-place-done", "phone-light-next-place",
   // 会話の中のカード（§4.6 の N1d）: 種類ごとに明暗 1 組
   ...(["dark", "light"] as const).flatMap((theme) => ["permission", "question", "close", "move", "stop"].map((kind) => `phone-${theme}-next-card-${kind}`)),
 ];
@@ -9844,7 +9846,7 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
             await settled(page);
             const menu = await opsNow(page);
             problems.push(...opsProblems(menu, "一覧"));
-            if (menu.expanded !== "true" || menu.rows.join(",") !== "この話題,設定") problems.push(`一覧: ${String(menu.expanded)}・${menu.rows.join(",")}`);
+            if (menu.expanded !== "true" || !menu.rows.join(",").endsWith("この話題,設定")) problems.push(`一覧: ${String(menu.expanded)}・${menu.rows.join(",")}`);
             if (menu.list === null || menu.list.top < 0 || menu.list.top > 12 || Math.abs(menu.list.right - 12) > 1) problems.push(`一覧の置き場所: ${JSON.stringify(menu.list)}（ボタンのすぐ下・右端は面の右の空きのはず）`);
             await blurAll(page);
             if (problems.length === 0) await shot(page, "phone-dark-next-more");
@@ -9941,6 +9943,175 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
           } finally {
             await off();
           }
+          finish(label, from, problems);
+        });
+      } finally {
+        await ctx.close();
+      }
+    }
+
+    // ===== 留める・場所を替える（§4.6 の N2c）: 話題 T.open を場所を変えられる話題にし（movable）、留めた話題の数を決め、留める・場所の POST は作り物で返す =====
+    /** 一覧の T.open を movable にし、pins を o.pins に置く。留める・場所の POST を作り物で受ける（posts に道と本文を積む）。返す関数で外す */
+    async function fakePlace(page: Page, posts: string[], o: { pins: string[]; place: { status: number; json: unknown } }): Promise<() => Promise<void>> {
+      const state = { pins: [...o.pins] };
+      const topicsUrl = (url: URL): boolean => url.pathname === "/api/topics";
+      const topics = async (route: Route): Promise<void> => {
+        if (route.request().method() !== "GET") {
+          await route.continue();
+          return;
+        }
+        const response = await route.fetch();
+        const json = (await response.json()) as { topics?: Array<Record<string, unknown>> };
+        const list = Array.isArray(json.topics) ? json.topics.map((t) => (t.id === `ch:${T.open}` ? { ...t, movable: true } : t)) : json.topics;
+        await route.fulfill({ response, json: { ...json, topics: list, pins: state.pins, pinMax: 4 } });
+      };
+      const opsUrl = (url: URL): boolean => [`/api/topics/ch:${T.open}/pin`, `/api/topics/ch:${T.open}/place`].includes(url.pathname);
+      const ops = async (route: Route): Promise<void> => {
+        const url = new URL(route.request().url());
+        posts.push(`${url.pathname} ${JSON.stringify(route.request().postDataJSON())}`);
+        if (url.pathname.endsWith("/pin")) {
+          const on = (route.request().postDataJSON() as { on?: boolean }).on === true;
+          state.pins = on ? [...state.pins, T.open] : state.pins.filter((p) => p !== T.open);
+          await route.fulfill({ status: 200, json: { pins: state.pins, pinMax: 4, handPins: [] } });
+          return;
+        }
+        await route.fulfill({ status: o.place.status, json: o.place.json });
+      };
+      await page.route(topicsUrl, topics);
+      await page.route(opsUrl, ops);
+      return async () => {
+        await page.unroute(topicsUrl, topics);
+        await page.unroute(opsUrl, ops);
+      };
+    }
+    /** 「場所を替える」の今（題・理由・行・確かめ・1 行・当たり・はみ出し） */
+    const placeNow = (page: Page) =>
+      page.evaluate(() => {
+        const push = document.querySelector(".n-push");
+        const body = push?.querySelector(".n-view-body") ?? null;
+        return {
+          title: push?.querySelector(".n-view-title")?.textContent ?? null,
+          rows: [...(push?.querySelectorAll(".n-ops-list > li > .n-ops-btn") ?? [])].map((e) => `${(e.textContent ?? "").trim()}${(e as HTMLButtonElement).disabled ? " off" : ""}`),
+          ask: push?.querySelector(".n-ops-q")?.textContent ?? null,
+          msg: push?.querySelector(".n-ops-msg")?.textContent ?? null,
+          hits: [...(push?.querySelectorAll(".n-ops-btn") ?? [])].map((e) => {
+            const r = e.getBoundingClientRect();
+            return { what: (e.textContent ?? "").trim(), width: r.width, height: r.height };
+          }),
+          body: body ? { scrollWidth: body.scrollWidth, clientWidth: body.clientWidth } : null,
+        };
+      });
+    type PlaceNow = Awaited<ReturnType<typeof placeNow>>;
+    const placeProblems = (n: PlaceNow, where: string): string[] => [
+      ...n.hits.filter((r) => r.height < HIT_MIN.phone || r.width < HIT_MIN.phone).map((r) => `${where}: ${r.what} の当たりが ${Math.round(r.width)}×${Math.round(r.height)}`),
+      ...(n.body !== null && n.body.scrollWidth > n.body.clientWidth ? [`d ${where}: 「場所を替える」の箱が横にはみ出す（${JSON.stringify(n.body)}）`] : []),
+    ];
+    const placeNames = ["phone-dark-next-pin-full", "phone-dark-next-place", "phone-dark-next-place-ask", "phone-dark-next-place-done"];
+    if (placeNames.some(wanted)) {
+      const label = "next-phone-dark-place";
+      const { ctx, page } = await contextFor("phone", "dark", label);
+      try {
+        await step("next-place", placeNames, async () => {
+          const from = logLines.length;
+          const problems: string[] = [];
+          const posts: string[] = [];
+          // 留めている話題は 3 つ: 留めると 4 つ目、外すと 3 つ
+          const off = await fakePlace(page, posts, { pins: ["700001", "700002", "700003"], place: { status: 202, json: { accepted: true } } });
+          try {
+            await open(page, `#/ch/${T.open}`);
+            await page.locator(".n-more-btn").click();
+            await settled(page);
+            const first = await opsNow(page);
+            problems.push(...opsProblems(first, "一覧"));
+            if (first.rows.join(",") !== "ピン留めする,場所を替える,この話題,設定") problems.push(`一覧: ${first.rows.join(",")}`);
+            // 留める（4 つ目）。もう一度開くと「外す」
+            await page.locator(".n-more-row", { hasText: "ピン留めする" }).click();
+            await settled(page);
+            await page.locator(".n-more-btn").click();
+            await settled(page);
+            const pinned = await opsNow(page);
+            if (pinned.rows[0] !== "ピン留めを外す") problems.push(`留めた後: ${pinned.rows.join(",")}`);
+            await page.keyboard.press("Escape");
+            await settled(page);
+          } finally {
+            await off();
+          }
+          // 上限（ほかの 4 つを留めている）: 行は押せず理由
+          const off2 = await fakePlace(page, posts, { pins: ["700001", "700002", "700003", "700004"], place: { status: 202, json: { accepted: true } } });
+          try {
+            await open(page, `#/ch/${T.open}`);
+            await page.locator(".n-more-btn").click();
+            await settled(page);
+            const full = await opsNow(page);
+            if (!full.rows[0]?.startsWith("ピン留めする") || !full.rows[0].includes("ピン留めは 4 つまで")) problems.push(`上限: ${full.rows.join(",")}`);
+            const disabled = await page.locator(".n-more-row").first().isDisabled();
+            if (!disabled) problems.push("上限: 留める行が押せる");
+            await blurAll(page);
+            if (problems.length === 0) await shot(page, "phone-dark-next-pin-full");
+            // 場所を替える（押して入る）
+            await page.locator(".n-more-row", { hasText: "場所を替える" }).click();
+            await settled(page);
+            const look = await lookOf(page);
+            if (look.hash !== `#/ch/${T.open}/place` || look.dialogs !== 1) problems.push(`場所を替える: ${look.hash}・dialog ${look.dialogs}`);
+            const p = await placeNow(page);
+            problems.push(...placeProblems(p, "場所を替える"));
+            if (p.title !== "場所を替える" || !p.rows.some((r) => r.endsWith(" off"))) problems.push(`場所を替える: ${JSON.stringify([p.title, p.rows])}`);
+            await blurAll(page);
+            if (problems.length === 0) await shot(page, "phone-dark-next-place");
+            // 押せる最初の場所で確かめ（送らない）
+            const target = p.rows.find((r) => !r.endsWith(" off")) ?? "";
+            await page.locator(".n-ops-list .n-ops-btn", { hasText: target }).first().click();
+            await settled(page);
+            const ask = await placeNow(page);
+            if (ask.ask !== "場所を変えますか" || posts.some((x) => x.includes("/place"))) problems.push(`確かめ: ${String(ask.ask)}・${posts.join(",")}`);
+            problems.push(...placeProblems(ask, "確かめ"));
+            await blurAll(page);
+            if (problems.length === 0) await shot(page, "phone-dark-next-place-ask");
+            await page.locator(".n-ops-ask .n-ops-btn", { hasText: "変える" }).click();
+            await settled(page);
+            const done = await placeNow(page);
+            if (!posts.some((x) => x.startsWith(`/api/topics/ch:${T.open}/place `)) || done.msg !== `場所を ${target} に変えています。要点をまとめるので少しかかります`) problems.push(`変える: ${posts.join(",")}・${String(done.msg)}`);
+            await blurAll(page);
+            if (problems.length === 0) await shot(page, "phone-dark-next-place-done");
+          } finally {
+            await off2();
+          }
+          if (!posts.some((x) => x === `/api/topics/ch:${T.open}/pin {"on":true}`)) problems.push(`留める: 送り ${posts.join(",")}`);
+          finish(label, from, problems);
+        });
+      } finally {
+        await ctx.close();
+      }
+    }
+    if (wanted("phone-light-next-place")) {
+      const label = "next-phone-light-place";
+      const { ctx, page } = await contextFor("phone", "light", label);
+      try {
+        await step("next-place-light", ["phone-light-next-place"], async () => {
+          const from = logLines.length;
+          const problems: string[] = [];
+          const off = await fakePlace(page, [], { pins: [], place: { status: 409, json: { error: "busy" } } });
+          try {
+            await open(page, `#/ch/${T.open}/place`);
+            const p = await placeNow(page);
+            problems.push(...metaProblems(await lookOf(page), "light"), ...placeProblems(p, "明るい場所"));
+            const target = p.rows.find((r) => !r.endsWith(" off")) ?? "";
+            await page.locator(".n-ops-list .n-ops-btn", { hasText: target }).first().click();
+            await settled(page);
+            await page.locator(".n-ops-ask .n-ops-btn", { hasText: "変える" }).click();
+            await settled(page);
+            const bad = await placeNow(page);
+            if (bad.msg !== "担当が作業中です。終わってから変えてください") problems.push(`409: ${String(bad.msg)}`);
+            await blurAll(page);
+            if (problems.length === 0) await shot(page, "phone-light-next-place");
+          } finally {
+            await off();
+          }
+          // 作り物の 409 の、要求の記録と console に出る物だけを外す
+          const expected = [`[${label}] HTTP 409 POST /api/topics/ch:${T.open}/place`, `[${label}] console.error: Failed to load resource: the server responded with a status of 409 (Conflict)`];
+          const rest = logLines.slice(from).filter((line) => !expected.includes(line));
+          if (logLines.length - from - rest.length !== 2) problems.push(`409 の記録が ${logLines.length - from - rest.length} 行（2 行のはず）`);
+          logLines.splice(from, logLines.length - from, ...rest);
           finish(label, from, problems);
         });
       } finally {

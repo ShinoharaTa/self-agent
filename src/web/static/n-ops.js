@@ -1,6 +1,7 @@
 // 新しい入口の「この話題」の 1 枚の中身（docs/plan/web-ui-home.md §2.4 の 5〜7・§4.6 の N2c）: n-op.js の opsView が作った表を描く。props だけで描く（状態を持たない）。
 // 上に話題の題。操作の行（待ちにする・閉じる・会話を新しくする）は押すと on.act(key)。閉じる・新しくするは配線がその行に確かめを出し、確かめの［やめる］で on.keep()・確かめの押す字で on.yes(key)。
 // 押せない行は disabled で、理由をその下に 1 行。押した行の結果と失敗はその下に 1 行（結果は role=status、失敗は role=alert）。
+// 「場所を替える」（Place。§4.6 の N2c）も同じ形と部品で描く。
 // 許可のモード（プロジェクトのセッションだけ）は選ぶ札で、選ぶと on.mode(id)。リンク（ページを開く・Discord で開く）は新しいタブで、Claude Code のチャンネルの「今までの画面で開く」は同じタブで開く
 import { html } from "./c-lib.js";
 import { Icon } from "./n-icon.js";
@@ -71,5 +72,37 @@ export function Ops({ view, on }) {
           )}
         </ul>`
       : null}
+  </div>`;
+}
+
+/**
+ * 「場所を替える」の中身（§4.6 の N2c）。view は n-place.js の placeView の結果（無ければ読み込み中）、on = { pick(id), keep(), yes(id) }。
+ * 上に話題の題、変えられない時はその理由。場所の行は押すと on.pick(id)（配線がその行に確かめを出す）。今の場所は押せず「今の場所」。受け付けた字と失敗は場所の下に 1 行
+ */
+export function Place({ view, on }) {
+  const v = view && typeof view === "object" ? view : { state: "wait" };
+  const h = on || {};
+  const call = (name, ...args) => {
+    if (typeof h[name] === "function") h[name](...args);
+  };
+  if (v.state === "missing") return html`<div class="n-ops"><p class="n-ops-note">この話題は場所を変えられません</p></div>`;
+  if (v.state !== "ready") return html`<div class="n-ops"><p class="n-ops-note" aria-busy="true">読み込み中</p></div>`;
+  const places = Array.isArray(v.places) ? v.places : [];
+  return html`<div class="n-ops">
+    <div>
+      <p class="n-ops-for">${v.title}</p>
+      ${v.why ? html`<p class="n-ops-why">${v.why}</p>` : null}
+    </div>
+    <ul class="n-ops-list" aria-label="場所">
+      ${places.map(
+        (x) => html`<li key=${x.id} data-k=${x.id}>
+          ${v.ask && v.ask.key === x.id
+            ? askBlock(v.ask, call)
+            : html`<button type="button" class=${BTN.plain.class} disabled=${x.off === true} onClick=${() => call("pick", x.id)}>${x.label}</button>
+                ${x.now === true ? html`<p class="n-ops-why">今の場所</p>` : null}`}
+        </li>`,
+      )}
+    </ul>
+    ${msgLine(v.msg)}
   </div>`;
 }
