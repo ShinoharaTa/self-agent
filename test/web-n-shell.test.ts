@@ -47,7 +47,6 @@ const { Tabs } = (await load("n-tabs.js")) as { Tabs: Fn };
 const { View, Push } = (await load("n-view.js")) as { View: Fn; Push: Fn };
 const { Picks } = (await load("n-pick.js")) as { Picks: Fn };
 const { Look } = (await load("n-look.js")) as { Look: Fn };
-const { Soon } = (await load("n-soon.js")) as { Soon: Fn };
 const { Gate } = (await load("n-gate.js")) as { Gate: Fn };
 const { Band } = band as unknown as { Band: Fn };
 const { Shell, TAB_TITLE } = (await load("n-shell.js")) as { Shell: Fn; TAB_TITLE: Record<string, string> };
@@ -497,8 +496,6 @@ test("web n-shell: 押して入る画面が出ている間、下の面とタブ�
   assert.deepEqual(find(main, "n-soon"), []);
   press(find(root, "n-tab")[1]);
   assert.deepEqual(plain.calls, ["tab topics"]);
-  // 仮の面の手が無くても投げない
-  press(find(expand(Soon({})), "n-soon-btn")[0]);
   // 帯が無ければ出さない
   assert.deepEqual(one(shellOf({}).tree as unknown).children.map((c) => (typeof c === "string" ? c : classOf(c)[0])), ["n-main", "n-tabs"]);
   // 題は 5 つのタブで違う（あなたの番は 0 件でも「あなたの番」）
@@ -1103,7 +1100,7 @@ test("web n-shell: 部品は hook を使わず、画面の語に「！」と英�
   // 字を見るのは画面を描く物（c-lib.js を読む n-*.js = 部品と入口）。計算とデータ層（n-calc・n-text・n-store）は画面の語を持たない（正規表現の ` も読み違える）
   const DRAW = N_JS.filter((name) => /from "\.\/c-lib\.js"/.test(read(name)));
   assert.deepEqual(DRAW.filter((name) => ["n-calc.js", "n-text.js", "n-store.js", "n-boot.js", "n-route.js", "n-pref.js"].includes(name)), []);
-  for (const name of ["n-app.js", "n-tabs.js", "n-view.js", "n-pick.js", "n-look.js", "n-band.js", "n-gate.js", "n-soon.js", "n-shell.js", "n-icon.js", "n-conv.js", "n-tasks.js"]) assert.ok(DRAW.includes(name), name);
+  for (const name of ["n-app.js", "n-tabs.js", "n-view.js", "n-pick.js", "n-look.js", "n-band.js", "n-gate.js", "n-shell.js", "n-icon.js", "n-conv.js", "n-tasks.js"]) assert.ok(DRAW.includes(name), name);
   for (const name of DRAW) {
     const js = read(name);
     for (const text of literalTexts(js)) {
@@ -1115,7 +1112,7 @@ test("web n-shell: 部品は hook を使わず、画面の語に「！」と英�
   }
   // 部品の画面の語は literalTexts が拾う（拾えていなければ見張りが空回りする）
   const texts = (name: string): string => literalTexts(read(name)).join("\n");
-  assert.match(texts("n-soon.js"), /この画面は準備中です。/);
+  assert.match(texts("n-shell.js"), /この画面は準備中です。/);
   assert.match(texts("n-view.js"), /aria-label="戻る"/);
   assert.match(texts("n-band.js"), /再起動中です/);
   // 見張りが効く事: 一重引用符・テンプレートの字・入れ子のテンプレートを拾い、${…} の中の JS とコメントは拾わない
