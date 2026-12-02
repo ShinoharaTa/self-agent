@@ -1,5 +1,6 @@
 // 新しい入口の通知の面の形（docs/plan/web-ui-home.md §4.6 の N4b・§3.3）: 通知の行の「描く物の表」を作る純粋な関数だけ。画面の物・時計に触らない（今は呼ぶ側が now で渡す）。
-// 分け方は n-calc.js の noticesTab（GitHub・知らせ・右腕のまとめを時刻の新しい順に。番ではないが返事が来ている話題は入れない = §6.1 の問い 5 の a）。
+// 分け方は n-calc.js の noticesTab（GitHub・知らせ・右腕のまとめ・鳴ったリマインドを時刻の新しい順に。番ではないが返事が来ている話題は入れない = §6.1 の問い 5 の a）。
+// 鳴ったリマインドの字はタスクのタブのリマインドの行（n-task.js の reminderRow: 本文は 1 行・繰り返しは ruleText か「1 回だけ」・頼んだ場所は channelName）と同じ。
 // 字の決まりは今の画面と同じ: GitHub の題は views.js の githubItem（label: 題 #番号）、リポジトリは githubParts、［対応］を押せない理由は c-deck.js の ACT_REASON、
 // ［対応］の結果はサーバーの文（views.js の githubHandoffDone。話題が出来た・もう在る時は［開く］）、失敗は n-task.js の taskNote。結果と失敗は押した行の下に 1 行
 import { atMs, noticesTab } from "./n-calc.js";
@@ -31,7 +32,10 @@ export function githubParts(url) {
 }
 
 /** 種類の語（c-deck.js の itemWord と同じ。まとめは右腕の名前） */
-const WORD = Object.freeze({ pr: "PR", issue: "Issue", github: "GitHub", notice: "知らせ" });
+const WORD = Object.freeze({ pr: "PR", issue: "Issue", github: "GitHub", notice: "知らせ", fired: "リマインド" });
+
+/** 改行を空白に（views.js の oneLine と同じ） */
+const oneLine = (text) => String(text).replace(/\s*[\r\n]+\s*/g, " ");
 
 /** ［対応］の結果の 1 行の形（サーバーの文。話題が出来た・もう在る時は開く先の channelId） */
 export function actResult(data) {
@@ -99,21 +103,49 @@ function leadRow(e, zone, now) {
   };
 }
 
+/** 鳴ったリマインドの行（/api/reminders/fired。頼んだ会話を Web で開ける時だけ［開く］で open = その channelId） */
+function firedRow(e, zone, now) {
+  const r = e.src && typeof e.src === "object" ? e.src : {};
+  const title = oneLine(str(r.text));
+  return {
+    key: e.key,
+    kind: "fired",
+    word: WORD.fired,
+    level: "info",
+    head: [str(r.channelName), filled(e.at) ? stamp(e.at, now, zone) : ""].filter((s) => s !== "").join(SEP),
+    title,
+    href: null,
+    note: filled(r.rule) ? (filled(r.ruleText) ? r.ruleText : r.rule) : "1 回だけ",
+    act: null,
+    open: e.id !== null ? e.id.slice(3) : null,
+    openName: "「" + title + "」を頼んだ会話を開く",
+    msg: null,
+  };
+}
+
 /**
- * 通知のタブの描く物の表。notices・github・topics・seen はデータ層の同じ名前の物（null はまだ読めていない。github はデータ層の { notifications, handoff } か null）、
+ * 通知のタブの描く物の表。notices・github・fired・topics・seen はデータ層の同じ名前の物（null はまだ読めていない。github はデータ層の { notifications, handoff } か null）、
  * githubOn は GitHub の通知が有効か（true・false。未定は null。true でなければ github を見ない）、seenAt は見た通知の時刻（ISO か null）、zone は表示のタイムゾーン、now は今の時刻、
  * pending はデータ層の押している間の印（"gh:<id>"）、msg は押した行の 1 行（{ key, kind: "ok"・"err", text, open: 開く先の channelId か null } か null）。
  * 行の msg は { kind, text, open } か null（押した行が一覧に無ければ出さない）。count は見ていない数（下のタブの数）、newest は並んだ物の一番新しい時刻（ISO か null。見た印に使う）。
  * 同じ入力には同じ出力で、入力を書き換えない
  */
-export function noticesView({ notices, github, githubOn, topics, seen, seenAt, zone, now, pending, msg }) {
+export function noticesView({ notices, github, githubOn, fired, topics, seen, seenAt, zone, now, pending, msg }) {
   const gh = githubOn === true && github && typeof github === "object" ? github : null;
-  const tab = noticesTab({ notices, github: gh ? gh.notifications : null, topics, seen, noticesSeenAt: seenAt });
+  const tab = noticesTab({ notices, github: gh ? gh.notifications : null, fired, topics, seen, noticesSeenAt: seenAt });
   const p = pending && typeof pending === "object" ? pending : {};
   const handoff = !!(gh && gh.handoff);
   const m = msg && typeof msg === "object" && filled(msg.key) && filled(msg.text) ? msg : null;
   const rows = tab.items
-    .map((e) => (e.kind === "lead" ? leadRow(e, zone, now) : e.kind === "notice" ? noticeRow(e, zone, now) : githubRow(e, p, handoff, zone, now)))
+    .map((e) =>
+      e.kind === "lead"
+        ? leadRow(e, zone, now)
+        : e.kind === "notice"
+          ? noticeRow(e, zone, now)
+          : e.kind === "fired"
+            ? firedRow(e, zone, now)
+            : githubRow(e, p, handoff, zone, now),
+    )
     .map((r) => (m !== null && m.key === r.key ? { ...r, msg: { kind: m.kind === "err" ? "err" : "ok", text: m.text, open: m.kind === "err" ? null : filled(m.open) ? m.open : null } } : r));
   let newest = null;
   for (const e of tab.items) {

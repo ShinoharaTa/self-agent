@@ -64,7 +64,7 @@ test("n-run: 起動すると 1 回描き、status を読む", async () => {
   assert.equal(t.last().band, "Discord につながっていません");
   // 読むのは status と一覧と、下のタブの数のための開いているタスクと日付・知らせだけ（空の経路は、一覧が届いて右腕が決まるまで会話を読まない。§4.6 の N4a・N4b。GitHub は無効なので読まない）
   assert.deepEqual(t.http.calls.slice(0, 2).map((c) => `${c.method} ${c.path}`), ["GET /api/status", "GET /api/topics"]);
-  assert.deepEqual([...new Set(t.http.calls.map((c) => `${c.method} ${c.path.split("?")[0]}`))].sort(), ["GET /api/notices", "GET /api/status", "GET /api/tasks", "GET /api/topics", "GET /api/usage"]);
+  assert.deepEqual([...new Set(t.http.calls.map((c) => `${c.method} ${c.path.split("?")[0]}`))].sort(), ["GET /api/notices", "GET /api/reminders/fired", "GET /api/status", "GET /api/tasks", "GET /api/topics", "GET /api/usage"]);
 });
 
 test("n-run: 表に無い経路は今の入口へ送り、描かない", async () => {

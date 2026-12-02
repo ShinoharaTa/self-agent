@@ -1,6 +1,6 @@
 // 新しい入口の通知のタブの面（docs/plan/web-ui-home.md §4.6 の N4b）: n-notice.js の noticesView が作った表を描く。props だけで描く（状態を持たない）。
 // 行は GitHub・知らせ・右腕のまとめを 1 つの流れで（時刻の新しい順）。GitHub の［対応］で on.act(id)（押している間・押せない通知は disabled。押せない理由は title）、
-// 右腕のまとめの［読む］で on.hand()。［対応］の結果と失敗は、その行の下に 1 行（話題が出来た・もう在る時は［開く］で on.open(channelId)）。
+// 右腕のまとめの［読む］で on.hand()、鳴ったリマインドの［開く］（頼んだ会話を Web で開ける時だけ）で on.open(channelId)。［対応］の結果と失敗は、その行の下に 1 行（話題が出来た・もう在る時は［開く］で on.open(channelId)）。
 // 題は、GitHub の PR・Issue と Discord の知らせのリンクが在る時だけ新しいタブで開くリンク
 import { html } from "./c-lib.js";
 import { View } from "./n-view.js";
@@ -25,8 +25,12 @@ function msgLine(m, call) {
   </div>`;
 }
 
-/** 行の操作（GitHub は［対応］、右腕のまとめは［読む］） */
+/** 行の操作（GitHub は［対応］、右腕のまとめは［読む］、鳴ったリマインドは［開く］） */
 function acts(r, call) {
+  if (r.kind === "fired") {
+    if (typeof r.open !== "string" || r.open === "") return null;
+    return html`<div class="n-rem-acts"><button type="button" class="n-rem-btn" aria-label=${r.openName} onClick=${() => call("open", r.open)}>開く</button></div>`;
+  }
   if (r.kind === "lead") {
     return html`<div class="n-rem-acts"><button type="button" class="n-rem-btn" aria-label=${r.readName} onClick=${() => call("hand")}>読む</button></div>`;
   }
