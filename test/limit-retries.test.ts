@@ -7,11 +7,13 @@ import {
   LIMIT_RETRY_CANCELLED_LINE,
   LIMIT_RETRY_PROMPT_HEAD,
   limitRetryFloor,
+  limitRetryGiveUpText,
   limitRetryPrompt,
   limitRetryWaitingText,
   nextLimitRetryAttempts,
   planLimitRetry,
 } from "../src/app/limit-retry.ts";
+import { FAILURE_REPLY } from "../src/app/handler.ts";
 import { MIGRATIONS, openDb } from "../src/store/db.ts";
 import { HistoryStore } from "../src/store/history.ts";
 import { type LimitRetry, LimitRetryStore } from "../src/store/limit-retries.ts";
@@ -210,13 +212,20 @@ test("clipLimitRetryRequest: 先頭 1,000 字（サロゲートペアを割ら�
   assert.equal(clipLimitRetryRequest("😀".repeat(1001)), "😀".repeat(1000));
 });
 
-test("文面: やり直しの 1 通は §4.4 の頭 + 行ごとの引用。取り消しの 1 行。待つ間の文は解ける時刻を timeZone の HH:MM で", () => {
+test("文面: やり直しの 1 通は §4.4 の頭 + 行ごとの引用。取り消しの 1 行。待つ間の文は due_at を timeZone の HH:MM で", () => {
   assert.equal(limitRetryPrompt("一行目\n二行目"), `${LIMIT_RETRY_PROMPT_HEAD}\n\n> 一行目\n> 二行目`);
   assert.ok(LIMIT_RETRY_PROMPT_HEAD.startsWith("（自動の送信）利用枠の上限で止まっていた依頼の続きです。"));
   assert.equal(LIMIT_RETRY_CANCELLED_LINE, "（利用枠待ちだった依頼の自動のやり直しは取り消しました）");
   assert.equal(
-    limitRetryWaitingText(new Date("2026-12-02T06:00:00Z"), "Asia/Tokyo"),
-    "利用枠の上限で止まりました。15:00 ごろ解除の見込みです。解除されたら続きから自動でやり直します。",
+    limitRetryWaitingText(new Date("2026-12-02T06:01:00Z"), "Asia/Tokyo"),
+    "利用枠の上限で止まりました。15:01 ごろ自動でやり直します。",
   );
   assert.equal(limitRetryWaitingText(new Date("2026-12-02T15:05:00Z"), "Asia/Tokyo").includes("00:05 ごろ"), true);
+});
+
+test("文面: 自動にしない・諦めた時は今の失敗の返事に理由を添える", () => {
+  assert.equal(limitRetryGiveUpText("no_reset"), `${FAILURE_REPLY}（自動ではやり直しません: 解除の時刻が分かりません）`);
+  assert.equal(limitRetryGiveUpText("stale"), `${FAILURE_REPLY}（自動ではやり直しません: 解除の時刻が読めません）`);
+  assert.equal(limitRetryGiveUpText("far"), `${FAILURE_REPLY}（自動ではやり直しません: 解除が 24 時間より先です）`);
+  assert.equal(limitRetryGiveUpText("gave_up"), `${FAILURE_REPLY}（自動ではやり直しません: 3 回やり直しても上限でした）`);
 });

@@ -1,3 +1,5 @@
+import { FAILURE_REPLY } from "./handler.ts";
+
 // 利用枠の上限で止まったターンを、解けたら自動でやり直す（docs/plan/rate-limit-retry.md。#483）。
 // ここは PR-2a の線引きの純関数と文面だけ。予約係（tick・放つ・取り消し）は PR-2b で足す。まだどこからも呼ばない
 
@@ -78,7 +80,22 @@ function clock(at: Date, timeZone: string): string {
   return `${part("hour")}:${part("minute")}`;
 }
 
-/** 自動で待つ間、そのチャンネルに出す文（§4.6。時刻は解ける時刻 resets_at） */
-export function limitRetryWaitingText(resetsAt: Date, timeZone: string): string {
-  return `利用枠の上限で止まりました。${clock(resetsAt, timeZone)} ごろ解除の見込みです。解除されたら続きから自動でやり直します。`;
+/** 自動で待つ間、そのチャンネルに出す文（§4.6。時刻はやり直す予定の時刻 due_at） */
+export function limitRetryWaitingText(dueAt: Date, timeZone: string): string {
+  return `利用枠の上限で止まりました。${clock(dueAt, timeZone)} ごろ自動でやり直します。`;
+}
+
+/** 自動にしない・諦めた理由（gave_up = 3 回目のやり直しも上限だった。決定 3） */
+export type LimitRetryGiveUp = LimitRetryRefusal | "gave_up";
+
+const GIVE_UP_REASONS: Record<LimitRetryGiveUp, string> = {
+  no_reset: "解除の時刻が分かりません",
+  stale: "解除の時刻が読めません",
+  far: "解除が 24 時間より先です",
+  gave_up: `${LIMIT_RETRY_MAX_ATTEMPTS} 回やり直しても上限でした`,
+};
+
+/** 自動にしない・諦めた時の返事（§4.6。仮の文: 今の失敗の返事に理由を添える） */
+export function limitRetryGiveUpText(reason: LimitRetryGiveUp): string {
+  return `${FAILURE_REPLY}（自動ではやり直しません: ${GIVE_UP_REASONS[reason]}）`;
 }
