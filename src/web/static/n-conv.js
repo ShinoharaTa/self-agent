@@ -134,7 +134,7 @@ function liveList(live, call) {
   </div>`;
 }
 
-/** 会話の尾（tail が null なら出さない）: 「動いている」行（印・いま · 経過 · 手順 n・［止める］）・順番待ちの文・［続ける］ */
+/** 会話の尾（tail が null なら出さない）: 「動いている」行（印・いま · 経過 · 手順 n・［止める］）・順番待ちの文・［続ける］か［もう一度送る］ */
 function tailRow(tail, id, call) {
   if (!tail || typeof tail !== "object") return null;
   const run = tail.run && typeof tail.run === "object" ? tail.run : null;
@@ -148,7 +148,7 @@ function tailRow(tail, id, call) {
         </div>`
       : null}
     ${tail.wait ? html`<p class="n-live-wait"><span class=${LIVE_MK.wait.class} aria-hidden="true"></span>${tail.wait}</p>` : null}
-    ${cont ? html`<div class="n-live-cont"><button type="button" class="n-conv-btn" disabled=${cont.busy === true} onClick=${() => call("cont", id)}>続ける</button></div>` : null}
+    ${cont ? html`<div class="n-live-cont"><button type="button" class="n-conv-btn" disabled=${cont.busy === true} onClick=${() => call("cont", id)}>${cont.kind === "resend" ? "もう一度送る" : "続ける"}</button></div>` : null}
   </div>`;
 }
 

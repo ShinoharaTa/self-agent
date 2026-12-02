@@ -3217,12 +3217,12 @@ test("n-run: ［続ける］は手順の上限で止まった最後の返事に�
   w.routes["/api/channels/5/continue"] = h.route;
   const t = boot({ hash: "#/ch/5" }, w.routes);
   await flush();
-  assert.deepEqual(t.last().talk.tail.cont, { key: 22, busy: false });
+  assert.deepEqual(t.last().talk.tail.cont, { key: 22, busy: false, kind: "cont" });
   const btn = find(liveEls(t, "n-live-cont")[0] as El, "n-conv-btn")[0];
   (btn?.props.onClick as () => void)();
   t.app.on.cont("5");
   assert.equal(t.log.filter((x) => x === "POST /api/channels/5/continue").length, 1);
-  assert.deepEqual(t.last().talk.tail.cont, { key: 22, busy: true });
+  assert.deepEqual(t.last().talk.tail.cont, { key: 22, busy: true, kind: "cont" });
   await h.release({ status: 202, body: { accepted: true } });
   assert.equal(t.last().talk.tail, null);
   // 通らなかった時は出したまま、理由を 1 行
@@ -3233,11 +3233,45 @@ test("n-run: ［続ける］は手順の上限で止まった最後の返事に�
   await flush();
   v.app.on.cont("5");
   await flush();
-  assert.deepEqual(v.last().talk.tail.cont, { key: 22, busy: false });
+  assert.deepEqual(v.last().talk.tail.cont, { key: 22, busy: false, kind: "cont" });
   assert.equal(formOf(v).note, "実行中のターンがあります");
   // 開いていない会話には送らない
   v.app.on.cont("7");
   assert.equal(v.log.filter((x) => x.endsWith("/continue")).length, 1);
+});
+
+test("n-run: ［もう一度送る］は失敗で止まった最後の返事にだけ出て、押すと resend の POST。返るまで押せず、受け付けたら消える。口が無い（404）・最後が失敗でない（409）は理由を 1 行（#622）", async () => {
+  const w = liveWorld();
+  w.db["5"]?.push(row(22, "agent", "処理に失敗しました。時間をおいてもう一度送ってください。", { outcome: "failed" }));
+  const h = held();
+  w.routes["/api/channels/5/resend"] = h.route;
+  const t = boot({ hash: "#/ch/5" }, w.routes);
+  await flush();
+  assert.deepEqual(t.last().talk.tail.cont, { key: 22, busy: false, kind: "resend" });
+  const btn = find(liveEls(t, "n-live-cont")[0] as El, "n-conv-btn")[0];
+  assert.equal(textOf(btn as El), "もう一度送る");
+  (btn?.props.onClick as () => void)();
+  t.app.on.cont("5");
+  assert.equal(t.log.filter((x) => x === "POST /api/channels/5/resend").length, 1);
+  assert.equal(t.log.filter((x) => x.endsWith("/continue")).length, 0);
+  assert.deepEqual(t.last().talk.tail.cont, { key: 22, busy: true, kind: "resend" });
+  await h.release({ status: 202, body: { accepted: true } });
+  assert.equal(t.last().talk.tail, null);
+  for (const [status, error, note] of [
+    [404, "not_found", "この操作は古くなっています"],
+    [409, "not_failed", "この操作は古くなっています"],
+    [409, "running", "実行中のターンがあります"],
+  ] as const) {
+    const u = liveWorld();
+    u.db["5"]?.push(row(22, "agent", "処理に失敗しました。", { outcome: "failed" }));
+    u.routes["/api/channels/5/resend"] = { status, body: { error } };
+    const v = boot({ hash: "#/ch/5" }, u.routes);
+    await flush();
+    v.app.on.cont("5");
+    await flush();
+    assert.deepEqual(v.last().talk.tail.cont, { key: 22, busy: false, kind: "resend" }, error);
+    assert.equal(formOf(v).note, note, error);
+  }
 });
 
 test("n-run: 頭の「動いている N · 待ち N」を押すと一覧が開き、行を押すと閉じてその会話へ（履歴に積む）。無くなったら閉じる", async () => {
