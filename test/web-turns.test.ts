@@ -50,13 +50,15 @@ function call(server: WebServer, method: "GET" | "POST", path: string, body?: un
 }
 
 /** 偽の handler（submitText の結果は next の順、無ければ受け付けて turnId を 1 から振る） */
-class FakeTurns implements Pick<Handler, "submitText" | "runningTurns" | "abortTurn" | "continueTurn"> {
+class FakeTurns implements Pick<Handler, "submitText" | "runningTurns" | "abortTurn" | "continueTurn" | "resendTurn"> {
   submits: Array<{ guildId: string; channelId: string; content: string; at: string }> = [];
   next: SubmitTextResult[] = [];
   running: RunningTurn[] = [];
   aborts: Array<[string, number]> = [];
   abortResult = true;
   continues: Array<{ guildId: string; channelId: string; at: string }> = [];
+  resends: Array<{ guildId: string; channelId: string; at: string }> = [];
+  resendResult: "accepted" | "running" | "not_failed" = "accepted";
   /** あれば submitText はこれを待ってから返す（同時に来た 2 回目を見る） */
   gate: Promise<void> | undefined;
 
@@ -74,6 +76,10 @@ class FakeTurns implements Pick<Handler, "submitText" | "runningTurns" | "abortT
   }
   async continueTurn(guildId: string, channelId: string, at: Date): Promise<void> {
     this.continues.push({ guildId, channelId, at: at.toISOString() });
+  }
+  resendTurn(guildId: string, channelId: string, at: Date): ReturnType<Handler["resendTurn"]> {
+    this.resends.push({ guildId, channelId, at: at.toISOString() });
+    return this.resendResult === "accepted" ? { result: "accepted", done: Promise.resolve() } : { result: this.resendResult };
   }
 }
 
@@ -266,6 +272,22 @@ test("POST /continue: セッションだけ 202 で continueTurn を呼ぶ。実
   handler.running = [];
   assert.deepEqual(await call(server, "POST", "/api/channels/200/continue", {}), { status: 202, json: { accepted: true } });
   assert.deepEqual(handler.continues, [{ guildId: GUILD, channelId: "200", at: NOW.toISOString() }]);
+});
+
+test("POST /resend: セッションだけ resendTurn を呼び、受け付ければ 202。実行中は 409 running、最後が失敗でなければ 409 not_failed、入口・削除済み・知らないチャンネルは 404", async (t) => {
+  const { server, handler } = await setup(t);
+  for (const id of ["100", "101", "203", "999"]) {
+    assert.deepEqual(await call(server, "POST", `/api/channels/${id}/resend`, {}), { status: 404, json: { error: "not_found" } }, id);
+  }
+  assert.deepEqual(handler.resends, []);
+  handler.resendResult = "running";
+  assert.deepEqual(await call(server, "POST", "/api/channels/200/resend", {}), { status: 409, json: { error: "running" } });
+  handler.resendResult = "not_failed";
+  assert.deepEqual(await call(server, "POST", "/api/channels/200/resend", {}), { status: 409, json: { error: "not_failed" } });
+  handler.resendResult = "accepted";
+  assert.deepEqual(await call(server, "POST", "/api/channels/200/resend", {}), { status: 202, json: { accepted: true } });
+  assert.equal(handler.resends.length, 3);
+  assert.deepEqual(handler.resends[2], { guildId: GUILD, channelId: "200", at: NOW.toISOString() });
 });
 
 test("POST /messages（本物の handler）: 持ち主の Bot で echo を投稿し、owner の行の message_id と返事の返信先がその ID。5 秒以内の同じ本文は echo 1 回で同じ turnId", async (t) => {
