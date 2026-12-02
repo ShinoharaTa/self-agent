@@ -38,7 +38,7 @@ import { talkView } from "./n-talk.js";
 import { DONE_MORE, DONE_SHOWN, RESULT_MS, doneText, placeOf, skipText, stopText, taskNote, tasksView } from "./n-task.js";
 import { zoned } from "./n-time.js";
 import { OTHERS_KEY, topicsView } from "./n-topic.js";
-import { turnView } from "./n-turn.js";
+import { answerKeys, turnView } from "./n-turn.js";
 import { createTurnAsk } from "./n-turn-ask.js";
 
 /** 出の動きの終わり（animationend）が来ない時の保険（ms） */
@@ -125,7 +125,15 @@ export function createApp(env) {
     othersOpen: keep.get(OTHERS_KEY) === "1",
   };
   /** あなたの番のタブでその場で答える（§4.6 の N3b） */
-  const turnAsk = createTurnAsk({ store, clock, draw: () => draw(), shown: () => baseOf(S.next || S.route, S.under).tab === "turn" && !pushed(), refocus: () => page.refocus("title") });
+  const turnAsk = createTurnAsk({
+    store,
+    clock,
+    draw: () => draw(),
+    shown: () => baseOf(S.next || S.route, S.under).tab === "turn" && !pushed(),
+    refocus: () => page.refocus("title"),
+    answered: S.answered,
+    confirming: S.confirming,
+  });
   /** 会話ごとの下書き（会話の id → 字。空は持たない）。覚えるのは今の画面と同じ鍵 */
   let drafts = readDrafts(keep.get(DRAFTS_KEY));
   /** 今 画面に入力欄が出ている会話の id（出ていなければ null）。打つ・送るは、この会話から来た時だけ聞く */
@@ -279,14 +287,25 @@ export function createApp(env) {
     return { id: view.id, chan: view.chan, turns: st.turns[view.id], closing, drafts: S.asks, picked: S.picks.get(view.id), now };
   }
 
-  /** 会話の中のカード（n-ask.js の cardsView。読めた会話だけ）。受け付けた印は、その会話の今の読みにもう無いカードの分を外してから使う */
+  /**
+   * 受け付けた印（会話の中のカードとあなたの番のカードで共通）のうち、今読んでいる会話の行と一覧の読みのどちらにももう無いカードの分を外す。
+   * 読んでいない会話の行は古いかもしれないので見ない（一覧だけで決める）
+   */
+  function pruneAnswered(st) {
+    if (S.answered.size === 0) return;
+    const listed = answerKeys(st.topics);
+    for (const [key, id] of S.answered) {
+      if (listed.has(key)) continue;
+      if (talkSub && talkSub.id === id && cardKeys({ id, turns: st.turns[id] }).has(key)) continue;
+      S.answered.delete(key);
+    }
+  }
+
+  /** 会話の中のカード（n-ask.js の cardsView。読めた会話だけ）。受け付けた印は、もう無いカードの分を外してから使う */
   function cardsOf(view, st, now) {
     if (!view || view.state !== "ready") return [];
     const input = cardInput(view, st, now);
-    if ([...S.answered.values()].includes(view.id)) {
-      const keys = cardKeys(input);
-      for (const [key, id] of S.answered) if (id === view.id && !keys.has(key)) S.answered.delete(key);
-    }
+    pruneAnswered(st);
     return cardsView({ ...input, pending: st.pending, answered: new Set(S.answered.keys()) });
   }
 
@@ -617,6 +636,7 @@ export function createApp(env) {
     const notices = noticesOf(st, noticesBase);
     const topicsBase = baseOf(S.next || S.route, S.under).tab === "topics";
     if (baseOf(S.next || S.route, S.under).tab !== "turn") turnAsk.leave();
+    pruneAnswered(st);
     const turn = turnView({ topics: st.topics, seen: st.seen, zone: st.status && typeof st.status.timeZone === "string" ? st.status.timeZone : null, now: clock.now(), ask: turnAsk.input(st) });
     env.draw({
       route: S.route,
@@ -637,7 +657,9 @@ export function createApp(env) {
     // 経過の字が出ているのは、今の会話の尾の行と、開いている一覧だけ
     // 保留の残り（カードの右の字）も 1 秒ごとに替わる
     const counting = shown !== null && Array.isArray(shown.cards) && shown.cards.some((c) => typeof c.left === "string" && c.left !== "");
-    const ticking = talk !== null && talk.id !== null && (runOf(st.running, talk.id) !== null || (S.liveOpen && Array.isArray(st.running) && st.running.length > 0) || counting);
+    // あなたの番のカードの許可・質問の残りも同じ
+    const turnCounting = baseOf(S.next || S.route, S.under).tab === "turn" && turn.cards.some((c) => c.answer && typeof c.answer.left === "string" && c.answer.left !== "");
+    const ticking = (talk !== null && talk.id !== null && (runOf(st.running, talk.id) !== null || (S.liveOpen && Array.isArray(st.running) && st.running.length > 0) || counting)) || turnCounting;
     armTick(ticking && page.visible());
     shownForm = form;
     if (next !== shownCompose) {

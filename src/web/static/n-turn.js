@@ -63,6 +63,18 @@ export function answerOf(id, src, ask, now) {
   return card;
 }
 
+/** 一覧の読みに在る、その場で答えるカードの key の集まり（受け付けた印を、読みから消えた物から外すのに使う。送っている最中も見ない） */
+export function answerKeys(topics) {
+  const t = topics && typeof topics === "object" ? topics : {};
+  const list = [...(Array.isArray(t.topics) ? t.topics : []), ...(Array.isArray(t.rightHands) ? t.rightHands : [])];
+  const keys = new Set();
+  for (const src of list) {
+    const card = src && typeof src.id === "string" ? answerOf(src.id, src, null, 0) : null;
+    if (card !== null) keys.add(card.key);
+  }
+  return keys;
+}
+
 /** 受け付けた答えの番か（その場で答えるカードが、answered を見ずには在り、見ると消える） */
 function answeredOf(e, ask, now) {
   if (!ask || !(ask.answered instanceof Set) || ask.answered.size === 0) return false;

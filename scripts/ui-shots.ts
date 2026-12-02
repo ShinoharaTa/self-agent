@@ -8837,6 +8837,7 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
           }),
           opts: [...card.querySelectorAll(".n-card-opt")].map((o) => o.getBoundingClientRect().height),
           note: (card.querySelector(".n-turn-note")?.textContent ?? "").trim(),
+          left: (card.querySelector(".n-card-left")?.textContent ?? "").trim(),
         })),
       );
     type AnswerNow = Awaited<ReturnType<typeof answersOf>>;
@@ -8864,6 +8865,8 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
             problems.push(...turnProblems(n, "答える"), ...answerProblems(a, "答える"));
             const kinds = a.map((c) => c.kind ?? "-").join(",");
             if (kinds !== "permission,question,close,move") problems.push(`答える: カードの中が ${kinds}`);
+            // 残り時間の 1 行は許可・質問だけ
+            if (!a.slice(0, 2).every((c) => c.left.startsWith("残り")) || a.slice(2).some((c) => c.left !== "")) problems.push(`答える: 残り時間が ${a.map((c) => c.left || "-").join(",")}`);
             const labels = a.map((c) => c.btns.map((b) => b.text).join("・"));
             if (labels.join(" / ") !== "許可・いつも許可・断る / 答える・やめる / 全部登録・選んだものを登録・登録しない / 替える・このまま") problems.push(`答える: ボタンが ${labels.join(" / ")}`);
             if (n.hero !== "4" || n.strong.length !== 1 || n.strong[0] !== n.cards[0]) problems.push(`答える: 数 ${String(n.hero)}・強い ${n.strong.join(",")}`);
