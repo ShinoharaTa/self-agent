@@ -321,7 +321,7 @@
 
 /* ===== 動いている（§4.6 の N1c）。--live は印（輪）だけに使い、字の色には使わない ===== */
 
-/* 印: 動いている = 明滅する輪、順番待ち = 点線の輪 */
+/* 印: 動いている = 明滅する輪、順番待ち = 点線の輪、利用枠待ち = --stop の輪 */
 .n-live-mk {
   flex: none;
   width: var(--live-mk);
@@ -334,8 +334,13 @@
   border: var(--live-bd-q) dashed var(--mute);
 }
 
+/* 利用枠待ち（#483）: --stop の輪（止まった番の点と見分ける。明滅しない） */
+.n-live-mk-limit {
+  border-color: var(--stop);
+}
+
 @media (prefers-reduced-motion: no-preference) {
-  .n-live-mk:not(.n-live-mk-wait) {
+  .n-live-mk:not(.n-live-mk-wait, .n-live-mk-limit) {
     animation: n-live-pulse var(--live-pulse) ease-in-out infinite;
   }
 }
@@ -526,6 +531,22 @@
   display: flex;
 }
 
+/* 利用枠待ちの文と［やり直さない］（#483）。文は折り返す（狭い幅で省かない） */
+.n-live-limit {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-height: var(--hit);
+}
+
+.n-live-lt {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: var(--t-s);
+  color: var(--mute);
+}
+
 .n-live-cont > .n-conv-btn:disabled {
   transform: none;
   color: var(--mute);
@@ -601,7 +622,7 @@
   font-weight: 700;
 }
 
-.n-strip-chip[aria-current="true"] .n-tp-mk:not(.n-tp-mk-run) {
+.n-strip-chip[aria-current="true"] .n-tp-mk:not(.n-tp-mk-run, .n-tp-mk-limit) {
   border-color: var(--ground);
 }
 
@@ -609,8 +630,9 @@
   background: var(--ground);
 }
 
-/* 動いている輪は --live のまま、地の色の縁で字の色の地から浮かせる */
-.n-strip-chip[aria-current="true"] .n-tp-mk-run {
+/* 動いている輪は --live のまま、利用枠待ちの輪は --stop のまま、地の色の縁で字の色の地から浮かせる */
+.n-strip-chip[aria-current="true"] .n-tp-mk-run,
+.n-strip-chip[aria-current="true"] .n-tp-mk-limit {
   box-shadow: 0 0 0 var(--live-bd) var(--ground);
 }
 

@@ -78,11 +78,11 @@ test("n-live: 会話の尾は 動いている行・順番待ちの文・［続�
   const base = { chan: "session", topics: topics(), at: 0, now: 2000, stopping: new Map(), continued: new Set(), continuing: new Set() };
   // 動いている
   const r = tailView({ ...base, id: "5", turns: { turns: [agent(1, null)] }, running: [run("5")] });
-  assert.deepEqual(r, { run: { now: "Bash npm test", elapsed: "1:07", steps: 5, stop: { busy: false } }, wait: null, cont: null });
+  assert.deepEqual(r, { run: { now: "Bash npm test", elapsed: "1:07", steps: 5, stop: { busy: false } }, wait: null, cont: null, limit: null });
   // 止められないターン（セッションでない）は［止める］が無い
   assert.equal(tailView({ ...base, id: "5", turns: { turns: [] }, running: [run("5", { abortable: false })] }).run.stop, null);
   // 順番待ち（動いている間は出さない）
-  assert.deepEqual(tailView({ ...base, id: "7", turns: { turns: [] }, running: [] }), { run: null, wait: QUEUED_TEXT, cont: null });
+  assert.deepEqual(tailView({ ...base, id: "7", turns: { turns: [] }, running: [] }), { run: null, wait: QUEUED_TEXT, cont: null, limit: null });
   assert.equal(tailView({ ...base, id: "7", turns: { turns: [] }, running: [run("7")] }).wait, null);
   assert.equal(QUEUED_TEXT, "順番待ち。前の話題が終わると始まります。");
   // 何も無い
@@ -273,7 +273,7 @@ test("n-live: livesView は動いている会話ごとの札（直近 3 行・�
   });
   // 一覧で動いている 7 は順番待ちに出さない。止められないターンは stop が null
   assert.deepEqual([v.cards[1].id, v.cards[1].lines, v.cards[1].stop], ["7", [], null]);
-  assert.deepEqual(v.waits, [{ id: "8", title: "画像の圧縮" }]);
+  assert.deepEqual(v.waits, [{ id: "8", title: "画像の圧縮", limit: null }]);
   // 何も無い・変な値
   assert.deepEqual(livesView({}), { run: 0, wait: 0, cards: [], waits: [] });
   assert.deepEqual(runIds([run("5"), run("7"), run("5"), { channelId: "" }, null]), ["5", "7"]);
@@ -330,4 +330,71 @@ test("n-lives: 札は 印・題・［止める］・直近の行（自分は「�
   const empty = expand(Lives({ view: { run: 0, wait: 0, cards: [], waits: [] }, on: lon }));
   assert.equal(textOf(find(empty, "n-lv-empty")[0] as El), CARDS_EMPTY);
   assert.equal(Lives({ view: null, on: lon }), null);
+});
+
+// ===== 利用枠待ち（#483 の PR-3b。docs/plan/rate-limit-retry.md §4.6） =====
+const { limitTail, noretryNote } = await load("n-live.js");
+const UNTIL = "2026-12-02T06:00:00.000Z";
+const ZONE = "Asia/Tokyo";
+
+test("n-live: 会話の尾の利用枠待ちは 一覧の limited が在り・cc でなく・実行中でなく・受け付けていない時だけ。送っている間は busy", () => {
+  const tp = topics({ topics: [{ id: "ch:5", title: "月ごとの集計", queued: false, limited: { until: UNTIL } }], rightHands: [{ id: "ch:100", title: "右腕", limited: { until: UNTIL } }] });
+  const base = { chan: "session", topics: tp, at: 0, now: 0, stopping: new Map(), continued: new Set(), continuing: new Set(), zone: ZONE, turns: { turns: [agent(1, "failed")] }, running: [] };
+  assert.deepEqual(tailView({ ...base, id: "5" }), { run: null, wait: null, cont: null, limit: { key: "5|" + UNTIL, text: "利用枠の上限で止まりました。15:00 ごろ自動でやり直します", busy: false } });
+  // 右腕（#inbox）も同じ
+  assert.equal(tailView({ ...base, id: "100", chan: "inbox" }).limit.key, "100|" + UNTIL);
+  assert.equal(tailView({ ...base, id: "5", noretrying: new Set(["5"]) }).limit.busy, true);
+  // 受け付けた・動いている・Claude Code のチャンネル・limited が無い は出さない
+  assert.equal(tailView({ ...base, id: "5", dropped: new Set(["5|" + UNTIL]) }), null);
+  assert.equal(tailView({ ...base, id: "5", running: [run("5")] }).limit, null);
+  assert.equal(tailView({ ...base, id: "5", chan: "cc" }), null);
+  assert.equal(tailView({ ...base, id: "5", topics: topics() }), null);
+  // 時刻が読めなければ時刻を除く
+  assert.equal(limitTail("x", ZONE), "利用枠の上限で止まりました。自動でやり直します");
+});
+
+test("n-live: ［やり直さない］が通らなかった時の字（409 stale は古い・401 は null）", () => {
+  assert.equal(noretryNote({ status: 409, code: "stale" }), "この操作は古くなっています");
+  assert.equal(noretryNote({ status: 404, code: "not_found" }), "この操作は古くなっています");
+  assert.equal(noretryNote({ status: 0 }), "取り消せませんでした。サーバーにつながりません");
+  assert.equal(noretryNote({ status: 500 }), "取り消せませんでした。もう一度試してください");
+  assert.equal(noretryNote({ status: 401 }), null);
+});
+
+test("n-conv: 尾の利用枠待ちは 印・文・［やり直さない］（on.noretry）。押している間は disabled で「取り消しています」", () => {
+  const got: string[] = [];
+  const lon = { ...on, noretry: (id: string) => got.push(`noretry ${id}`) };
+  const text = "利用枠の上限で止まりました。15:00 ごろ自動でやり直します";
+  const t = expand(Conv({ view: ready({ tail: { run: null, wait: null, cont: null, limit: { key: "5|x", text, busy: false } } }), on: lon }));
+  const line = find(t, "n-live-limit")[0] as El;
+  assert.equal(textOf(find(line, "n-live-lt")[0] as El), text);
+  assert.equal(find(line, "n-live-mk-limit")[0]?.props["aria-hidden"], "true");
+  const btn = find(line, "n-live-stop")[0];
+  assert.deepEqual([textOf(btn as El), btn?.props.disabled], ["やり直さない", false]);
+  press(btn);
+  assert.deepEqual(got, ["noretry 5"]);
+  const busy = find(expand(Conv({ view: ready({ tail: { run: null, wait: null, cont: null, limit: { key: "5|x", text, busy: true } } }), on: lon })), "n-live-stop")[0];
+  assert.deepEqual([textOf(busy as El), busy?.props.disabled], ["取り消しています", true]);
+});
+
+test("n-live: livesView の待ちは 順番待ちの後ろに利用枠待ち（動いている・順番待ちの会話は除く）。n-lives は印と語を替える", () => {
+  const tp = topics({
+    topics: [
+      { id: "ch:5", title: "月ごとの集計", queued: false, limited: { until: UNTIL } },
+      { id: "ch:7", title: "庭の水やり", queued: false, limited: { until: UNTIL } },
+      { id: "ch:8", title: "画像の圧縮", queued: true },
+    ],
+    rightHands: [{ id: "ch:100", title: "右腕", limited: { until: UNTIL } }],
+  });
+  const v = livesView({ running: [run("5")], topics: tp, turns: {}, sends: {}, at: 0, now: 0, stopping: new Map(), zone: ZONE });
+  assert.deepEqual(v.waits, [
+    { id: "8", title: "画像の圧縮", limit: null },
+    { id: "7", title: "庭の水やり", limit: "利用枠待ち · 15:00 ごろ" },
+    { id: "100", title: "右腕", limit: "利用枠待ち · 15:00 ごろ" },
+  ]);
+  assert.equal(v.wait, 3);
+  const t = expand(Lives({ view: { run: 0, wait: 2, cards: [], waits: [{ id: "8", title: "画像の圧縮", limit: null }, { id: "7", title: "庭の水やり", limit: "利用枠待ち · 15:00 ごろ" }] }, on: {} }));
+  const rows = find(t, "n-lv-wait");
+  assert.deepEqual(rows.map((r) => textOf(find(r, "n-lv-wq")[0] as El)), ["順番待ち", "利用枠待ち · 15:00 ごろ"]);
+  assert.deepEqual(rows.map((r) => find(r, "n-live-mk-limit").length), [0, 1]);
 });

@@ -846,6 +846,8 @@ export function createStore(env) {
     resume: (channelId) => onChannel(channelId, (id) => "resume:" + id, (id) => "/api/channels/" + id + "/continue", {}, (id) => ["running", "turns:" + id, "topics"]),
     /** ［もう一度送る］（#622）: 最後のターンが失敗の話題の、最後の発言を同じ会話へ送り直す */
     resend: (channelId) => onChannel(channelId, (id) => "resend:" + id, (id) => "/api/channels/" + id + "/resend", {}, (id) => ["running", "turns:" + id, "topics"]),
+    /** ［やり直さない］（#483）: 利用枠待ちの依頼の自動のやり直しを取り消す（200 dropped・409 stale・404） */
+    noretry: (channelId) => onChannel(channelId, (id) => "noretry:" + id, (id) => "/api/channels/" + id + "/noretry", {}, (id) => ["turns:" + id, "topics"]),
     permit(channelId, permissionId, decision, requestHash) {
       const pid = idOf(permissionId);
       if (pid === null) return bad("bad_id");

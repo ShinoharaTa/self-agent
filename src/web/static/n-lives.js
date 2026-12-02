@@ -1,5 +1,5 @@
 // 新しい入口の右の柱の「動いている」の札（docs/plan/web-ui-home.md §4.6 の N6b。1024px 以上だけ。あなたの番の面の下）: n-live.js の livesView に配線が form を足した表を描く。props だけで描く（状態を持たない）。
-// 札は 印・題（押すと on.open(id)）・［止める］（on.stop(id)。押している間は「止めています」で押せない）・直近 3 行・いま · 経過・入力欄の上の 1 行・小さい入力欄。札の下に順番待ちの行（押すと on.open(id)）。
+// 札は 印・題（押すと on.open(id)）・［止める］（on.stop(id)。押している間は「止めています」で押せない）・直近 3 行・いま · 経過・入力欄の上の 1 行・小さい入力欄。札の下に順番待ちの行と利用枠待ちの行（#483。押すと on.open(id)）。
 // 入力欄は会話の入力欄（n-compose.js）と同じく制御しない（字を書くのは n-app.js）。id は n-lv-ta-<会話の id>（会話の入力欄の n-compose-ta-<id> と別）。打つ・鍵・押すは会話の id を付けて on.input・on.key・on.send へ。
 // 札の form が null の時は入力欄を出さない（その会話の入力欄が真ん中に出ている・まだ読めていない）。経過の字は 1 秒ごとに替わるので aria-live を付けない
 import { html } from "./c-lib.js";
@@ -11,6 +11,8 @@ export const CARDS_EMPTY = "いま動いている話題はありません。";
 
 /** 行のクラス（自分の行は弱い字。字をつないで作らない） */
 const LINE = { me: { class: "n-lv-l n-lv-me" }, ai: { class: "n-lv-l" } };
+/** 待ちの行の印のクラス（順番待ち = 点線の輪・利用枠待ち = --stop の輪） */
+const WAIT_MK = { queued: { class: "n-live-mk n-live-mk-wait" }, limit: { class: "n-live-mk n-live-mk-limit" } };
 /** 字数のクラス（超えたら太字） */
 const COUNT = { plain: { class: "n-lv-count n-num" }, over: { class: "n-lv-count n-num n-lv-over" } };
 
@@ -76,9 +78,9 @@ export function Lives({ view, on }) {
     ${cards.length === 0 && waits.length === 0 ? html`<p class="n-lv-empty">${CARDS_EMPTY}</p>` : null}
     ${cards.length > 0 ? html`<ul class="n-lv-list">${cards.map((c) => card(c, call, key))}</ul>` : null}
     ${waits.length > 0
-      ? html`<ul class="n-lv-waits" aria-label="順番待ち">
+      ? html`<ul class="n-lv-waits" aria-label="待ち">
           ${waits.map((w) => html`<li key=${w.id}><button type="button" class="n-lv-wait" onClick=${() => call("open", w.id)}>
-            <span class="n-live-mk n-live-mk-wait" aria-hidden="true"></span><span class="n-lv-wt">${w.title}</span><span class="n-lv-wq">順番待ち</span>
+            <span class=${(w.limit ? WAIT_MK.limit : WAIT_MK.queued).class} aria-hidden="true"></span><span class="n-lv-wt">${w.title}</span><span class="n-lv-wq">${w.limit || "順番待ち"}</span>
           </button></li>`)}
         </ul>`
       : null}

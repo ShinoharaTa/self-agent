@@ -232,6 +232,8 @@ const NEXT_SHOTS: readonly string[] = [
   "phone-dark-next-running", "phone-light-next-queued", "phone-dark-next-stopping", "phone-dark-next-stopped", "phone-dark-next-continue",
   // 失敗で止まった返事の［もう一度送る］（#622）: 会話の尾・通らなかった 1 行・あなたの番のカードの通らなかった 1 行
   "phone-dark-next-resend", "phone-dark-next-resend-fail", "phone-dark-next-turn-resend-fail",
+  // 利用枠待ち（#483 の PR-3b）: 話題のタブの印と語・会話の尾と［やり直さない］・通らなかった 1 行・受け付けた後・明るい尾・PC の 1 段と右の柱
+  "phone-dark-next-limit-topics", "phone-dark-next-limit", "phone-dark-next-limit-fail", "phone-dark-next-limit-done", "phone-light-next-limit", "pc-dark-next-limit",
   "phone-dark-next-tasks", "phone-dark-next-tasks-result", "phone-dark-next-tasks-ask", "phone-dark-next-tasks-zero", "phone-light-next-tasks-kaki",
   "phone-dark-next-notices-badge", "phone-dark-next-notices", "phone-dark-next-notices-act", "phone-dark-next-notices-zero", "phone-light-next-notices",
   "phone-dark-next-notices-fired",
@@ -8389,6 +8391,146 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
           }
         } finally {
           await ctx.close();
+        }
+      }
+    }
+
+    // 利用枠待ち（#483 の PR-3b。docs/plan/rate-limit-retry.md §4.6）: 一覧の応答で T.open と T.long を limited にし、T.open の会話の最後に止まった返事を足す。
+    // 話題のタブの印と語・会話の尾の文と［やり直さない］・1 回目は 409 stale で入力欄の上に 1 行・2 回目は 200 で消える・明るい尾・PC の 1 段と右の柱の待ちの行
+    const limitNames = ["phone-dark-next-limit-topics", "phone-dark-next-limit", "phone-dark-next-limit-fail", "phone-dark-next-limit-done", "phone-light-next-limit", "pc-dark-next-limit"];
+    if (limitNames.some(wanted)) {
+      const LIMIT_UNTIL = "2026-12-02T06:00:00.000Z";
+      const LIMIT_ROW = talkRow(900501, "agent", "利用枠の上限で止まりました。15:00 ごろ自動でやり直します。", { outcome: "failed", toolCalls: 1, durationMs: 12_000 });
+      /** 一覧の応答の T.open・T.long を利用枠待ちに、T.open の会話の最後に止まった返事を（作り物。サーバーの予約は作らない） */
+      const limitWorld = async (page: Page): Promise<() => Promise<void>> => {
+        const onTopics = async (route: Route): Promise<void> => {
+          if (route.request().method() !== "GET") {
+            await route.continue();
+            return;
+          }
+          const response = await route.fetch();
+          const json = (await response.json()) as { topics?: Array<{ id?: string }> };
+          const ids = [`ch:${T.open}`, `ch:${T.long}`];
+          // サーバーと同じく、利用枠待ちの間は止まったにも番にもしない（T.long は手順の上限で止まった番）
+          const limited = { limited: { until: LIMIT_UNTIL }, mark: null, turn: null, stopped: false };
+          const topics = Array.isArray(json.topics) ? json.topics.map((t) => (typeof t.id === "string" && ids.includes(t.id) ? { ...t, ...limited } : t)) : json.topics;
+          const turnIds = (json as { turnIds?: unknown }).turnIds;
+          const left = Array.isArray(turnIds) ? turnIds.filter((id) => !ids.includes(String(id))) : turnIds;
+          await route.fulfill({ response, json: { ...json, topics, turnIds: left, ...(Array.isArray(left) ? { turns: left.length } : {}) } });
+        };
+        await page.route("**/api/topics", onTopics);
+        const offTurns = await editTurns(page, (data) => (data.channel?.id === T.open && Array.isArray(data.turns) ? [...data.turns, LIMIT_ROW] : null));
+        return async () => {
+          await page.unroute("**/api/topics", onTopics);
+          await offTurns();
+        };
+      };
+      /** 会話の尾の利用枠待ち（文・ボタン・入力欄の上の 1 行・箱の位置） */
+      const limitOf = (page: Page) =>
+        page.evaluate(() => {
+          const line = document.querySelector(".n-main .n-live-limit");
+          const b = line?.querySelector<HTMLButtonElement>(".n-live-stop") ?? null;
+          const r = b?.getBoundingClientRect();
+          const body = document.querySelector(".n-main .n-view-body");
+          return {
+            text: line?.querySelector(".n-live-lt")?.textContent ?? null,
+            btn: b?.textContent ?? null,
+            disabled: b?.disabled ?? null,
+            h: r?.height ?? 0,
+            right: r?.right ?? 0,
+            view: document.documentElement.clientWidth,
+            note: document.querySelector(".n-main .n-compose-note")?.textContent ?? null,
+            atEnd: body ? body.scrollHeight - body.scrollTop - body.clientHeight : null,
+            wide: body ? body.scrollWidth > body.clientWidth : false,
+          };
+        });
+      const TAIL_TEXT = "利用枠の上限で止まりました。15:00 ごろ自動でやり直します";
+      const tailProblems = (a: Awaited<ReturnType<typeof limitOf>>, where: string, hit: number): string[] => [
+        ...(a.text !== TAIL_TEXT ? [`${where}: 尾の文が ${JSON.stringify(a.text)}`] : []),
+        ...(a.btn !== "やり直さない" || a.disabled !== false || a.h < hit || a.right > a.view + 0.5 ? [`${where}: ボタンが ${JSON.stringify(a)}`] : []),
+        ...(a.atEnd === null || a.atEnd > 1 ? [`${where}: 箱が下端でない（残り ${String(a.atEnd)}）`] : []),
+        ...(a.wide ? [`${where}: 会話の箱が横にはみ出す`] : []),
+      ];
+      for (const vp of ["phone", "pc"] as const) {
+        for (const theme of ["dark", "light"] as const) {
+          const names = limitNames.filter((name) => name.startsWith(`${vp}-${theme}-`));
+          if (!names.some(wanted)) continue;
+          const label = `next-${vp}-${theme}-limit`;
+          const { ctx, page } = await contextFor(vp, theme, label);
+          try {
+            await step(label, names, async () => {
+              const from = logLines.length;
+              const problems: string[] = [];
+              const off = await limitWorld(page);
+              const posts: string[] = [];
+              const noretryPath = `**/api/channels/${T.open}/noretry`;
+              const onNoretry = async (route: Route): Promise<void> => {
+                posts.push(new URL(route.request().url()).pathname);
+                await (posts.length === 1
+                  ? route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ error: "stale" }) })
+                  : route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ dropped: true }) }));
+              };
+              await page.route(noretryPath, onNoretry);
+              try {
+                if (vp === "phone" && theme === "dark") {
+                  // 話題のタブ: T.open・T.long の行が利用枠待ちの印と語
+                  await open(page, "#/topics");
+                  const rows = await page.evaluate(() =>
+                    [...document.querySelectorAll(".n-main .n-tp-row")].filter((e) => e.querySelector(".n-tp-mk-limit") !== null).map((e) => (e.querySelector(".n-tp-s")?.textContent ?? "").trim()),
+                  );
+                  if (rows.length !== 2 || !rows.every((s) => s.includes("利用枠待ち · 15:00 ごろ"))) problems.push(`話題のタブ: 利用枠待ちの行が ${JSON.stringify(rows)}`);
+                  await blurAll(page);
+                  if (problems.length === 0) await shot(page, "phone-dark-next-limit-topics");
+                }
+                await open(page, `#/ch/${T.open}`);
+                const a = await limitOf(page);
+                problems.push(...tailProblems(a, vp === "pc" ? "PC の尾" : theme === "dark" ? "尾" : "明るい尾", HIT_MIN[vp]));
+                if (vp === "pc") {
+                  // 右の柱の待ちの行に利用枠待ち（T.open・T.long）。1 段の印も
+                  const waits = await page.evaluate(() => [...document.querySelectorAll(".n-col-r .n-lv-wait")].filter((e) => e.querySelector(".n-live-mk-limit") !== null).map((e) => (e.querySelector(".n-lv-wq")?.textContent ?? "").trim()));
+                  if (waits.length !== 2 || !waits.every((s) => s === "利用枠待ち · 15:00 ごろ")) problems.push(`右の柱: 利用枠待ちの行が ${JSON.stringify(waits)}`);
+                  const strip = await page.evaluate(() => document.querySelectorAll(".n-main .n-strip .n-tp-mk-limit").length);
+                  if (strip < 1) problems.push("1 段: 利用枠待ちの印が無い");
+                  await page.evaluate(() => {
+                    const body = document.querySelector(".n-col-r .n-view-body");
+                    const lv = document.querySelector(".n-col-r .n-lv");
+                    if (body && lv) body.scrollTop += lv.getBoundingClientRect().top - body.getBoundingClientRect().top;
+                  });
+                  await settled(page);
+                }
+                await blurAll(page);
+                if (problems.length === 0) await shot(page, `${vp}-${theme}-next-limit`);
+                if (vp === "phone" && theme === "dark") {
+                  // 1 回目は 409 stale: 出したまま、入力欄の上に 1 行
+                  await page.locator(".n-main .n-live-limit .n-live-stop").click();
+                  await page.waitForFunction(() => document.querySelector(".n-main .n-compose-note") !== null, undefined, { timeout: 5000 }).catch(() => undefined);
+                  await settled(page);
+                  const b = await limitOf(page);
+                  if (b.note !== "この操作は古くなっています" || b.btn !== "やり直さない" || b.disabled !== false) problems.push(`通らなかった: ${JSON.stringify(b)}`);
+                  await blurAll(page);
+                  if (problems.length === 0) await shot(page, "phone-dark-next-limit-fail");
+                  // 2 回目は 200: 尾から消える（一覧はまだ limited を返す）
+                  await page.locator(".n-main .n-live-limit .n-live-stop").click();
+                  await page.waitForSelector(".n-main .n-live-limit", { state: "detached", timeout: 5000 }).catch(() => undefined);
+                  await settled(page);
+                  if (posts.length !== 2) problems.push(`やり直さない: POST が ${posts.length} 回`);
+                  if ((await page.locator(".n-main .n-live-limit").count()) !== 0) problems.push("やり直さない: 受け付けた後も残る");
+                  await blurAll(page);
+                  if (problems.length === 0) await shot(page, "phone-dark-next-limit-done");
+                }
+              } finally {
+                await page.unroute(noretryPath, onNoretry);
+                await off();
+              }
+              // 作り物の 409 の、要求の記録と console に出る 2 行だけを外す
+              const stale = [`[${label}] HTTP 409 POST /api/channels/${T.open}/noretry`, `[${label}] console.error: Failed to load resource: the server responded with a status of 409 (Conflict)`];
+              const rest = logLines.slice(from).filter((line) => !stale.includes(line));
+              logLines.splice(from, logLines.length - from, ...rest);
+              finish(label, from, problems);
+            });
+          } finally {
+            await ctx.close();
+          }
         }
       }
     }

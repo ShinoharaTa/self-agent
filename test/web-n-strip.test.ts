@@ -37,6 +37,13 @@ test("n-strip: 右腕 → 留めた順（最大 4 はサーバー。ここでは
   assert.deepEqual(stripView({ topics: null, seen: {}, running: [], open: null }), []);
 });
 
+test("n-strip: 利用枠待ち（#483）の話題・右腕は印 limit と「利用枠待ち · HH:MM ごろ」（話題のタブと同じ）", () => {
+  const limited = { until: "2026-12-01T06:00:00.000Z" };
+  const v = stripView({ topics: topicsOf({ topics: [...TOPICS, topic("10", { limited })], rightHands: [{ ...HAND, limited }], pins: ["10"] }), seen: {}, running: [], open: null, zone: "Asia/Tokyo" });
+  assert.deepEqual(row(v), ["hand 900 limit now", "pin 10 limit"]);
+  assert.deepEqual(v.map((i) => i.label), ["しのえもん · 利用枠待ち · 15:00 ごろ", "題 10 · 利用枠待ち · 15:00 ごろ"]);
+});
+
 test("n-strip: 開いている話題が留めた物なら札が now、留めていなければ最後に仮の 1 つ（一覧に無ければ会話の題）。右腕の動いているは実行中のターン", () => {
   assert.deepEqual(row(stripView({ topics: topicsOf({ pins: ["5", "7"] }), seen: {}, running: [], open: "7" })), ["hand 900 idle", "pin 5 turn", "pin 7 run now"]);
   assert.deepEqual(row(stripView({ topics: topicsOf({ pins: ["5"] }), seen: {}, running: [], open: "9" })), ["hand 900 idle", "pin 5 turn", "temp 9 idle now"]);
