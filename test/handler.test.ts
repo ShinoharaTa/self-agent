@@ -2,7 +2,7 @@ import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import type { RunContext, RunInput, RunResult } from "../src/agent/runner.ts";
 import { acceptedChannel, createChannelResolver } from "../src/app/access.ts";
-import { createTurnControlsComponent, STALE_TURN_REPLY } from "../src/app/commands/turn-controls.ts";
+import { createTurnControlsComponent, resendTurnButton, STALE_TURN_REPLY } from "../src/app/commands/turn-controls.ts";
 import {
   ABORTED_REPLY,
   COMPACTED_NOTE,
@@ -87,6 +87,13 @@ class FakeTimers implements ProgressTimers {
 }
 
 /** 実行中の非同期処理を進める */
+/** send・sendMessage で送った本文（送れた順） */
+function replies(gateway: FakeGateway): string[] {
+  let sent = 0;
+  let posted = 0;
+  return gateway.order.map((method) => (method === "send" ? gateway.sent[sent++]!.text : gateway.posts[posted++]!.message.text));
+}
+
 async function settle(): Promise<void> {
   for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve));
 }
@@ -128,6 +135,7 @@ function setup(
     stopping?: () => boolean;
     takeover?: HandlerDeps["takeover"];
     onTurnEnd?: HandlerDeps["onTurnEnd"];
+    prepareImages?: HandlerDeps["prepareImages"];
   } = {},
 ) {
   const db = tempDb(t);
@@ -170,6 +178,7 @@ function setup(
     ...(options.stopping === undefined ? {} : { stopping: options.stopping }),
     ...(options.takeover === undefined ? {} : { takeover: options.takeover }),
     ...(options.onTurnEnd === undefined ? {} : { onTurnEnd: options.onTurnEnd }),
+    ...(options.prepareImages === undefined ? {} : { prepareImages: options.prepareImages }),
     log: (line) => (line.startsWith("トークン（") ? tokenLogs : logs).push(line),
   });
   const handle = handler.handleMessage;
@@ -629,7 +638,7 @@ test("進行中に戻したターン: compaction の 1 行は末尾に足す。�
   await handle(message({ id: "message-2", channelId: "topic-2" }));
 
   assert.equal(topicSessions.get("topic-2")?.state, "active");
-  assert.deepEqual(gateway.sent.map((sent) => sent.text), [`${REVIVED_NOTE}\n続きです\n${COMPACTED_NOTE}`, FAILURE_REPLY]);
+  assert.deepEqual(replies(gateway), [`${REVIVED_NOTE}\n続きです\n${COMPACTED_NOTE}`, FAILURE_REPLY]);
 });
 
 test("キュー待ちの間に完了になったセッション（/close の確定）への発言は、ターンの前に読み直して進行中に戻す", async (t) => {
@@ -769,7 +778,7 @@ test("resume 失敗: 要約が無ければ seed は題名だけ。やり直し�
   assert.equal(runner.inputs[1]!.prompt, `${seed}\n\n${buildTurnPrompt("明日買い物に行く", CREATED_AT, "Asia/Tokyo", "旅行の計画")}`);
   assert.equal(seeds.get("topic-1"), seed);
   assert.equal(sessions.get("topic-1"), undefined);
-  assert.deepEqual(gateway.sent.map((sent) => sent.text), [FAILURE_REPLY]);
+  assert.deepEqual(replies(gateway), [FAILURE_REPLY]);
 
   // 次の発言は seed を付けて新しいセッションで始める（resume しない）
   runner.inputs.length = 0;
@@ -958,7 +967,7 @@ test("中断・打ち切り: やり直さず連続失敗にも数えない。受
     assert.equal(sessions.get(c.channelId), c.session, c.label);
     assert.equal(sessions.failureCount(c.channelId), 0, c.label);
     assert.equal(seeds.get(c.channelId), c.seedKept ? "前日までの要約" : undefined, c.label);
-    assert.deepEqual(gateway.sent.map((sent) => sent.text), [c.reply], c.label);
+    assert.deepEqual(replies(gateway), [c.reply], c.label);
 
     // 次のターンは保存した SDK セッションから resume し、無ければ残した seed を付けて始める
     await handle(message({ id: "message-2", channelId: c.channelId }));
@@ -1004,7 +1013,7 @@ test("連続失敗: 結果の届かない失敗が同じ SDK セッションで�
     assert.equal(sessions.failureCount(c.channelId), 0, c.label);
     assert.equal(seeds.get(c.channelId), undefined, c.label);
     assert.deepEqual(
-      gateway.sent.map((sent) => sent.text),
+      replies(gateway),
       [...Array.from({ length: RESUME_FAILURE_LIMIT - 1 }, () => FAILURE_REPLY), "続きをどうぞ"],
       c.label,
     );
@@ -1356,6 +1365,157 @@ test("[続ける]: セッションのチャンネルで手順の上限で止ま�
   assert.equal(topicSessions.get("topic-1")?.lastActivityAt, "2026-10-02T01:31:00.000Z");
   assert.ok(logs.some((line) => line.includes("[続ける]")), logs.join("\n"));
   assert.ok(logs.every((line) => !line.includes("topic-1")), logs.join("\n"));
+});
+
+test("[もう一度送る]: セッションのチャンネルで失敗したら返信に [もう一度送る] を付け、押すとボタンを外して同じ依頼（本文・画像・返信先・URL）を押した時刻で同じ会話へ送り直す。owner の行は書き直す", async (t) => {
+  const image = {
+    url: "https://cdn.discordapp.com/a.png",
+    proxyUrl: "https://media.discordapp.net/a.png",
+    contentType: "image/png",
+    size: 100,
+    width: 10,
+    height: 10,
+  } as const;
+  const prepared: Array<{ messageId: string; count: number }> = [];
+  const { gateway, runner, topicSessions, history, clock, logs, handle, press } = setup(
+    t,
+    [{ ...CRASH, sessionId: "session-x", sessionRecorded: true }, okResult("session-x", "見ました")],
+    {
+      history: true,
+      prepareImages: async (source, images) => {
+        prepared.push({ messageId: source.messageId, count: images.length });
+        return { images: [{ mediaType: "image/png", data: "AAAA" }], attachmentIds: [], tooLarge: 0, failed: 0 };
+      },
+    },
+  );
+  topicSessions.create(TOPIC);
+  const content = "これを見て https://example.com/a";
+
+  await handle(message({ channelId: "topic-1", content, images: [image] }));
+
+  assert.deepEqual(gateway.sent, []);
+  assert.deepEqual(gateway.posts, [
+    {
+      channelId: "topic-1",
+      messageId: "posted-1",
+      message: {
+        text: FAILURE_REPLY,
+        components: [{ kind: "buttons", buttons: [{ customId: "turn:resend:topic-1", label: "もう一度送る" }] }],
+      },
+    },
+  ]);
+
+  topicSessions.setWaiting("topic-1");
+  clock.now = new Date("2026-10-02T01:31:00Z");
+  const pressedAt = new Date("2026-10-02T01:30:00Z");
+  const calls = await press("turn:resend:topic-1", pressedAt);
+
+  assert.deepEqual(calls, [{ method: "update", message: { text: FAILURE_REPLY, components: [] } }]);
+  assert.deepEqual(prepared, [
+    { messageId: "message-1", count: 1 },
+    { messageId: "message-1", count: 1 },
+  ]);
+  assert.deepEqual(runner.inputs[1], {
+    prompt: buildTurnPrompt(content, pressedAt, "Asia/Tokyo", "旅行の計画"),
+    images: [{ mediaType: "image/png", data: "AAAA" }],
+    sessionId: "session-x",
+    context: context("topic-1"),
+    allowedUrls: ["https://example.com/a"],
+  });
+  assert.notEqual(runner.received[1]!.signal, undefined);
+  // 返事は元の発言への返信
+  assert.deepEqual(gateway.sent, [{ channelId: "topic-1", text: `${REVIVED_NOTE}\n見ました`, replyToId: "message-1" }]);
+  assert.equal(topicSessions.get("topic-1")?.state, "active");
+  assert.equal(topicSessions.get("topic-1")?.lastActivityAt, "2026-10-02T01:31:00.000Z");
+  assert.deepEqual(
+    historyRows(history, "topic-1")
+      .filter((row) => row.kind !== "notice")
+      .map((row) => [row.kind, row.source, row.text, row.outcome, row.messageId]),
+    [
+      ["owner", "discord", `${content}\n（画像 1 枚）`, null, "message-1"],
+      ["agent", "discord", FAILURE_REPLY, "failed", null],
+      ["owner", "discord", `${content}\n（画像 1 枚）`, null, "message-1"],
+      ["agent", "discord", "見ました", "done", null],
+    ],
+  );
+  assert.ok(logs.some((line) => line.includes("[もう一度送る]")), logs.join("\n"));
+  assert.ok(logs.every((line) => !line.includes("topic-1")), logs.join("\n"));
+
+  // 成功した後は送り直せない
+  assert.deepEqual(await press("turn:resend:topic-1"), [{ method: "reply", message: { text: STALE_TURN_REPLY, ephemeral: true } }]);
+  assert.equal(runner.inputs.length, 2);
+});
+
+test("[もう一度送る]: 利用枠の上限で止まったときも付き、送り直しが失敗すればまた付く（回数の上限は無い）。Web の発言は echo を出し直さず source web の owner の行を書く", async (t) => {
+  const { gateway, runner, topicSessions, history, handler } = setup(t, [RATE_LIMITED, CRASH, okResult("session-1", "できました")], { history: true });
+  topicSessions.create(TOPIC);
+
+  assert.equal((await handler.submitText(webInput("topic-1", "予算は"))).result, "accepted");
+  await settle();
+  for (let i = 0; i < 2; i++) {
+    const resent = handler.resendTurn("guild-1", "topic-1", NOW);
+    assert.equal(resent.result, "accepted", `${i}`);
+    if (resent.result === "accepted") await resent.done;
+  }
+
+  assert.equal(runner.inputs.length, 3);
+  assert.ok(runner.inputs.every((input) => input.prompt.endsWith("予算は")));
+  // echo は最初の 1 回だけ。失敗の返信は 2 回ともボタン付き
+  assert.deepEqual(
+    gateway.posts.map((post) => [post.message.text, post.message.components?.length ?? 0]),
+    [
+      [`${WEB_ECHO_PREFIX}\n予算は`, 0],
+      [FAILURE_REPLY, 1],
+      [FAILURE_REPLY, 1],
+    ],
+  );
+  assert.deepEqual(gateway.sent.map((sent) => [sent.text, sent.replyToId]), [["できました", "posted-1"]]);
+  assert.deepEqual(
+    historyRows(history, "topic-1")
+      .filter((row) => row.kind === "owner")
+      .map((row) => [row.source, row.text, row.messageId]),
+    [
+      ["web", "予算は", "posted-1"],
+      ["web", "予算は", "posted-1"],
+      ["web", "予算は", "posted-1"],
+    ],
+  );
+  assert.deepEqual(handler.resendTurn("guild-1", "topic-1", NOW), { result: "not_failed" });
+});
+
+test("[もう一度送る]: 最後が失敗でない（成功・手順の上限・中断・失敗の後の発言）・#inbox・知らないチャンネルのときは not_failed", async (t) => {
+  const cases: Array<{ label: string; result: RunResult }> = [
+    { label: "成功", result: okResult("session-a", "できました") },
+    { label: "手順の上限", result: { ok: false, errorMessage: "error_max_turns", sessionId: "session-x", sessionRecorded: true, toolCalls: 0 } },
+    { label: "中断", result: { ok: false, errorMessage: "aborted", sessionRecorded: false, toolCalls: 0 } },
+  ];
+  for (const c of cases) {
+    const { topicSessions, handler, handle } = setup(t, [c.result]);
+    topicSessions.create(TOPIC);
+    await handle(message({ channelId: "topic-1" }));
+    assert.deepEqual(handler.resendTurn("guild-1", "topic-1", NOW), { result: "not_failed" }, c.label);
+  }
+
+  // #inbox の失敗は返信のまま（ボタンなし）で、送り直せない
+  const inbox = setup(t, [CRASH]);
+  await inbox.handle(message());
+  assert.deepEqual(inbox.gateway.sent, [{ channelId: "inbox-1", text: FAILURE_REPLY, replyToId: "message-1" }]);
+  assert.deepEqual(inbox.gateway.posts, []);
+  assert.deepEqual(inbox.handler.resendTurn("guild-1", "inbox-1", NOW), { result: "not_failed" });
+  assert.deepEqual(inbox.handler.resendTurn("guild-1", "other-1", NOW), { result: "not_failed" });
+
+  // 失敗の後の発言を入れたら、走っている間も終わった後も送り直せない
+  const { runner, topicSessions, handler, handle } = setup(t, [CRASH, okResult("session-a", "できました")]);
+  topicSessions.create(TOPIC);
+  await handle(message({ channelId: "topic-1" }));
+  const release = deferred();
+  runner.beforeResult = () => release.promise;
+  const turn = handle(message({ id: "message-2", channelId: "topic-1" }));
+  await settle();
+  assert.deepEqual(handler.resendTurn("guild-1", "topic-1", NOW), { result: "not_failed" });
+  release.resolve();
+  await turn;
+  assert.deepEqual(handler.resendTurn("guild-1", "topic-1", NOW), { result: "not_failed" });
 });
 
 test("途中経過: 最後の書き換えは終わり方で変えてボタンを外す（成功は完了・手順の上限・中断・timeout と結果の届かない失敗と例外は止まりました）", async (t) => {
@@ -2062,9 +2222,9 @@ test("ターンの終わりの事象: #inbox・#tasks のターンと、ター�
   assert.deepEqual(events, []);
 });
 
-test("ターンの終わりの事象: 失敗・中断・手順の上限は 1 回ずつその終わり方で、時間は history と同じ。上限は返信にしないので pinged は偽", async (t) => {
+test("ターンの終わりの事象: 失敗・中断・手順の上限は 1 回ずつその終わり方で、時間は history と同じ。失敗・上限は返信にしない（ボタン付き）ので pinged は偽", async (t) => {
   const cases: Array<{ label: string; result: RunResult | Error; outcome: TurnEndEvent["outcome"]; pinged: boolean }> = [
-    { label: "失敗", result: CRASH, outcome: "failed", pinged: true },
+    { label: "失敗", result: CRASH, outcome: "failed", pinged: false },
     { label: "中断", result: { ok: false, errorMessage: "aborted", sessionRecorded: false, toolCalls: 0 }, outcome: "aborted", pinged: true },
     {
       label: "手順の上限",
@@ -2132,7 +2292,11 @@ test("利用枠の上限で止まったターンは、返信・途中経過・hi
   const { rateLimit: _, ...plain } = RATE_LIMITED as Extract<RunResult, { ok: false }>;
   const limited = await runOnce(RATE_LIMITED);
   assert.deepEqual(limited, await runOnce(plain));
-  assert.deepEqual(limited.sent.map((sent) => sent.text), [FAILURE_REPLY]);
+  assert.deepEqual(limited.sent, []);
+  assert.deepEqual(limited.posts.at(-1)!.message, {
+    text: FAILURE_REPLY,
+    components: [{ kind: "buttons", buttons: [resendTurnButton("topic-1")] }],
+  });
   assert.match(limited.edits.at(-1)!.message.text, /^止まりました（/);
   assert.deepEqual(limited.rows.filter((row) => row.kind === "agent").map((row) => row.outcome), ["failed"]);
   assert.deepEqual(limited.events.map((event) => event.outcome), ["failed"]);

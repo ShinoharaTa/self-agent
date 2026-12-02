@@ -12,7 +12,7 @@ import type { TurnEndEvent } from "./lead.ts";
 import { acceptedChannel, type ChannelKind, type ResolveChannel } from "./access.ts";
 import { type AttachmentSource, attachmentNotes, attachmentReply, type PreparedImages } from "./attachments.ts";
 import type { ChannelOpsQueue } from "./channel-ops.ts";
-import { abortTurnButton, continueTurnButton, MAX_TURNS_REPLY } from "./commands/turn-controls.ts";
+import { abortTurnButton, continueTurnButton, FAILURE_REPLY, MAX_TURNS_REPLY, resendTurnButton } from "./commands/turn-controls.ts";
 import { buildTurnPrompt } from "./prompt.ts";
 import {
   formatElapsed,
@@ -29,10 +29,9 @@ import { applySessionEvent } from "./session-state.ts";
 import { ABORTED_ERROR, MAX_TURNS_ERROR_PREFIX, PROJECT_NEEDS_CC_ERROR, runChannelTurn, type TurnDeps } from "./turn.ts";
 import { extractUrls } from "./urls.ts";
 
-// 手順の上限で止まったときの返信は、その [続ける] と同じ turn-controls.ts に置く
-export { MAX_TURNS_REPLY };
+// 手順の上限・失敗で止まったときの返信は、その [続ける]・[もう一度送る] と同じ turn-controls.ts に置く
+export { FAILURE_REPLY, MAX_TURNS_REPLY };
 
-export const FAILURE_REPLY = "処理に失敗しました。時間をおいてもう一度送ってください。";
 /** [中断] で止めたターンの返信 */
 export const ABORTED_REPLY = "中断しました。続けるときは発言してください";
 /** [続ける] で入れるターンの本文（オーナーの発言として扱う） */
@@ -171,6 +170,13 @@ export type Handler = {
    */
   continueTurn(guildId: string, channelId: string, at: Date): Promise<void>;
   /**
+   * [もう一度送る]（#622）: そのセッションのチャンネルの最後のターンが失敗（利用枠の上限を含む。上限・中断・プロジェクトのセッションを動かせない は除く）で終わっていれば、
+   * そのターンの依頼（本文・画像・添付・返信先・取得できる URL）を、日時ヘッダだけ at にして同じ会話へもう一度入れる（owner の行は submit が書き直す）。
+   * 実行中・積んだターンがあれば running、最後のターンが失敗でない（失敗の後に別のターンを入れた・再起動した）・受け付けるセッションでなければ not_failed。
+   * accepted の done は返信まで待つ約束（reject しない）
+   */
+  resendTurn(guildId: string, channelId: string, at: Date): { result: "accepted"; done: Promise<void> } | { result: "running" | "not_failed" };
+  /**
    * そのセッションのチャンネルで実行中の（発言・[続ける] の）ターンを、番号（turnSeq）が一致するときだけ中断する。
    * 実行中のターンが無い・番号が違う（前のターンのボタン）なら false（#inbox・#tasks・/close のターンは中断できない）
    */
@@ -300,6 +306,8 @@ export function createHandler(deps: HandlerDeps): Handler {
    * 中断（controller）はセッションのチャンネルのターンだけ
    */
   const running = new Map<string, RunningEntry>();
+  /** 最後のターンが失敗で終わったセッションのチャンネルの、そのターンの依頼（[もう一度送る]。プロセス内。次の依頼を入れたら消す） */
+  const failedRequests = new Map<string, TurnRequest>();
   /** 積んだが、まだ始まっていない発言のターンの数（key は channelId。0 になったら消す） */
   const queued = new Map<string, number>();
   const unqueue = (channelId: string): void => {
@@ -360,6 +368,8 @@ export function createHandler(deps: HandlerDeps): Handler {
    */
   const handleTurn = async (request: TurnRequest, channelName: string, revivedBeforeQueue: boolean): Promise<void> => {
     const { guildId, channelId, kind } = request;
+    // 積んでいた間に前のターンが失敗で終わっていても、このターンを始めたらもう一度送れない
+    failedRequests.delete(channelId);
     const current = kind === "session" ? topicSessions.get(channelId) : undefined;
     const revived = (current !== undefined && revive(current)) || revivedBeforeQueue;
     // 画像はキューの中で取る（同じチャンネルの発言の順を崩さない）。渡せなかったものはヘッダの次に注記し、オーナーにも返す
@@ -450,7 +460,7 @@ export function createHandler(deps: HandlerDeps): Handler {
 
     const finished = result;
     // 返事の行は返信の後に書く（text は REVIVED_NOTE を付ける前の返信の本文）
-    const recordReply = (text: string): void => {
+    const recordReply = (text: string, withButtons = false): void => {
       const outcome = storedOutcome(turnOutcome(finished));
       const durationMs = finished.ok ? finished.durationMs : now().getTime() - startedAt;
       recordHistory(
@@ -479,8 +489,8 @@ export function createHandler(deps: HandlerDeps): Handler {
           outcome,
           ...(request.via === undefined ? {} : { via: request.via }),
           byRightHand: current?.origin === "inbox",
-          // Discord のオーナーの発言への返信で返した（上限の 1 通は返信にしない）
-          pinged: request.source === "discord" && request.replyToId !== undefined && outcome !== "max_turns",
+          // Discord のオーナーの発言への返信で返した（ボタン付きの 1 通（上限・失敗）は返信にしない）
+          pinged: request.source === "discord" && request.replyToId !== undefined && !withButtons,
         });
       } catch {
         log("まとめの受け付けに失敗しました");
@@ -509,6 +519,16 @@ export function createHandler(deps: HandlerDeps): Handler {
     }
     // sdk-runner は result の失敗を subtype から書き始める
     if (!result.errorMessage.startsWith(MAX_TURNS_ERROR_PREFIX)) {
+      // セッションのチャンネルだけ [もう一度送る] を付け（[続ける] と同じく返信にしない）、その依頼を覚えておく
+      if (kind === "session") {
+        failedRequests.set(channelId, request);
+        await replyWithButtons(request, {
+          text: FAILURE_REPLY,
+          components: [{ kind: "buttons", buttons: [resendTurnButton(channelId)] }],
+        });
+        recordReply(FAILURE_REPLY, true);
+        return;
+      }
       await reply(request, FAILURE_REPLY);
       recordReply(FAILURE_REPLY);
       return;
@@ -519,7 +539,7 @@ export function createHandler(deps: HandlerDeps): Handler {
         text: MAX_TURNS_REPLY,
         components: [{ kind: "buttons", buttons: [continueTurnButton(channelId)] }],
       });
-      recordReply(MAX_TURNS_REPLY);
+      recordReply(MAX_TURNS_REPLY, true);
       return;
     }
     await reply(request, MAX_TURNS_REPLY);
@@ -553,6 +573,8 @@ export function createHandler(deps: HandlerDeps): Handler {
 
   /** 受け付けた依頼をキューに入れる（発言と [続ける] で共通） */
   const submit = async (request: TurnRequest): Promise<void> => {
+    // 次の依頼を入れたら、前の失敗のターンはもう一度送れない
+    failedRequests.delete(request.channelId);
     // 日時ヘッダのチャンネル名（#inbox・#tasks。セッションは題名）
     let channelName = request.kind === "tasks" ? "tasks" : "inbox";
     let revived = false;
@@ -636,6 +658,19 @@ export function createHandler(deps: HandlerDeps): Handler {
       } catch (error) {
         log(`ターンの処理中にエラーが発生しました: ${describeError(error)}`);
       }
+    },
+    resendTurn: (guildId, channelId, at) => {
+      const failed = failedRequests.get(channelId);
+      if (resolveChannel(guildId, channelId) !== "session" || failed === undefined || failed.guildId !== guildId) {
+        return { result: "not_failed" };
+      }
+      if (running.has(channelId) || queued.has(channelId)) return { result: "running" };
+      // owner の行は submit で書き直す（Web の発言の行の id は持ち越さない）
+      const { historyId: _, ...rest } = failed;
+      const done = submit({ ...rest, at }).catch((error: unknown) => {
+        log(`ターンの処理中にエラーが発生しました: ${describeError(error)}`);
+      });
+      return { result: "accepted", done };
     },
     abortTurn: (channelId, turnSeq) => {
       const turn = running.get(channelId);
