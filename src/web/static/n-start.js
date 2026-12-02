@@ -8,7 +8,7 @@ export const START_GENERAL = "general";
 /** 送れる字数（会話に送る字数と同じ） */
 export const START_MAX = MESSAGE_MAX;
 
-const SET_UP = "設定が済んでいません。端末で npm run unify-setup -- --print の行を実行して再起動してください";
+export const SET_UP = "設定が済んでいません。端末で npm run unify-setup -- --print の行を実行して再起動してください";
 export const START_EMPTY = "最初の一言を入れてください";
 /** 始められなかった時の字（応答の error ごと。今の画面と同じ。too_long・empty は欄に付ける） */
 const ERRORS = Object.freeze({
