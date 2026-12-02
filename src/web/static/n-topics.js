@@ -1,7 +1,7 @@
 // 新しい入口の話題のタブの面（docs/plan/web-ui-home.md §4.6 の N2a）: n-topic.js の topicsView が作った表を描く。props だけで描く（状態を持たない）。
 // 頭の下に探す欄（打つと on.find(text)）。中身は 右腕の行（on.hand()）・入口の会話・待機・場所ごとの群・ほかのプロジェクト・足元の「ほか」。
 // 行を押すと on.open(channelId)。cc: の行は古い画面へのリンク。済みの開け閉めは on.done(key)、ほかのプロジェクトは on.others()、足元の［設定］は on.look()。
-// 話題を始める（N2b）は探す欄の下、`⋯`（N2c）・取り込み（N2d）は次の段で足す（押せない物は置かない）
+// 探す欄の下の［話題を始める］（§4.6 の N2b）は on.start()。`⋯`（N2c）・取り込み（N2d）は次の段で足す（押せない物は置かない）
 import { html } from "./c-lib.js";
 import { Icon } from "./n-icon.js";
 import { OLD_SHELL, oldHref } from "./n-route.js";
@@ -121,7 +121,7 @@ function more(dev, call) {
 
 /**
  * 話題のタブの面。view は topicsView の結果に、配線が dev（会話ログを出すか）を足した物（無ければ読み込み中）、
- * on = { find(text), open(channelId), hand(), done(key), others(), look() }
+ * on = { find(text), open(channelId), hand(), done(key), others(), look(), start() }
  */
 export function Topics({ view, on }) {
   const v = view && typeof view === "object" ? view : { state: "wait", q: "" };
@@ -135,6 +135,7 @@ export function Topics({ view, on }) {
       <input type="search" class="n-tp-q" placeholder="話題を探す" aria-label="話題を探す" autocomplete="off" enterkeyhint="search"
         value=${typeof v.q === "string" ? v.q : ""} onInput=${(event) => call("find", event.currentTarget.value)} />
     </label>
+    <button type="button" class="n-tp-start" onClick=${() => call("start")}><${Icon} name="plus" size="s" />話題を始める</button>
   </div>`;
   if (v.state !== "ready") {
     return html`<${View} title="話題" drop=${find}><div class="n-tp"><p class="n-tp-msg" aria-busy="true">読み込み中</p>${more(v.dev, call)}</div><//>`;

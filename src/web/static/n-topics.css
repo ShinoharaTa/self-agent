@@ -39,6 +39,28 @@
   color: var(--mute);
 }
 
+/* ［話題を始める］（§4.6 の N2b）: 探す欄の下に幅いっぱい。塗りは --ink（accent の塗りは始める画面の［始める］に取っておく） */
+.n-tp-start {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s2);
+  width: 100%;
+  max-width: var(--w-read);
+  min-height: var(--hit);
+  margin: var(--s2) auto 0;
+  border-radius: var(--r1);
+  background: var(--ink);
+  color: var(--ground);
+  font-size: var(--t-m);
+  font-weight: 700;
+  transition: transform var(--d-fast) var(--eo);
+}
+
+.n-tp-start:active {
+  transform: scale(.97);
+}
+
 .n-tp {
   display: flex;
   flex-direction: column;

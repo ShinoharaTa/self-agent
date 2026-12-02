@@ -231,6 +231,8 @@ const NEXT_SHOTS: readonly string[] = [
   "phone-dark-next-notices-badge", "phone-dark-next-notices", "phone-dark-next-notices-act", "phone-dark-next-notices-zero", "phone-light-next-notices",
   "phone-dark-next-turn", "phone-dark-next-turn-replies", "phone-dark-next-turn-zero", "phone-dark-next-turn-none", "phone-dark-next-turn-stopped", "phone-light-next-turn",
   "phone-dark-next-topics", "phone-dark-next-topics-find", "phone-dark-next-topics-done", "phone-light-next-topics",
+  // 話題を始める（§4.6 の N2b）
+  "phone-dark-next-new", "phone-dark-next-new-typing", "phone-dark-next-new-model", "phone-dark-next-new-error", "phone-light-next-new",
   // 会話の中のカード（§4.6 の N1d）: 種類ごとに明暗 1 組
   ...(["dark", "light"] as const).flatMap((theme) => ["permission", "question", "close", "move", "stop"].map((kind) => `phone-${theme}-next-card-${kind}`)),
 ];
@@ -9201,6 +9203,204 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
             if (problems.length === 0) await shot(page, "phone-light-next-topics");
           } finally {
             await off();
+          }
+          finish(label, from, problems);
+        });
+      } finally {
+        await ctx.close();
+      }
+    }
+
+    // ===== 話題を始める（§4.6 の N2b）: 話題のタブの［話題を始める］→ #/new。モデルの一覧と POST /api/topics は作り物（サーバーに話題を作らない） =====
+    const NEW_MODELS = {
+      models: [
+        { key: "opus", label: "Opus 5.5", engine: "claude" },
+        { key: "sonnet", label: "Sonnet 5.5", engine: "claude" },
+        { key: "haiku", label: "Haiku 4.5", engine: "claude" },
+      ],
+      defaultLabel: "Sonnet 5.5",
+      places: { "p:kakeibo-app": "opus" },
+    };
+    const NEW_TEXT = "月ごとの集計が前の合計と合わない。食い違う月を一覧にして、直し方を考えたい";
+    /**
+     * GET /api/models と POST /api/topics を作り物にする（POST は reply の今の値で返し、本文を posts に積む）。
+     * 状態の cc は連携が有効の形にする（fixture のサーバーは無効なので、場所の 1 行が「連携が要ります」になる）。返す関数で外す
+     */
+    async function fakeStart(page: Page, posts: unknown[], reply: { status: number; json: unknown }): Promise<() => Promise<void>> {
+      const models = async (route: Route): Promise<void> => {
+        await route.fulfill({ status: 200, json: NEW_MODELS });
+      };
+      const status = async (route: Route): Promise<void> => {
+        const response = await route.fetch();
+        const json = (await response.json()) as Record<string, unknown>;
+        await route.fulfill({ response, json: { ...json, cc: { ...(json.cc as Record<string, unknown> | undefined), enabled: true, unifyReady: true } } });
+      };
+      const topics = async (route: Route): Promise<void> => {
+        if (route.request().method() !== "POST") {
+          await route.fallback();
+          return;
+        }
+        posts.push(route.request().postDataJSON());
+        await route.fulfill({ status: reply.status, json: reply.json });
+      };
+      await page.route("**/api/models", models);
+      await page.route("**/api/topics", topics);
+      await page.route("**/api/status", status);
+      return async () => {
+        await page.unroute("**/api/models", models);
+        await page.unroute("**/api/topics", topics);
+        await page.unroute("**/api/status", status);
+      };
+    }
+    /** 話題を始めるの今（札・選んだ物・一言・理由・［始める］・当たり・箱の幅） */
+    const newNow = (page: Page) =>
+      page.evaluate(() => {
+        const push = document.querySelector(".n-push");
+        const body = push?.querySelector(".n-view-body") ?? null;
+        const checked = (name: string) => (push?.querySelector(`input[name="${name}"]:checked`) as HTMLInputElement | null)?.value ?? null;
+        const hits = [...(push?.querySelectorAll(".n-pick, .n-new-go, .n-back") ?? [])].map((e) => {
+          const r = e.getBoundingClientRect();
+          return { what: (e.textContent ?? "").trim().slice(0, 12) || e.className, width: r.width, height: r.height };
+        });
+        const go = push?.querySelector(".n-new-go") as HTMLButtonElement | null;
+        return {
+          title: push?.querySelector(".n-view-title")?.textContent ?? null,
+          places: [...(push?.querySelectorAll('input[name="n-new-place"]') ?? [])].map((e) => (e as HTMLInputElement).value),
+          models: [...(push?.querySelectorAll('input[name="n-new-model"]') ?? [])].map((e) => (e as HTMLInputElement).value),
+          place: checked("n-new-place"),
+          model: checked("n-new-model"),
+          notes: [...(push?.querySelectorAll(".n-pick-note") ?? [])].map((e) => e.textContent ?? ""),
+          hint: push?.querySelector(".n-new-hint")?.textContent ?? null,
+          text: (push?.querySelector(".n-new-ta") as HTMLTextAreaElement | null)?.value ?? null,
+          invalid: push?.querySelector(".n-new-ta")?.getAttribute("aria-invalid") ?? null,
+          error: push?.querySelector(".n-new-err")?.textContent ?? null,
+          go: go ? { text: go.textContent ?? "", disabled: go.disabled } : null,
+          hits,
+          body: body ? { scrollWidth: body.scrollWidth, clientWidth: body.clientWidth } : null,
+        };
+      });
+    type NewNow = Awaited<ReturnType<typeof newNow>>;
+    const newProblems = (n: NewNow, where: string): string[] => [
+      ...(n.title === "話題を始める" ? [] : [`${where}: 題が ${String(n.title)}`]),
+      ...(n.body === null || n.body.scrollWidth > n.body.clientWidth ? [`d ${where}: 始めるの箱が横にはみ出す（${JSON.stringify(n.body)}）`] : []),
+      ...n.hits.filter((r) => r.height < HIT_MIN.phone || r.width < HIT_MIN.phone).map((r) => `${where}: ${r.what} の当たりが ${Math.round(r.width)}×${Math.round(r.height)}`),
+    ];
+    const newNames = ["phone-dark-next-new", "phone-dark-next-new-typing", "phone-dark-next-new-model", "phone-dark-next-new-error"];
+    if (newNames.some(wanted)) {
+      const label = "next-phone-dark-new";
+      const { ctx, page } = await contextFor("phone", "dark", label);
+      try {
+        await step("next-new", newNames, async () => {
+          const from = logLines.length;
+          const problems: string[] = [];
+          const posts: unknown[] = [];
+          const reply = { status: 400, json: { error: "invalid_project" } as unknown };
+          const offTopics = await fakeTopics(page, []);
+          const off = await fakeStart(page, posts, reply);
+          try {
+            await open(page, "#/topics");
+            const start = await lookOf(page);
+            await page.locator(".n-tp-start").click();
+            await settled(page);
+            const opened = await lookOf(page);
+            if (opened.hash !== "#/new" || opened.history !== start.history + 1 || opened.dialogs !== 1) problems.push(`［話題を始める］: ${opened.hash}・履歴 ${start.history} → ${opened.history}・dialog ${opened.dialogs}`);
+            if (opened.focus !== "n-back") problems.push(`［話題を始める］: 焦点が ${String(opened.focus)}（戻るのはず）`);
+            const empty = await newNow(page);
+            problems.push(...newProblems(empty, "空"));
+            const places = ["general", "p:kakeibo-app", "p:blog", "p:home-server", "p:old-site"];
+            if (empty.places.join(",") !== places.join(",") || empty.place !== "general") problems.push(`空: 場所が ${empty.places.join(",")}・${String(empty.place)}`);
+            if (empty.models.join(",") !== "opus,sonnet,haiku" || empty.model !== "sonnet" || empty.notes.join(",") !== "この場所の既定") problems.push(`空: モデルが ${empty.models.join(",")}・${String(empty.model)}・${empty.notes.join(",")}`);
+            if (empty.hint !== "Discord にチャンネルができます。" || empty.text !== "" || empty.error !== null) problems.push(`空: 1 行 ${String(empty.hint)}・一言 ${String(empty.text)}・理由 ${String(empty.error)}`);
+            if (empty.go === null || empty.go.text !== "始める" || empty.go.disabled) problems.push(`空: ［始める］が ${JSON.stringify(empty.go)}`);
+            // 空のまま送ると理由（送らない）
+            await page.locator(".n-new-go").click();
+            await settled(page);
+            const blank = await newNow(page);
+            if (blank.error !== "最初の一言を入れてください" || blank.invalid !== "true" || posts.length !== 0) problems.push(`空で送る: 理由 ${String(blank.error)}・印 ${String(blank.invalid)}・送り ${posts.length}`);
+            // 場所を替えると、モデルの既定もその場所の物に。打つと理由が消える
+            await page.locator(".n-new .n-pick", { hasText: "kakeibo-app" }).click();
+            await page.locator(".n-new-ta").fill(NEW_TEXT);
+            await settled(page);
+            const typed = await newNow(page);
+            problems.push(...newProblems(typed, "入力中"));
+            if (typed.place !== "p:kakeibo-app" || typed.model !== "opus" || typed.error !== null || typed.hint !== "Discord にチャンネルができます。kakeibo-app の中で作業します。") problems.push(`入力中: ${JSON.stringify([typed.place, typed.model, typed.error, typed.hint])}`);
+            await blurAll(page);
+            if (problems.length === 0) await shot(page, "phone-dark-next-new-typing");
+            // モデルを選ぶ（場所の既定と違う物）。下まで送って撮る
+            await page.locator(".n-new .n-pick", { hasText: "Haiku" }).click();
+            await settled(page);
+            await page.evaluate(() => {
+              const b = document.querySelector(".n-push .n-view-body");
+              if (b) b.scrollTop = b.scrollHeight;
+            });
+            await blurAll(page);
+            if ((await newNow(page)).model !== "haiku") problems.push("モデル: Haiku が選ばれていない");
+            if (problems.length === 0) await shot(page, "phone-dark-next-new-model");
+            // 400: 文が残り、理由が出る。画面は #/new のまま
+            await page.locator(".n-new-go").click();
+            await settled(page);
+            const bad = await newNow(page);
+            if (JSON.stringify(posts) !== JSON.stringify([{ place: "p:kakeibo-app", text: NEW_TEXT, model: "haiku" }])) problems.push(`400: 送った本文が ${JSON.stringify(posts)}`);
+            if (bad.error !== "そのプロジェクトは使えません" || bad.text !== NEW_TEXT || (await lookOf(page)).hash !== "#/new" || bad.go?.disabled !== false) problems.push(`400: 理由 ${String(bad.error)}・文 ${String(bad.text?.length)}・［始める］${JSON.stringify(bad.go)}`);
+            await page.locator(".n-new-err").scrollIntoViewIfNeeded();
+            await blurAll(page);
+            if (problems.length === 0) await shot(page, "phone-dark-next-new-error");
+            // 201: #/new をその会話に置き換え（履歴は増えない）、会話のタブ。戻ると話題のタブ
+            reply.status = 201;
+            reply.json = { id: `ch:${T.g3}`, channelId: T.g3, link: null, title: "集計の食い違い", place: { dir: null }, mode: "project", turn: "started" };
+            await page.locator(".n-new-go").click();
+            await page.waitForSelector('[role="dialog"]', { state: "detached" });
+            await settled(page);
+            const done = await lookOf(page);
+            if (done.hash !== `#/ch/${T.g3}` || done.history !== opened.history || done.dialogs !== 0) problems.push(`201: ${done.hash}・履歴 ${opened.history} → ${done.history}・dialog ${done.dialogs}`);
+            problems.push(...tabProblems(done, 0, "始めた後"));
+            await page.goBack();
+            await settled(page);
+            if ((await lookOf(page)).hash !== "#/topics") problems.push(`戻る: ${(await lookOf(page)).hash}（#/topics のはず）`);
+            // 開き直すと空（撮る）
+            await page.locator(".n-tp-start").click();
+            await settled(page);
+            const again = await newNow(page);
+            if (again.text !== "" || again.place !== "general" || again.error !== null) problems.push(`開き直す: ${JSON.stringify([again.text, again.place, again.error])}`);
+            await blurAll(page);
+            if (problems.length === 0) await shot(page, "phone-dark-next-new");
+          } finally {
+            await off();
+            await offTopics();
+          }
+          // 作り物の 400 の、要求の記録と console に出る物だけを外す
+          const expected = [`[${label}] HTTP 400 POST /api/topics`, `[${label}] console.error: Failed to load resource: the server responded with a status of 400 (Bad Request)`];
+          const rest = logLines.slice(from).filter((line) => !expected.includes(line));
+          if (logLines.length - from - rest.length !== 2) problems.push(`400 の記録が ${logLines.length - from - rest.length} 行（2 行のはず）`);
+          logLines.splice(from, logLines.length - from, ...rest);
+          finish(label, from, problems);
+        });
+      } finally {
+        await ctx.close();
+      }
+    }
+    if (wanted("phone-light-next-new")) {
+      const label = "next-phone-light-new";
+      const { ctx, page } = await contextFor("phone", "light", label);
+      try {
+        await step("next-new-light", ["phone-light-next-new"], async () => {
+          const from = logLines.length;
+          const problems: string[] = [];
+          const offTopics = await fakeTopics(page, []);
+          const off = await fakeStart(page, [], { status: 400, json: { error: "invalid_project" } });
+          try {
+            await open(page, "#/new");
+            await page.locator(".n-new .n-pick", { hasText: "blog" }).click();
+            await page.locator(".n-new-ta").fill(NEW_TEXT);
+            await settled(page);
+            const look = await lookOf(page);
+            problems.push(...metaProblems(look, "light"), ...newProblems(await newNow(page), "明るい始める"));
+            if (look.dialogs !== 1) problems.push(`明るい始める: dialog が ${look.dialogs} 個`);
+            await blurAll(page);
+            if (problems.length === 0) await shot(page, "phone-light-next-new");
+          } finally {
+            await off();
+            await offTopics();
           }
           finish(label, from, problems);
         });

@@ -104,3 +104,26 @@
 .n-pick-sw-nezumi {
   background: var(--sw-nezumi);
 }
+
+.n-picks-3 {
+  grid-template-columns: repeat(3, 1fr);
+}
+
+/* 添え字の在る組（話題を始めるのモデル）: 名前と添え字を縦に。添え字の無い札も同じ行の高さまで伸ばす */
+.n-pick-stack {
+  height: 100%;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: var(--s0);
+}
+
+.n-pick-note {
+  font-size: var(--t-xs);
+  font-weight: 400;
+  color: var(--mute);
+}
+
+.n-pick-input:checked + .n-pick-face .n-pick-note {
+  color: var(--ground);
+}

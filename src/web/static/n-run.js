@@ -25,6 +25,9 @@
 // 話題のタブの間は running も読む（右腕の札の作業中の印。今の画面の handRowModel と同じ）。
 // 「ほかのプロジェクト」の開閉は今の画面と同じ鍵で覚える。行は会話のタブで開いて履歴に積む（札と同じ）
 // あなたの番（§4.6 の N3a）: 一覧（topics）と既読から、番のカードと返事が来ている話題を描く（読む物は増やさない）。下のタブの数は番の数。［開く］は会話を開く口と同じ
+// 話題を始める（§4.6 の N2b）: 押して入る画面 #/new。開くたびに空の形（場所は General・一言は空・モデルは場所の既定）で始め、開いている間はモデルの一覧を読む。
+// 送っている間は［始める］が押せない。通ったら #/new をその会話に置き換えて会話のタブで開く（最初の一言が送れなかったら、その会話の下書きに戻して知らせ）。
+// だめなら文を残して理由を 1 行。閉じた・開き直した後に返った応答では画面を動かさない
 import { answerNote, cardKeys, cardsView, closeNote, emptyDraft, moveNote, permitNote, pickLabel, pickOther, questionPicks } from "./n-ask.js";
 import { BAND_HOLD_MS, bandOf } from "./n-band.js";
 import { OLDER_PX, PINCH_RECHECK_MS, PINCH_SLACK, canMarkRead, handChannel, keepTop, lastRowId, nearEnd, newBelow, viewFit } from "./n-calc.js";
@@ -32,7 +35,8 @@ import { contNote, liveTitle, liveView, pruneStopping, runOf, stopNote, tailView
 import { NOTICES_SEEN_KEY, actNote, actResult, nextSeen, noticesView } from "./n-notice.js";
 import { COLOR_KEY, THEME_KEY, colorOf, rootAttrs, themeOf } from "./n-pref.js";
 import { baseOf, hashOf, parseRoute } from "./n-route.js";
-import { DRAFTS_KEY, composeView, readDrafts, restoreDraft, sendGate, sendKey, sendNote, writeDrafts } from "./n-send.js";
+import { DRAFTS_KEY, composeView, draftCount, readDrafts, restoreDraft, sendGate, sendKey, sendNote, writeDrafts } from "./n-send.js";
+import { START_EMPTY, START_GENERAL, START_TURN_FAILED, modelsOf, startBody, startFailure, startView } from "./n-start.js";
 import { talkView } from "./n-talk.js";
 import { DONE_MORE, DONE_SHOWN, RESULT_MS, doneText, placeOf, skipText, stopText, taskNote, tasksView } from "./n-task.js";
 import { zoned } from "./n-time.js";
@@ -121,6 +125,8 @@ export function createApp(env) {
     doneGroup: null,
     /** 話題のタブの「ほかのプロジェクト」を開いているか */
     othersOpen: keep.get(OTHERS_KEY) === "1",
+    /** 話題を始めるの形（{ place, text, model, error, field }。#/new が出ている間だけ。閉じたら null） */
+    start: null,
   };
   /** 会話ごとの下書き（会話の id → 字。空は持たない）。覚えるのは今の画面と同じ鍵 */
   let drafts = readDrafts(keep.get(DRAFTS_KEY));
@@ -221,7 +227,8 @@ export function createApp(env) {
     }
     const tasks = baseOf(S.next || S.route, S.under).tab === "tasks" ? TASKS_OPEN : TASKS_ALWAYS;
     const topicsTab = baseOf(S.next || S.route, S.under).tab === "topics";
-    store.need(id === null ? ["status", "topics", ...(topicsTab ? ["running"] : []), ...tasks, ...NOTICES] : ["status", "topics", "running", "turns:" + id, ...tasks, ...NOTICES]);
+    const models = startOpen() ? ["models"] : [];
+    store.need(id === null ? ["status", "topics", ...(topicsTab ? ["running"] : []), ...tasks, ...NOTICES, ...models] : ["status", "topics", "running", "turns:" + id, ...tasks, ...NOTICES, ...models]);
     return base !== null && prev !== null && prev !== id && S.route.kind === "tab" && S.next === null;
   }
 
@@ -613,6 +620,10 @@ export function createApp(env) {
     const notices = noticesOf(st, noticesBase);
     const topicsBase = baseOf(S.next || S.route, S.under).tab === "topics";
     const turn = turnView({ topics: st.topics, seen: st.seen, zone: st.status && typeof st.status.timeZone === "string" ? st.status.timeZone : null, now: clock.now() });
+    // 話題を始めるの形は #/new に入った時に作り、出たら捨てる（出の動きの間は描き続ける）
+    const onNew = S.route.kind === "push" && S.route.name === "new";
+    if (!onNew) S.start = null;
+    else if (S.start === null) S.start = { place: START_GENERAL, text: "", model: null, error: null, field: null };
     env.draw({
       route: S.route,
       base: baseOf(S.next || S.route, S.under),
@@ -626,6 +637,7 @@ export function createApp(env) {
       notices: noticesBase ? notices : null,
       topics: topicsBase ? topicsOf(st) : null,
       turn: baseOf(S.next || S.route, S.under).tab === "turn" ? turn : null,
+      start: S.start === null ? null : startView({ topics: st.topics, status: st.status, models: modelsOf(st.models), form: S.start, busy: !!st.pending.start }),
       typing: S.typing,
       on,
     });
@@ -670,6 +682,62 @@ export function createApp(env) {
     const current = S.talkId !== null ? S.talkId : handChannel(st.topics);
     const view = topicsView({ topics: st.topics, seen: st.seen, done: st.topicsDone, open: S.doneGroup, q: S.topicQ, others: S.othersOpen, current, running: st.running, zone, now: clock.now() });
     return { ...view, dev: !!(st.status && st.status.devMode === true) };
+  }
+
+  // ===== 話題を始める =====
+
+  /** #/new が出ていて、出の最中でない */
+  function startOpen() {
+    return S.route.kind === "push" && S.route.name === "new" && S.next === null;
+  }
+
+  /** 話題を始めるの形を替えて描く（出ていない・出の最中は何もしない） */
+  function editStart(change) {
+    if (!startOpen() || S.start === null) return;
+    S.start = { ...S.start, ...change };
+    draw();
+  }
+
+  /**
+   * 送る（送っている間・空の時は送らない。空なら理由を出す）。通ったら会話を開き、だめなら理由を出す。
+   * 応答が返った時に、送った時の形のまま #/new が出ていなければ画面は動かさない（最初の一言を下書きに戻すのはどちらでも）
+   */
+  function submitStart() {
+    const form = S.start;
+    if (!startOpen() || form === null || store.get().pending.start) return;
+    const body = startBody(form, modelsOf(store.get().models));
+    if (body === null) {
+      editStart({ error: START_EMPTY, field: "text" });
+      return;
+    }
+    S.start = { ...form, error: null, field: null };
+    const mine = S.start;
+    store.start(body).then(
+      (data) => {
+        const id = data && typeof data.channelId === "string" && /^\d{1,25}$/.test(data.channelId) ? data.channelId : null;
+        if (id !== null && data.turn === "failed") {
+          drafts.set(id, mine.text);
+          saveDraft(id);
+          S.notes.set(id, START_TURN_FAILED);
+        }
+        if (id === null || S.start !== mine || !startOpen()) {
+          draw();
+          return;
+        }
+        const next = parseRoute("#/ch/" + id);
+        nav.replace(null, hashOf(next));
+        moveTo(next);
+      },
+      (err) => {
+        if (S.start !== mine || !startOpen()) {
+          draw();
+          return;
+        }
+        const fail = startFailure(err);
+        editStart(fail === null ? {} : { error: fail.text, field: fail.field });
+      },
+    );
+    draw();
   }
 
   let msgTimer = null;
@@ -859,6 +927,22 @@ export function createApp(env) {
       if (id !== null) openTalk(id);
     },
     look: () => openPush("look"),
+    /** 話題のタブの［話題を始める］ */
+    start: () => openPush("new"),
+    /** 話題を始めるの場所・モデルを選んだ・一言を打った（打った時は描かない。理由の 1 行が出ていれば消して描く）・送る */
+    startPlace(id) {
+      if (typeof id === "string") editStart({ place: id });
+    },
+    startModel(id) {
+      if (typeof id === "string") editStart({ model: id });
+    },
+    startInput(text) {
+      if (!startOpen() || S.start === null || typeof text !== "string") return;
+      const was = S.start;
+      S.start = { ...was, text, ...(was.field === "text" ? { error: null, field: null } : {}) };
+      if (was.field === "text" || JSON.stringify(draftCount(was.text)) !== JSON.stringify(draftCount(text))) draw();
+    },
+    startSubmit: submitStart,
     back: closePush,
     gone: finishLeave,
     theme: (id) => setPref(THEME_KEY, id),
@@ -1176,6 +1260,8 @@ export function createApp(env) {
     for (const kind of NOTICES) store.subscribe(kind, draw);
     // 既読が進んだ（ここで送った・ほかの窓や端末で読んだ）:「↓ 新しい返事」を消す
     store.subscribe("seen", draw);
+    // モデルの一覧（話題を始める）
+    store.subscribe("models", draw);
     // 一覧が届いた: 空の経路なら、ここで右腕に決める
     store.subscribe("topics", () => {
       sync();
