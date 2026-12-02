@@ -76,6 +76,7 @@ test("web n-shell: 経路の読み方（表のとおり。知らない物は leg
     ["#/new/p/My_App2", push("new", "p:My_App2")],
     ["#/look", push("look")],
     ["#/ch/42/place", push("place", "42")],
+    ["#/cc/0f8fad5b-d9cb-469f-a165-70867728950e", push("take", "0f8fad5b-d9cb-469f-a165-70867728950e")],
     ...[
       "#/settings", "#/usage", "#/files/x", "#/cc/1", "#/knowledge", "#/memories", "#/devlog", "#/status", "#/reminders", "#/github",
       "#/ch/abc", "#/ch/", "#/ch/1/x", "#/ch/1/", "#/ch/1/place/", "#/ch/12345678901234567890123456", "#/ch/-1", "#/ch/1.5",
@@ -90,7 +91,7 @@ test("web n-shell: 経路の読み方（表のとおり。知らない物は leg
   }
   // 字でない物
   for (const v of [null, undefined, 1, {}, ["#/topics"]]) assert.deepEqual(route.parseRoute(v), LEGACY, String(v));
-  assert.deepEqual(route.PUSH_TITLE, { new: "話題を始める", look: "設定", place: "場所を替える" });
+  assert.deepEqual(route.PUSH_TITLE, { new: "話題を始める", look: "設定", place: "場所を替える", take: "取り込み" });
 });
 
 test("web n-shell: 経路は往復する", () => {

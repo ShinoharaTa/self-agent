@@ -712,7 +712,9 @@ export function createStore(env) {
     return act(key(id), path(id), body, kinds(id), before ? before(id) : null, after);
   }
 
-  /** 1 つの数字の id（タスク・リマインド・GitHub の通知）を確かめてから act */
+  const takePath = (sessionId) => "/api/cc/sessions/" + encodeURIComponent(String(sessionId)) + "/takeover";
+
+  /** 1 つの数字の id（タスク・リマインド・GitHub の通知・取り込み）を確かめてから act */
   function onId(value, key, path, kinds, before) {
     const id = idOf(value);
     if (id === null) return bad("bad_id");
@@ -869,5 +871,10 @@ export function createStore(env) {
     reminderSkip: (id) => onId(id, "rem:", (rid) => "/api/reminders/" + rid + "/skip", ["reminders"], null),
     reminderCancel: (id) => onId(id, "rem:", (rid) => "/api/reminders/" + rid + "/cancel", ["reminders"], (rid) => dropRow("reminders", rid, "reminders")),
     githubAct: (id) => onId(id, "gh:", (gid) => "/api/github/" + gid + "/act", ["github", "topics"], null),
+    // 取り込み（web-ui-home.md §4.6 の N2d。今の殻の takeover.js と同じ 4 つの口）。判定は手元に置かず返すだけ。session_id の形はつなぎが確かめる
+    takeCheck: (sessionId) => get(takePath(sessionId), null),
+    takePropose: (sessionId) => act("take:" + sessionId, takePath(sessionId), {}, [], null, null),
+    takeConfirm: (id) => onId(id, "take-go:", (n) => "/api/cc/takeovers/" + n + "/confirm", ["topics"], null),
+    takeCancel: (id) => onId(id, "take-no:", (n) => "/api/cc/takeovers/" + n + "/cancel", [], null),
   };
 }

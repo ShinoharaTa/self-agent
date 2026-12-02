@@ -1,7 +1,7 @@
 // 新しい入口の話題のタブの面（docs/plan/web-ui-home.md §4.6 の N2a）: n-topic.js の topicsView が作った表を描く。props だけで描く（状態を持たない）。
 // 頭の下に探す欄（打つと on.find(text)）。中身は 右腕の行（on.hand()）・入口の会話・待機・場所ごとの群・ほかのプロジェクト・足元の「ほか」。
-// 行を押すと on.open(channelId)。cc: の行は古い画面へのリンク。済みの開け閉めは on.done(key)、ほかのプロジェクトは on.others()、足元の［設定］は on.look()。
-// 探す欄の下の［話題を始める］（§4.6 の N2b）は on.start()、群の見出しの［+］は on.start(群の key)。閉じた後に始められなかった理由（view.startNote）は［話題を始める］の下に 1 行。`⋯`（N2c）・取り込み（N2d）は次の段で足す（押せない物は置かない）
+// 行を押すと on.open(channelId)。cc: の行は取り込み（#/cc/<id>。§4.6 の N2d）へのリンク。済みの開け閉めは on.done(key)、ほかのプロジェクトは on.others()、足元の［設定］は on.look()。
+// 探す欄の下の［話題を始める］（§4.6 の N2b）は on.start()、群の見出しの［+］は on.start(群の key)。閉じた後に始められなかった理由（view.startNote）は［話題を始める］の下に 1 行。`⋯`（N2c）は次の段で足す（押せない物は置かない）
 import { html } from "./c-lib.js";
 import { Icon } from "./n-icon.js";
 import { OLD_SHELL, oldHref } from "./n-route.js";
@@ -50,7 +50,7 @@ function rowInner(r) {
       : null}`;
 }
 
-/** 話題の 1 行（ch: はボタン、cc: は古い画面へのリンク） */
+/** 話題の 1 行（ch: はボタン、cc: は取り込みへのリンク） */
 function topicRow(r, call) {
   const inner = rowInner(r);
   return html`<li key=${r.key}>

@@ -1,0 +1,46 @@
+/* 新しい入口の取り込み（n-takeover.js。docs/plan/web-ui-home.md §4.6 の N2d）。札・確かめの 1 枚・ボタンは n-card.css、下の帯と理由の 1 行は n-new.css。数と色は n-tokens.css のトークンだけ */
+.n-take {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
+}
+
+/* 確かめの文（サーバーの文の改行を保つ） */
+.n-take-body {
+  margin: 0;
+  font-size: var(--t-s);
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* ［確かめ直す］と、今の殻・RC へのリンク（折り返す） */
+.n-take-more {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+}
+
+.n-take-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--hit);
+  padding: 0 var(--s3);
+  border-radius: var(--r1);
+  color: var(--mute);
+  font-size: var(--t-s);
+  text-decoration: underline;
+  text-underline-offset: var(--s0);
+  transition: background-color var(--d-fast);
+}
+
+.n-take-link:active {
+  background: var(--surface-2);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .n-take-link:hover {
+    background: var(--surface-2);
+  }
+}

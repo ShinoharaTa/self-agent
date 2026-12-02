@@ -1,12 +1,12 @@
 // 新しい入口のあなたの番のタブの面の形（docs/plan/web-ui-home.md §4.6 の N3a・§3.3）: 番のカードと「返事が来ている」の行の「描く物の表」を作る純粋な関数だけ。画面の物・時計に触らない（今の時刻は呼ぶ側が now で渡す）。
 // 分け方は n-calc.js の turnTab（番は turnIds の順で、右腕の番も含む。右腕の行は置かない = §6.1 の問い 4 の a。返事が来ている話題はカードの下 = 問い 5 の a）。
 // 字の決まりは今の画面と同じ: 種類の語は c-list.js の TURN_LABEL、場所は群の名前（c-deck.js の groupName）、待ち始めは views.js の ago、返事の時刻は時刻の字（n-time.js の stamp）。
-// 開く先は ch: の話題はその会話（id）、cc: の話題は今の殻の道（href。n-route.js の oldHref）
+// 開く先は ch: の話題はその会話（id）、cc: の話題は取り込みの道（href。n-route.js の takeHref）
 // その場で答える（§4.6 の N3b）: ch: の番の turn に答えるのに要る物（permission・closeDraft・moveProposal。V1）が在れば、会話の中のカード（n-ask.js の cardsView）と同じ形を answer に足す。
 // 受け付けたカード（ask.answered に key が在る物）の番は出さず、数からも外す。通らなかった時の 1 行は note
 import { cardsView } from "./n-ask.js";
 import { turnTab } from "./n-calc.js";
-import { oldHref } from "./n-route.js";
+import { takeHref } from "./n-route.js";
 import { stamp } from "./n-time.js";
 
 /** 番の種類の語（c-list.js の TURN_LABEL の写し）。表に無い種類は「あなたの番」 */
@@ -37,10 +37,10 @@ function groupName(topics, key) {
   return g ? str(g.name) : "";
 }
 
-/** 開く先（ch: はチャンネルの id、cc: は今の殻の道。ほかは両方 null） */
+/** 開く先（ch: はチャンネルの id、cc: は取り込みの道（形の違う id は今の殻の道。n-route.js の takeHref）。ほかは両方 null） */
 function target(id) {
   if (filled(id) && id.startsWith("ch:") && id.length > 3) return { id: id.slice(3), href: null };
-  if (filled(id) && id.startsWith("cc:") && id.length > 3) return { id: null, href: oldHref("#/cc/" + encodeURIComponent(id.slice(3))) };
+  if (filled(id) && id.startsWith("cc:") && id.length > 3) return { id: null, href: takeHref(id.slice(3)) };
   return { id: null, href: null };
 }
 
