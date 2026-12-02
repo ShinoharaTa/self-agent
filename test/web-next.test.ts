@@ -294,6 +294,9 @@ test("web next: 入れ替え S で試し用の manifest を消し、新しい入
   assert.equal(readdirSync(STATIC_DIR).includes("manifest-next.webmanifest"), false);
   const now = JSON.parse(read("manifest.webmanifest")) as Record<string, unknown>;
   assert.deepEqual([now.id, now.start_url, now.scope], ["/", "/", "/"]);
+  // 色は藍の暗の地（manifest の色は 1 つだけ。試し用の manifest と同じ決め方）
+  assert.equal(now.background_color, rule(3).get("--ground"));
+  assert.equal(now.theme_color, rule(3).get("--ground"));
   assert.equal(staticFileFor("/", DIRS)?.file, join(STATIC_DIR, "index.html"));
   for (const name of ["index.html", "v3.html"]) {
     assert.equal(read(name).includes("manifest-next"), false, name);

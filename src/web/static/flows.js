@@ -1,4 +1,4 @@
-// 新しい殻（index.html）の流れの列（docs/plan/web-ui-deck.md の D1）: 3 つの列の状態と読み込みと、項目を押したときの口。
+// 新しい殻（v3.html）の流れの列（docs/plan/web-ui-deck.md の D1）: 3 つの列の状態と読み込みと、項目を押したときの口。
 // 描くのは入口 c-app.js の SA.deck.draw（モデルの純関数は c-deck.js）。見える列の数・席に開いている物・1 列ずつの横送りか（スマホ）は shell.js が setView で渡す。
 // 読むのは api.js の store（タスク・リマインドは store.want で polling に足す。GitHub は /api/status で有効と分かってから。無効の間は一度も読まない）。
 // init は shell.js が初めて流れの列になったときに呼ぶ（スマホでも。D2）

@@ -1,4 +1,4 @@
-// 新しい殻（index.html）の留めた話題の会話の列（#507。docs/plan/web-ui-pins.md §4.1・§4.2・§4.6）: 帯（#v3-deck）の中の #v3-pins に、SA.topics.pinColumns() の順の列（見出し + 会話）を足す・消す・描き直す。
+// 新しい殻（v3.html）の留めた話題の会話の列（#507。docs/plan/web-ui-pins.md §4.1・§4.2・§4.6）: 帯（#v3-deck）の中の #v3-pins に、SA.topics.pinColumns() の順の列（見出し + 会話）を足す・消す・描き直す。
 // 見出しは入口 c-app.js の SA.pin.drawHead、会話は chat.js の render（右腕と同じ head: false の形）。列ごとの枠の指定と見出しの題・状態は shell.js の on.frame・on.top が決める（null なら下の既定。#514 の R6）。見えている列（端まで見えて送りが止まっている）は c-deck.js の stripSeen で数える。
 // いつ出すか・帯の幅・押した先（見出しの「…」・ピンのボタン・見えている列が替わった）は shell.js が sync の on で渡す（shell.js は呼ぶだけ）
 "use strict";
