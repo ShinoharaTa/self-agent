@@ -226,6 +226,7 @@ const NEXT_SHOTS: readonly string[] = [
   "phone-dark-next-talk-text", "phone-dark-next-look", "phone-light-next-look-kaki", "phone-dark-next-band", "pc-dark-next-home",
   "phone-dark-next-talk-top", "phone-dark-next-talk-new",
   "phone-dark-next-compose", "phone-dark-next-sending", "phone-light-next-send-fail",
+  "phone-dark-next-running", "phone-light-next-queued", "phone-dark-next-stopped",
 ];
 
 /** 押せる物の当たりの下限（px。指の端末 44・PC 36。docs/plan/web-ui-components.md §9 の K2） */
@@ -8046,6 +8047,185 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
         });
       } finally {
         await ctx.close();
+      }
+    }
+
+    // 動いている（§4.6 の N1c）: fixture の実行中のターン（土の湿り気のグラフ）・一覧で queued にした話題・［止める］の後（abort・running・行は page.route で答える。作り物のサーバーに届かせない）
+    /** 止めた後に足す返事（中断した終わり方。id は本物の行より大きい） */
+    const ABORTED_ROW = talkRow(900301, "agent", "ここで止めました。グラフの下書きは src/chart.ts に残っています。", {
+      outcome: "aborted",
+      toolCalls: 5,
+      durationMs: 98_000,
+      steps: ["Read data/moisture.csv", "Grep moisture", "Write src/chart.ts", "Edit src/chart.ts", "Bash npm run chart"],
+    });
+    /** 動いている面の今（尾の行・頭の行・一覧・箱） */
+    const liveOf = (page: Page) =>
+      page.evaluate(() => {
+        const rect = (el: Element | null | undefined) => {
+          const r = el?.getBoundingClientRect();
+          return r ? { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height } : null;
+        };
+        const body = document.querySelector(".n-main .n-view-body");
+        const now = document.querySelector(".n-main .n-live-line .n-live-now");
+        return {
+          line: document.querySelector(".n-main .n-live-line")?.textContent ?? null,
+          now: now ? { scrollWidth: now.scrollWidth, clientWidth: now.clientWidth } : null,
+          meta: rect(document.querySelector(".n-main .n-live-meta")),
+          lineBox: rect(document.querySelector(".n-main .n-live-line")),
+          stop: rect(document.querySelector(".n-main .n-live-line .n-live-stop")),
+          stopText: document.querySelector(".n-main .n-live-line .n-live-stop")?.textContent ?? null,
+          wait: document.querySelector(".n-main .n-live-wait")?.textContent ?? null,
+          tog: document.querySelector(".n-main .n-live-tog")?.textContent ?? null,
+          togBox: rect(document.querySelector(".n-main .n-live-tog")),
+          title: rect(document.querySelector(".n-main .n-view-title")),
+          expanded: document.querySelector(".n-main .n-live-tog")?.getAttribute("aria-expanded") ?? null,
+          rows: [...document.querySelectorAll(".n-main .n-live-row")].map((li) => ({
+            text: li.querySelector(".n-live-go")?.textContent ?? "",
+            go: rect(li.querySelector(".n-live-go")),
+            stop: rect(li.querySelector(".n-live-stop")),
+          })),
+          ends: [...document.querySelectorAll(".n-main .n-conv-end")].map((e) => e.textContent ?? ""),
+          body: body ? { scrollWidth: body.scrollWidth, clientWidth: body.clientWidth, atEnd: body.scrollHeight - body.scrollTop - body.clientHeight } : null,
+          view: document.documentElement.clientWidth,
+          rootWidth: document.documentElement.scrollWidth,
+        };
+      });
+    type Live = Awaited<ReturnType<typeof liveOf>>;
+    /** 横にはみ出さない・頭の行が題に重ならない */
+    const liveProblems = (l: Live, where: string): string[] => [
+      ...(l.rootWidth > l.view ? [`d ${where}: 画面が横にはみ出す（${l.rootWidth} > ${l.view}）`] : []),
+      ...(l.body !== null && l.body.scrollWidth > l.body.clientWidth ? [`d ${where}: 会話の箱が横にはみ出す（${l.body.scrollWidth} > ${l.body.clientWidth}）`] : []),
+      ...(l.togBox !== null && l.title !== null && l.title.right > l.togBox.left + 0.5 ? [`${where}: 題が頭の行に重なる（${Math.round(l.title.right)} > ${Math.round(l.togBox.left)}）`] : []),
+      ...(l.togBox !== null && l.togBox.right > l.view + 0.5 ? [`${where}: 頭の行が画面の外へ出る（${Math.round(l.togBox.right)} > ${l.view}）`] : []),
+      ...(l.togBox !== null && l.togBox.height < HIT_MIN.phone ? [`${where}: 頭の行の当たりが ${Math.round(l.togBox.height)}`] : []),
+    ];
+    const liveNames = ["phone-dark-next-running", "phone-light-next-queued", "phone-dark-next-stopped"];
+    if (liveNames.some(wanted)) {
+      for (const theme of ["dark", "light"] as const) {
+        const names = liveNames.filter((name) => name.startsWith(`phone-${theme}-`));
+        if (!names.some(wanted)) continue;
+        const label = `next-phone-${theme}-live`;
+        const { ctx, page } = await contextFor("phone", theme, label);
+        try {
+          if (theme === "dark") {
+            // 動いている: 尾の行（いま · 経過 · 手順 n・［止める］）と頭の「動いている 1」。経過が 1 秒ごとに進む
+            await step("next-running", ["phone-dark-next-running"], async () => {
+              const from = logLines.length;
+              const problems: string[] = [];
+              await open(page, `#/ch/${T.run}`);
+              const a = await liveOf(page);
+              problems.push(...liveProblems(a, "動いている"));
+              if (a.line === null || !a.line.includes("Bash npm run chart") || !a.line.includes("手順 5")) problems.push(`動いている: 尾の行が ${JSON.stringify(a.line)}`);
+              if (a.stopText !== "止める" || a.stop === null || a.stop.height < HIT_MIN.phone) problems.push(`動いている: ［止める］が ${JSON.stringify([a.stopText, a.stop])}`);
+              if (a.tog !== "動いている 1") problems.push(`動いている: 頭の行が ${JSON.stringify(a.tog)}`);
+              if (a.body === null || a.body.atEnd > 1) problems.push(`動いている: 箱が下端でない（残り ${String(a.body?.atEnd)}）`);
+              // 経過と手順の数は省かない（いま だけ省く）・［止める］は画面の中
+              if (a.meta === null || a.lineBox === null || a.meta.right > (a.stop?.left ?? a.lineBox.right) + 0.5) problems.push(`動いている: 経過が［止める］に重なる（${JSON.stringify([a.meta, a.stop])}）`);
+              if (a.stop !== null && a.stop.right > a.view + 0.5) problems.push(`動いている: ［止める］が画面の外（${Math.round(a.stop.right)}）`);
+              await wait(1200);
+              const b = await liveOf(page);
+              if (a.line === b.line) problems.push(`動いている: 1.2 秒で経過が進まない（${JSON.stringify(b.line)}）`);
+              if (problems.length === 0) await shot(page, "phone-dark-next-running");
+              finish(label, from, problems);
+            });
+
+            // 止めた後: ［止める］で abort の POST（200）→ 止めています → running が空になり、中断した返事が届く。頭の行も消える
+            await step("next-stopped", ["phone-dark-next-stopped"], async () => {
+              const from = logLines.length;
+              const problems: string[] = [];
+              let stopped = false;
+              const aborts: string[] = [];
+              const abortPath = `**/api/channels/${T.run}/turns/*/abort`;
+              const onAbort = async (route: Route): Promise<void> => {
+                aborts.push(new URL(route.request().url()).pathname);
+                stopped = true;
+                await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ aborted: true }) });
+              };
+              const onRunning = async (route: Route): Promise<void> => {
+                if (!stopped) {
+                  await route.continue();
+                  return;
+                }
+                await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ turns: [] }) });
+              };
+              const turnsMatch = (url: URL): boolean => url.pathname === `/api/channels/${T.run}/turns`;
+              const onTurns = async (route: Route): Promise<void> => {
+                const url = new URL(route.request().url());
+                const response = await route.fetch();
+                const json = (await response.json()) as { turns?: Array<{ id?: number }> };
+                const after = url.searchParams.get("after");
+                const turns = Array.isArray(json.turns) ? json.turns : [];
+                const add = stopped && !url.searchParams.has("before") && (after === null || Number(after) < (ABORTED_ROW.id as number)) && !turns.some((t) => t.id === ABORTED_ROW.id);
+                await route.fulfill({ response, json: add ? { ...json, turns: [...turns, ABORTED_ROW] } : json });
+              };
+              await page.route(abortPath, onAbort);
+              await page.route("**/api/running", onRunning);
+              await page.route(turnsMatch, onTurns);
+              try {
+                await open(page, `#/ch/${T.run}`);
+                await page.locator(".n-main .n-live-line .n-live-stop").click();
+                await page.waitForSelector(".n-main .n-live-line", { state: "detached", timeout: 5000 }).catch(() => undefined);
+                await page.waitForFunction(() => [...document.querySelectorAll(".n-main .n-conv-end")].some((e) => (e.textContent ?? "").startsWith("中断しました")), undefined, { timeout: 5000 }).catch(() => undefined);
+                await settled(page);
+                await blurAll(page);
+                const c = await liveOf(page);
+                problems.push(...liveProblems(c, "止めた後"));
+                if (aborts.length !== 1) problems.push(`止めた後: abort の POST が ${aborts.length} 回`);
+                if (c.line !== null) problems.push(`止めた後: 尾の行が残る（${c.line}）`);
+                if (c.tog !== null) problems.push(`止めた後: 頭の行が残る（${c.tog}）`);
+                if (!c.ends.some((e) => e.startsWith("中断しました"))) problems.push(`止めた後: 中断した終わり方が無い（${c.ends.join("・")}）`);
+                if (c.body === null || c.body.atEnd > 1) problems.push(`止めた後: 箱が下端でない（残り ${String(c.body?.atEnd)}）`);
+                if (problems.length === 0) await shot(page, "phone-dark-next-stopped");
+              } finally {
+                await page.unroute(abortPath, onAbort);
+                await page.unroute("**/api/running", onRunning);
+                await page.unroute(turnsMatch, onTurns);
+              }
+              finish(label, from, problems);
+            });
+          } else {
+            // 順番待ち: 一覧の応答で 1 つの話題を queued にし、その会話の文と、頭の「動いている 1 · 待ち 1」を押して開いた一覧
+            await step("next-queued", ["phone-light-next-queued"], async () => {
+              const from = logLines.length;
+              const problems: string[] = [];
+              const onTopics = async (route: Route): Promise<void> => {
+                const response = await route.fetch();
+                const json = (await response.json()) as { topics?: Array<{ id?: string; queued?: boolean }> };
+                const topics = Array.isArray(json.topics) ? json.topics.map((t) => (t.id === `ch:${T.open}` ? { ...t, queued: true } : t)) : json.topics;
+                await route.fulfill({ response, json: { ...json, topics } });
+              };
+              await page.route("**/api/topics", onTopics);
+              try {
+                await open(page, `#/ch/${T.open}`);
+                const a = await liveOf(page);
+                problems.push(...liveProblems(a, "順番待ち"));
+                if (a.wait !== "順番待ち。前の話題が終わると始まります。") problems.push(`順番待ち: 文が ${JSON.stringify(a.wait)}`);
+                if (a.tog !== "動いている 1·待ち 1") problems.push(`順番待ち: 頭の行が ${JSON.stringify(a.tog)}`);
+                await page.locator(".n-main .n-live-tog").click();
+                await page.waitForSelector(".n-main .n-live-list", { timeout: 5000 }).catch(() => undefined);
+                await settled(page);
+                await blurAll(page);
+                const b = await liveOf(page);
+                problems.push(...liveProblems(b, "一覧"));
+                if (b.expanded !== "true") problems.push(`一覧: aria-expanded が ${String(b.expanded)}`);
+                if (b.rows.length !== 2) problems.push(`一覧: 行が ${b.rows.length} 個（2 つのはず）`);
+                for (const r of b.rows) {
+                  if (r.go === null || r.go.height < HIT_MIN.phone) problems.push(`一覧: 行の当たりが ${JSON.stringify(r.go)}`);
+                  if (r.stop !== null && (r.stop.height < HIT_MIN.phone || r.stop.right > b.view + 0.5)) problems.push(`一覧: ［止める］が ${JSON.stringify(r.stop)}`);
+                }
+                if (b.rows[0] && !b.rows[0].text.includes("土の湿り気のグラフ")) problems.push(`一覧: 1 行目が ${b.rows[0].text}`);
+                if (b.rows[1] && !b.rows[1].text.includes("順番待ち")) problems.push(`一覧: 2 行目が ${b.rows[1].text}`);
+                if (b.rows[0]?.stop === null) problems.push("一覧: 動いている行に［止める］が無い");
+                if (problems.length === 0) await shot(page, "phone-light-next-queued");
+              } finally {
+                await page.unroute("**/api/topics", onTopics);
+              }
+              finish(label, from, problems);
+            });
+          }
+        } finally {
+          await ctx.close();
+        }
       }
     }
 

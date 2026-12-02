@@ -13,8 +13,11 @@
 // ソフトキーボード（§4.6 の N1b-4。今の画面の fitViewport と同じ形）: タッチが主の端末では、いつも根を見えている高さと上のずれにして（page.fit）、ずらされたページを毎回 戻す（page.pin）。
 // 見えている高さが幅ごとの最大よりキーボードの分 低い間はキーボードの印（kb）。ピンチで広げている最中は書かず、最大にも入れず、広げている間は 250ms ごとに見直す。
 // タッチが主でなくなった・visualViewport が無い時は、書いた物を全部 外す
+// 動いている（§4.6 の N1c）: 会話のタブで会話が決まっている間は running も読む。会話の尾に「動いている」行（いま・経過・手順の数・［止める］）・順番待ちの文・［続ける］、頭に「動いている N · 待ち N」（押すと一覧）。
+// 経過は running を受け取った時刻から足し、動いているターンが在る間は 1 秒ごとに描き直す。［止める］は実行中のターンが消えるまで、［続ける］は約束が返るまで押せない（今の画面の aborting・continued と同じ）
 import { BAND_HOLD_MS, bandOf } from "./n-band.js";
 import { OLDER_PX, PINCH_RECHECK_MS, PINCH_SLACK, canMarkRead, handChannel, keepTop, lastRowId, nearEnd, newBelow, viewFit } from "./n-calc.js";
+import { contNote, liveView, pruneStopping, runOf, stopNote, tailView } from "./n-live.js";
 import { COLOR_KEY, THEME_KEY, colorOf, rootAttrs, themeOf } from "./n-pref.js";
 import { baseOf, hashOf, parseRoute } from "./n-route.js";
 import { DRAFTS_KEY, composeView, readDrafts, restoreDraft, sendGate, sendKey, sendNote, writeDrafts } from "./n-send.js";
@@ -23,6 +26,8 @@ import { zoned } from "./n-time.js";
 
 /** 出の動きの終わり（animationend）が来ない時の保険（ms） */
 export const PUSH_LEAVE_MS = 400;
+/** 動いているターンが在る間に描き直す間隔（ms。経過の字を進める） */
+export const LIVE_TICK_MS = 1000;
 
 /**
  * env = { store, draw(props), nav: { hash, mark, push, replace, back, toOld, reopen }, keep: { get, set }, clock: { now, set, clear },
@@ -68,6 +73,14 @@ export function createApp(env) {
     notes: new Map(),
     /** タッチが主の端末で、入力欄に焦点が在る（打っている）間。真なら下のタブを描かない */
     typing: false,
+    /** 頭の「動いている N · 待ち N」の一覧を開いているか（動いている・待ちが無くなったら閉じる） */
+    liveOpen: false,
+    /** ［止める］を押した会話（id → 止めるターンの turnSeq。そのターンが消える・失敗するまで押せない） */
+    stopping: new Map(),
+    /** ［続ける］を送っている最中の会話の id の集まり（約束が返るまで） */
+    continuing: new Set(),
+    /** ［続ける］を受け付けた返事の行の id（もう出さない。この画面の間だけ） */
+    continued: new Set(),
   };
   /** 会話ごとの下書き（会話の id → 字。空は持たない）。覚えるのは今の画面と同じ鍵 */
   let drafts = readDrafts(keep.get(DRAFTS_KEY));
@@ -94,6 +107,10 @@ export function createApp(env) {
   let shownFit = null;
   /** ピンチの後に見直す予約（生きているのは 1 つだけ） */
   let pinchTimer = null;
+  /** running を最後に受け取った時刻（経過はここから足す） */
+  let runAt = clock.now();
+  /** 経過を進める描き直しの予約（生きているのは 1 つだけ） */
+  let tickTimer = null;
 
   const sameRoute = (a, b) => hashOf(a) === hashOf(b) && a.kind === b.kind;
   const pushed = () => S.route.kind === "push";
@@ -156,7 +173,7 @@ export function createApp(env) {
         S.near = back ? back.near : true;
       }
     }
-    store.need(id === null ? ["status", "topics"] : ["status", "topics", "turns:" + id]);
+    store.need(id === null ? ["status", "topics"] : ["status", "topics", "running", "turns:" + id]);
     return base !== null && prev !== null && prev !== id && S.route.kind === "tab" && S.next === null;
   }
 
@@ -195,11 +212,39 @@ export function createApp(env) {
    * 「行が替わったか」の見比べと shownTalk には、足す前の行の形を使う
    */
   function withBelow(view, st) {
-    if (view.state !== "ready") return { ...view, compose: null };
+    const now = clock.now();
+    const live = liveView({ running: st.running, topics: st.topics, at: runAt, now, stopping: S.stopping, open: S.liveOpen });
+    if (view.state !== "ready") return { ...view, compose: null, live, tail: null };
     const t = st.turns[view.id];
     const turns = t && Array.isArray(t.turns) ? t.turns.filter((turn) => turn && typeof turn === "object") : [];
     const seenId = st.seen ? st.seen[view.id] : undefined;
-    return { ...view, below: newBelow({ nearEnd: S.near !== false, turns, seenId }), compose: formOf(view) };
+    return { ...view, below: newBelow({ nearEnd: S.near !== false, turns, seenId }), compose: formOf(view), live, tail: tailOf(view, st, now) };
+  }
+
+  /** 会話の尾（n-live.js の tailView。読めた会話だけ） */
+  function tailOf(view, st, now) {
+    if (!view || view.state !== "ready") return null;
+    return tailView({ id: view.id, chan: view.chan, turns: st.turns[view.id], running: st.running, topics: st.topics, at: runAt, now, stopping: S.stopping, continued: S.continued, continuing: S.continuing });
+  }
+
+  /** 経過を進める予約を合わせる（会話のタブを描いていて、表に出ていて、動いているターンが在る間だけ 1 つ） */
+  function armTick(want) {
+    if (want && tickTimer === null) {
+      tickTimer = clock.set(() => {
+        tickTimer = null;
+        draw();
+      }, LIVE_TICK_MS);
+    } else if (!want && tickTimer !== null) {
+      clock.clear(tickTimer);
+      tickTimer = null;
+    }
+  }
+
+  /** 箱の高さが替わるかもしれない描き（尾の行・一覧が出た・消えた）。替わる前に下端の近くに居たなら下端へ付け直す */
+  function drawSettled() {
+    const was = nearBefore();
+    draw();
+    settle(was);
   }
 
   /** 会話の面の入力欄の形（n-send.js の composeView。読めていない会話は null） */
@@ -340,6 +385,9 @@ export function createApp(env) {
    */
   function draw(measured = null) {
     const st = store.get();
+    // 止めたターンが消えた・別のターンになった会話は、また止められる。動いている・待ちが無くなったら一覧を閉じる
+    S.stopping = pruneStopping(S.stopping, st.running);
+    if (S.liveOpen && liveView({ running: st.running, topics: st.topics, at: runAt, now: 0, stopping: null, open: false }) === null) S.liveOpen = false;
     const since = S.offlineAt === null ? 0 : clock.now() - S.offlineAt;
     const offlineMs = S.offlineHeld ? Math.max(BAND_HOLD_MS, since) : since;
     const talk = talkBase() ? talkOf(st) : null;
@@ -369,6 +417,7 @@ export function createApp(env) {
       typing: S.typing,
       on,
     });
+    armTick(talk !== null && Array.isArray(st.running) && st.running.length > 0 && page.visible());
     shownForm = form;
     if (next !== shownCompose) {
       shownCompose = next;
@@ -604,6 +653,65 @@ export function createApp(env) {
         settle(was);
       }, 0);
     },
+    /** 頭の「動いている N · 待ち N」を押した: 一覧を開く・閉じる（頭の下に出るので箱の高さが替わる） */
+    live() {
+      if (!talkBase()) return;
+      S.liveOpen = !S.liveOpen;
+      drawSettled();
+    },
+    /** 一覧の行を押した: 一覧を閉じ、その会話へ（今の会話なら閉じるだけ） */
+    goLive(id) {
+      S.liveOpen = false;
+      openTalk(id);
+      drawSettled();
+    },
+    /**
+     * ［止める］（会話の尾か一覧の行）: その会話の実行中のターンを止める。止められるターンで、止めている最中でない時だけ。
+     * 押した時から、そのターンが消えるまで「止めています」で押せない。通らなかったら押せる形に戻し、その会話の入力欄の上に理由を 1 行
+     */
+    stop(id) {
+      const run = typeof id === "string" ? runOf(store.get().running, id) : null;
+      if (run === null || run.abortable !== true || S.stopping.has(id)) return;
+      const seq = run.turnSeq;
+      S.stopping.set(id, seq);
+      S.notes.delete(id);
+      draw();
+      store.abort(id, seq).then(
+        () => draw(),
+        (err) => {
+          if (S.stopping.get(id) === seq) S.stopping.delete(id);
+          const note = stopNote(err);
+          if (note !== null) S.notes.set(id, note);
+          drawSettled();
+        },
+      );
+    },
+    /**
+     * ［続ける］: 手順の上限で止まった最後の返事の続きを頼む（今の会話で、出せる時だけ。送っている最中は押せない）。
+     * 受け付けたらその返事には出さない。通らなかったら入力欄の上に理由を 1 行
+     */
+    cont(id) {
+      if (typeof id !== "string" || talkSub === null || talkSub.id !== id || S.continuing.has(id)) return;
+      const tail = shownTalk === null ? null : tailOf(shownTalk.view, store.get(), clock.now());
+      if (tail === null || tail.cont === null) return;
+      const key = tail.cont.key;
+      S.continuing.add(id);
+      S.notes.delete(id);
+      draw();
+      store.resume(id).then(
+        () => {
+          S.continuing.delete(id);
+          S.continued.add(key);
+          drawSettled();
+        },
+        (err) => {
+          S.continuing.delete(id);
+          const note = contNote(err);
+          if (note !== null) S.notes.set(id, note);
+          drawSettled();
+        },
+      );
+    },
     /** 会話の箱が送られた: 下端の近さが替わった時だけ描き直し、上端の近くなら前を読み足す */
     scroll(box) {
       if (!talkBase() || !readyTurns()) return;
@@ -650,12 +758,17 @@ export function createApp(env) {
       draw();
     });
     store.subscribe("status", draw);
+    // 実行中のターンが替わった: 受け取った時刻を覚え、尾の行が出た・消えた分を下端へ付け直す
+    store.subscribe("running", () => {
+      runAt = clock.now();
+      drawSettled();
+    });
     // 既読が進んだ（ここで送った・ほかの窓や端末で読んだ）:「↓ 新しい返事」を消す
     store.subscribe("seen", draw);
     // 一覧が届いた: 空の経路なら、ここで右腕に決める
     store.subscribe("topics", () => {
       sync();
-      draw();
+      drawSettled();
     });
     return true;
   }

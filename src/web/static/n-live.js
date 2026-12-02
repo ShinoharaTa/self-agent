@@ -1,0 +1,147 @@
+// 新しい入口の「動いている」（docs/plan/web-ui-home.md §4.6 の N1c）: 実行中のターン・順番待ち・［続ける］の形を作る純粋な関数と字。画面の物・時計に触らない（今の時刻は呼ぶ側が now で渡す）。引数が変でも投げない。
+// 決まりは今の画面と同じ: 許可待ちの字は api.js の waitingText、経過は受け取った後の時間を足す（api.js の runningElapsed）、［続ける］を出す条件は chat.js の continuable、［止める］は実行中のターンが消えるまで押せない（chat.js の aborting）
+// 見た目の字は案 D の見本（いま · 経過、「順番待ち。前の話題が終わると始まります。」、「動いている N · 待ち N」）
+
+/** 順番待ちの会話の文 */
+export const QUEUED_TEXT = "順番待ち。前の話題が終わると始まります。";
+/** 手順がまだ無い時の「いま」 */
+const NOW_FIRST = "考えています";
+/** 一覧の順番待ちの行の「いま」 */
+const NOW_QUEUED = "順番待ち";
+
+const str = (value) => (typeof value === "string" ? value : "");
+const listOf = (data, key) => (data && typeof data === "object" && Array.isArray(data[key]) ? data[key] : []);
+const num = (value) => (typeof value === "number" && Number.isFinite(value) ? value : 0);
+
+/** 実行中のターンの並び（channelId が字の物だけ。同じ会話は先の 1 つ） */
+function runsOf(running) {
+  if (!Array.isArray(running)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const r of running) {
+    if (!r || typeof r !== "object" || typeof r.channelId !== "string" || r.channelId === "" || seen.has(r.channelId)) continue;
+    seen.add(r.channelId);
+    out.push(r);
+  }
+  return out;
+}
+
+/** その会話の実行中のターン（無ければ null） */
+export function runOf(running, channelId) {
+  return runsOf(running).find((r) => r.channelId === channelId) || null;
+}
+
+/** 経過の字（「1:05」。1 時間を超えたら「1:02:05」） */
+export function clockText(ms) {
+  const s = Math.max(0, Math.floor(num(ms) / 1000));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const ss = String(s % 60).padStart(2, "0");
+  return h > 0 ? h + ":" + String(m).padStart(2, "0") + ":" + ss : m + ":" + ss;
+}
+
+/** 経過（ms）。サーバーが測った elapsedMs に、受け取った時刻 at から今 now までを足す（時計が戻っても減らさない） */
+export function runElapsed(run, at, now) {
+  return num(run && run.elapsedMs) + Math.max(0, num(now) - num(at));
+}
+
+/** 許可を待っている要求の 1 行（api.js の waitingText と同じ）。待っていなければ null */
+function waitingText(run) {
+  const w = run && run.waitingPermission;
+  if (!w || typeof w.toolName !== "string") return null;
+  if (w.toolName === "AskUserQuestion") return "質問の答えを待っています";
+  return "許可を待っています: " + (typeof w.displayName === "string" && w.displayName !== "" ? w.displayName : w.toolName);
+}
+
+/** 「いま」の字（許可待ち → 直近の手順 → 最後の手順 → 考えています） */
+export function nowText(run) {
+  const waiting = waitingText(run);
+  if (waiting !== null) return waiting;
+  if (run && typeof run.label === "string" && run.label !== "") return run.label;
+  const steps = run && Array.isArray(run.steps) ? run.steps.filter((s) => typeof s === "string" && s !== "") : [];
+  return steps.length > 0 ? steps[steps.length - 1] : NOW_FIRST;
+}
+
+/** 一覧（話題と右腕）の会話の id（"ch:" を外した物）→ 項目 */
+function entries(topics) {
+  const out = new Map();
+  for (const e of [...listOf(topics, "topics"), ...listOf(topics, "rightHands")]) {
+    if (e && typeof e === "object" && typeof e.id === "string" && e.id.startsWith("ch:") && e.id.length > 3 && !out.has(e.id.slice(3))) out.set(e.id.slice(3), e);
+  }
+  return out;
+}
+
+/** 順番待ちの会話の id（一覧で queued が真で、実行中のターンが無い物。一覧の順） */
+function queuedIds(topics, runs) {
+  const busy = new Set(runs.map((r) => r.channelId));
+  return [...entries(topics)].filter(([id, e]) => e.queued === true && !busy.has(id)).map(([id]) => id);
+}
+
+/** 1 つのターンの形（いま・経過・手順の数・［止める］。止められないターンは stop が null。busy は止めている最中） */
+function runRow(run, at, now, stopping) {
+  return {
+    now: nowText(run),
+    elapsed: clockText(runElapsed(run, at, now)),
+    steps: Math.max(0, Math.floor(num(run.toolCalls))),
+    stop: run.abortable === true ? { busy: stopping instanceof Map && stopping.has(run.channelId) } : null,
+  };
+}
+
+/**
+ * 頭の「動いている N · 待ち N」と、押すと開く一覧。running はデータ層の running、topics は話題の一覧、at は running を受け取った時刻、now は今、
+ * stopping は止めている最中の会話（id → turnSeq の Map）、open は一覧を開いているか。動いている・待ちがどちらも 0 なら null（行を出さない）。
+ * 一覧の行は 動いている（受け取った順）→ 順番待ち（一覧の順）。題は一覧で引けた物、無ければ「会話」
+ */
+export function liveView({ running, topics, at, now, stopping, open }) {
+  const runs = runsOf(running);
+  const waits = queuedIds(topics, runs);
+  if (runs.length === 0 && waits.length === 0) return null;
+  const known = entries(topics);
+  const title = (id) => str(known.get(id) && known.get(id).title) || "会話";
+  const rows = [
+    ...runs.map((r) => ({ id: r.channelId, kind: "run", title: title(r.channelId), ...runRow(r, at, now, stopping) })),
+    ...waits.map((id) => ({ id, kind: "wait", title: title(id), now: NOW_QUEUED, elapsed: null, steps: null, stop: null })),
+  ];
+  return { run: runs.length, wait: waits.length, open: open === true, rows };
+}
+
+/**
+ * 会話の尾（行の後ろ）。id は開いている会話、chan はチャンネルの種類、turns はデータ層の turns[id]（読めた物）、continued は［続ける］を受け付けた返事の id の Set、
+ * continuing は［続ける］を送っている最中の会話の Set。{ run, wait, cont } か、どれも無ければ null。
+ * run: 実行中のターン（runRow の形）。wait: 順番待ちなら QUEUED_TEXT。cont: 最後の行が手順の上限で止まった返事で、セッションで、実行中のターンが無く、まだ受け付けていない時だけ { key, busy }
+ */
+export function tailView({ id, chan, turns, running, topics, at, now, stopping, continued, continuing }) {
+  if (typeof id !== "string" || id === "") return null;
+  const runs = runsOf(running);
+  const run = runs.find((r) => r.channelId === id) || null;
+  const wait = run === null && queuedIds(topics, runs).includes(id) ? QUEUED_TEXT : null;
+  const rows = listOf(turns, "turns");
+  const last = rows.length > 0 ? rows[rows.length - 1] : null;
+  const canGo = !!last && typeof last === "object" && last.kind === "agent" && last.outcome === "max_turns" && chan === "session" && run === null && !(continued instanceof Set && continued.has(last.id));
+  const cont = canGo ? { key: last.id, busy: continuing instanceof Set && continuing.has(id) } : null;
+  if (run === null && wait === null && cont === null) return null;
+  return { run: run === null ? null : runRow(run, at, now, stopping), wait, cont };
+}
+
+/** 止めている最中の印を、実行中のターンが消えた・別のターンになった会話から外した新しい Map（替わらなければ同じ物） */
+export function pruneStopping(stopping, running) {
+  if (!(stopping instanceof Map) || stopping.size === 0) return stopping;
+  const runs = runsOf(running);
+  const next = new Map([...stopping].filter(([id, seq]) => runs.some((r) => r.channelId === id && r.turnSeq === seq)));
+  return next.size === stopping.size ? stopping : next;
+}
+
+/** 落ちた約束の値（{ status, code }）の字。401 はつなぎ直しの面が出るので null */
+function noteOf(err, other, codes) {
+  const e = err && typeof err === "object" ? err : {};
+  if (e.status === 401) return null;
+  if (typeof e.code === "string" && Object.hasOwn(codes, e.code)) return codes[e.code];
+  if (e.status === 404) return "この操作は古くなっています";
+  if (e.status === 0) return other + "サーバーにつながりません";
+  return other + "もう一度試してください";
+}
+
+/** ［止める］が通らなかった時の字（409 は今の画面と同じ「この操作は古くなっています」） */
+export const stopNote = (err) => noteOf(err, "止められませんでした。", { stale: "この操作は古くなっています" });
+/** ［続ける］が通らなかった時の字（今の画面と同じ: 実行中は「実行中のターンがあります」） */
+export const contNote = (err) => noteOf(err, "続けられませんでした。", { running: "実行中のターンがあります", stale: "この操作は古くなっています" });
