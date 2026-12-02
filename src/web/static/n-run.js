@@ -1281,7 +1281,11 @@ export function createApp(env) {
         },
         (err) => {
           const text = placeNote(err);
-          if (here() && text !== null) S.placeMsg = { kind: "err", text };
+          // 応答の前に画面を出ていたら、留めるの失敗と同じく会話の入力欄の上に 1 行
+          if (text !== null) {
+            if (here()) S.placeMsg = { kind: "err", text };
+            else S.notes.set(id, text);
+          }
           draw();
           page.focusPush();
         },

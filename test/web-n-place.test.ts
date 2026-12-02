@@ -201,6 +201,24 @@ test("n-run: 一覧の「場所を替える」で #/ch/<id>/place を積み、�
   assert.equal(t.last().place.msg, null);
 });
 
+test("n-run: ［変える］の応答の前に戻ると、失敗の字は会話の入力欄の上に 1 行", async () => {
+  const t = boot("#/ch/5");
+  await flush();
+  t.last().on.more();
+  t.last().on.moreGo("place");
+  let release: (r: { status: number; body?: unknown }) => void = () => {};
+  t.http.routes.set("/api/topics/ch:5/place", () => new Promise((ok) => (release = ok)));
+  t.last().on.placePick("p:blog");
+  t.last().on.placeYes("p:blog");
+  t.last().on.back();
+  t.app.routeChanged();
+  await t.clock.advance(1000);
+  release({ status: 409, body: { error: "busy" } });
+  await flush();
+  assert.equal(t.last().place, null);
+  assert.equal(t.last().talk.compose.note, "担当が作業中です。終わってから変えてください");
+});
+
 test("n-run: 右腕の会話の一覧は この話題・設定 だけ", async () => {
   const f = boot("");
   f.http.routes.set("/api/channels/900/turns", { status: 200, body: { turns: [{ id: 1, at: "2026-12-01T00:00:00.000Z", kind: "owner", source: "web", text: "a" }], hasMore: false, channel: { id: "900", kind: "inbox", name: "inbox", link: "x", project: null } } });
