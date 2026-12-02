@@ -364,3 +364,127 @@ test("n-run: モデルの一覧が読めなければモデルの段を出さず�
   await flush();
   assert.deepEqual(t.posts(), [{ place: "general", text: "a" }]);
 });
+
+/** POST /api/topics を検査が返すまで待たせる（返す応答は release に渡す） */
+function holdStart(t: ReturnType<typeof boot>) {
+  const held: { release: (r: { status: number; body?: unknown }) => void } = { release: () => {} };
+  t.http.routes.set("/api/topics", (_p: string, body: unknown) => {
+    if (body === null) return { status: 200, body: TOPICS };
+    return new Promise((ok) => {
+      held.release = ok;
+    });
+  });
+  return held;
+}
+
+test("n-run: 送っている間に打つ・場所やモデルを替えても、同じ開きなら 201 で開き、400 で理由が出る（開くたびの番号で比べる）", async () => {
+  const t = boot("#/new");
+  await flush();
+  const held = holdStart(t);
+  t.last().on.startInput("a");
+  t.last().on.startSubmit();
+  await flush();
+  t.last().on.startInput("ab");
+  t.last().on.startPlace("p:blog");
+  t.last().on.startModel("haiku");
+  held.release({ status: 400, body: { error: "invalid_project" } });
+  await flush();
+  assert.deepEqual([t.last().start.error, t.last().start.busy, t.last().route.name], ["そのプロジェクトは使えません", false, "new"]);
+  t.last().on.startSubmit();
+  await flush();
+  t.last().on.startInput("abc");
+  held.release({ status: 201, body: { id: "ch:80", channelId: "80", title: "題", turn: "started" } });
+  await flush();
+  assert.deepEqual(t.nav.replaces.at(-1), { mark: null, hash: "#/ch/80" });
+  await t.clock.advance(1000);
+  assert.deepEqual(t.last().base, { kind: "tab", tab: "talk", id: "80" });
+});
+
+test("n-new: 送っている間は一言と札の組が disabled。開いた時の一言は defaultValue", () => {
+  const v = S.startView({ topics: TOPICS, status: null, models: models(), form: { text: "戻した文", initial: "戻した文" }, busy: true });
+  const t = expand(Start({ view: v, on: {} }));
+  const ta = byType(t, "textarea")[0] as El;
+  assert.deepEqual([ta.props.disabled, ta.props.defaultValue, ta.props.value], [true, "戻した文", undefined]);
+  assert.deepEqual(byType(t, "fieldset").map((f) => f.props.disabled), [true, true]);
+  const idle = expand(Start({ view: { ...v, busy: false }, on: {} }));
+  assert.deepEqual([(byType(idle, "textarea")[0] as El).props.disabled, ...byType(idle, "fieldset").map((f) => f.props.disabled)], [false, false, false]);
+});
+
+test("n-topics: General とプロジェクトの群の見出しに［+］（押すと on.start(群の key)）。閉じた後の理由は［話題を始める］の下に 1 行", () => {
+  const calls: string[] = [];
+  // 話題の無いプロジェクトは「ほかのプロジェクト」に畳まれるので開いておく
+  const v = topicsView({ topics: TOPICS, seen: {}, done: null, open: null, q: "", others: true, current: null, zone: "Asia/Tokyo", now: 0 });
+  const t = expand(Topics({ view: { ...v, dev: false, startNote: "そのプロジェクトは使えません" }, on: { start: (p?: string) => calls.push(`start ${String(p)}`) } }));
+  const adds = find(t, "n-tp-add");
+  assert.deepEqual(adds.map((b) => b.props["aria-label"]), ["kakeibo で話題を始める", "blog で話題を始める", "General で話題を始める"]);
+  for (const b of adds) press(b);
+  assert.deepEqual(calls, ["start p:kakeibo", "start p:blog", "start general"]);
+  const note = find(t, "n-tp-start-note")[0] as El;
+  assert.deepEqual([note.props.role, textOf(note)], ["alert", "そのプロジェクトは使えません"]);
+  assert.deepEqual(find(expand(Topics({ view: { ...v, dev: false, startNote: null }, on: {} })), "n-tp-start-note"), []);
+});
+
+test("n-run: 群の［+］は #/new/<場所> を積み、その場所で始まる。経路に書けない key は場所なしの #/new", async () => {
+  const t = boot("#/topics");
+  await flush();
+  t.last().on.start("p:kakeibo");
+  assert.equal(t.nav.pushes.at(-1)?.hash, "#/new/p/kakeibo");
+  await flush();
+  assert.deepEqual([t.last().start.place, t.last().start.model], ["p:kakeibo", "opus"]);
+  t.last().on.back();
+  t.app.routeChanged();
+  await t.clock.advance(1000);
+  t.last().on.start("other");
+  assert.equal(t.nav.pushes.at(-1)?.hash, "#/new");
+  assert.equal(t.last().start.place, "general");
+  // 直に開いた #/new/general
+  const u = boot("#/new/general");
+  await flush();
+  assert.deepEqual([u.last().route, u.last().start.place], [{ kind: "push", name: "new", id: "general" }, "general"]);
+});
+
+test("n-run: 閉じた後に返った失敗は、文を次の開きの一言に戻して話題のタブに理由を 1 行。成功なら何もしない", async () => {
+  const t = boot("#/topics");
+  await flush();
+  const held = holdStart(t);
+  t.last().on.start();
+  await flush();
+  t.last().on.startPlace("p:blog");
+  t.last().on.startInput("閉じた後の文");
+  t.last().on.startModel("haiku");
+  t.last().on.startSubmit();
+  await flush();
+  t.last().on.back();
+  t.app.routeChanged();
+  await t.clock.advance(1000);
+  held.release({ status: 400, body: { error: "invalid_project" } });
+  await flush();
+  assert.equal(t.last().base.tab, "topics");
+  assert.equal(t.last().topics.startNote, "そのプロジェクトは使えません");
+  // 次に開くと文・場所・モデルが戻り、理由の 1 行は消える
+  t.last().on.start();
+  await flush();
+  const v = t.last().start;
+  assert.deepEqual([v.initial, v.place, v.model, v.error], ["閉じた後の文", "p:blog", "haiku", null]);
+  t.last().on.back();
+  t.app.routeChanged();
+  await t.clock.advance(1000);
+  assert.equal(t.last().topics.startNote, null);
+  // 成功: 画面も一言も変えない
+  t.last().on.start();
+  await flush();
+  t.last().on.startInput("b");
+  t.last().on.startSubmit();
+  await flush();
+  t.last().on.back();
+  t.app.routeChanged();
+  await t.clock.advance(1000);
+  const replaces = t.nav.replaces.length;
+  held.release({ status: 201, body: { id: "ch:81", channelId: "81", title: "題", turn: "started" } });
+  await flush();
+  assert.equal(t.nav.replaces.length, replaces);
+  assert.deepEqual([t.last().base.tab, t.last().topics.startNote], ["topics", null]);
+  t.last().on.start();
+  await flush();
+  assert.equal(t.last().start.initial, "");
+});

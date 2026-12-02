@@ -1,7 +1,7 @@
 // 新しい入口の話題のタブの面（docs/plan/web-ui-home.md §4.6 の N2a）: n-topic.js の topicsView が作った表を描く。props だけで描く（状態を持たない）。
 // 頭の下に探す欄（打つと on.find(text)）。中身は 右腕の行（on.hand()）・入口の会話・待機・場所ごとの群・ほかのプロジェクト・足元の「ほか」。
 // 行を押すと on.open(channelId)。cc: の行は古い画面へのリンク。済みの開け閉めは on.done(key)、ほかのプロジェクトは on.others()、足元の［設定］は on.look()。
-// 探す欄の下の［話題を始める］（§4.6 の N2b）は on.start()。`⋯`（N2c）・取り込み（N2d）は次の段で足す（押せない物は置かない）
+// 探す欄の下の［話題を始める］（§4.6 の N2b）は on.start()、群の見出しの［+］は on.start(群の key)。閉じた後に始められなかった理由（view.startNote）は［話題を始める］の下に 1 行。`⋯`（N2c）・取り込み（N2d）は次の段で足す（押せない物は置かない）
 import { html } from "./c-lib.js";
 import { Icon } from "./n-icon.js";
 import { OLD_SHELL, oldHref } from "./n-route.js";
@@ -91,7 +91,11 @@ function foldHead(label, count, open, forced, onToggle) {
 function group(g, call) {
   const d = g.done;
   return html`<section key=${g.key} class="n-tp-sec" aria-label=${g.name}>
-    <h2 class="n-tp-h">${g.name}${g.empty ? html`<span>話題なし</span>` : null}</h2>
+    ${g.add === true
+      ? html`<h2 class="n-tp-h n-tp-h-add">${g.name}${g.empty ? html`<span>話題なし</span>` : null}
+          <button type="button" class="n-tp-add" aria-label=${g.name + " で話題を始める"} onClick=${() => call("start", g.key)}><${Icon} name="plus" size="xs" /></button>
+        </h2>`
+      : html`<h2 class="n-tp-h">${g.name}${g.empty ? html`<span>話題なし</span>` : null}</h2>`}
     ${g.rows.length > 0 ? rows(g.rows, call) : null}
     ${d
       ? html`<div class="n-tp-dn">
@@ -121,7 +125,7 @@ function more(dev, call) {
 
 /**
  * 話題のタブの面。view は topicsView の結果に、配線が dev（会話ログを出すか）を足した物（無ければ読み込み中）、
- * on = { find(text), open(channelId), hand(), done(key), others(), look(), start() }
+ * on = { find(text), open(channelId), hand(), done(key), others(), look(), start(place?) }
  */
 export function Topics({ view, on }) {
   const v = view && typeof view === "object" ? view : { state: "wait", q: "" };
@@ -136,6 +140,7 @@ export function Topics({ view, on }) {
         value=${typeof v.q === "string" ? v.q : ""} onInput=${(event) => call("find", event.currentTarget.value)} />
     </label>
     <button type="button" class="n-tp-start" onClick=${() => call("start")}><${Icon} name="plus" size="s" />話題を始める</button>
+    ${typeof v.startNote === "string" && v.startNote !== "" ? html`<p class="n-tp-start-note" role="alert">${v.startNote}</p>` : null}
   </div>`;
   if (v.state !== "ready") {
     return html`<${View} title="話題" drop=${find}><div class="n-tp"><p class="n-tp-msg" aria-busy="true">読み込み中</p>${more(v.dev, call)}</div><//>`;

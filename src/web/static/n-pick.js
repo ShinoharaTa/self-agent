@@ -17,15 +17,15 @@ const SWATCH = {
 /**
  * options = [{ id, label, note? }]。value の札だけ checked。選ぶと onPick(id)。
  * swatch が真なら、札の中に色の見本の丸（選んだ時だけ中に印）。note（字）を持つ組は、名前の下に小さく添え字（空の字なら添えない）。
- * after は組の下に置く節（場所の 1 行など。在る時だけ）
+ * after は組の下に置く節（場所の 1 行など。在る時だけ）。disabled が真なら組ごと押せない（fieldset の disabled）
  */
-export function Picks({ legend, name, value, options, columns, swatch, onPick, after }) {
+export function Picks({ legend, name, value, options, columns, swatch, onPick, after, disabled }) {
   const list = Array.isArray(options) ? options.filter((o) => o && typeof o.id === "string") : [];
   const grid = columns === 2 || columns === 3 ? GRID[columns] : GRID[1];
   const face = list.some((o) => typeof o.note === "string") ? FACE.stack : FACE.row;
   const note = (o) => (typeof o.note === "string" && o.note !== "" ? html`<span class="n-pick-note">${o.note}</span>` : null);
   const dot = (id) => (swatch === true && Object.hasOwn(SWATCH, id) ? html`<span class=${SWATCH[id].class}><${Icon} name="check" size="xs" /></span>` : null);
-  return html`<fieldset class="n-picks">
+  return html`<fieldset class="n-picks" disabled=${disabled === true}>
     <legend class="n-picks-legend">${legend}</legend>
     <div class=${grid.class}>
       ${list.map(

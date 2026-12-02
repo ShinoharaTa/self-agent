@@ -9,6 +9,8 @@ const ID = /^\d{1,25}$/;
 const PLAIN_TABS = MAIN.filter((tab) => tab !== "talk");
 /** id を持たない押して入る画面 */
 const PLAIN_PUSHES = ["new", "look"];
+/** 話題を始めるに渡すプロジェクトの名前（群の key の p: の後ろ。app/topics.ts の TOPIC_GROUP_PATTERN と同じ） */
+const PROJECT = /^[A-Za-z0-9_-]{1,64}$/;
 
 /** 今の殻（古い画面）の入口。新しい入口から古い画面へ送る道は、どれもここから組む（入れ替え S で "/static/v3.html" に替える） */
 export const OLD_SHELL = "/";
@@ -23,6 +25,15 @@ const LEGACY = Object.freeze({ kind: "legacy" });
 const tab = (name, id) => ({ kind: "tab", tab: name, id });
 const push = (name, id) => ({ kind: "push", name, id });
 
+/**
+ * 話題を始めるの場所（群の key。"general" か "p:<名前>"）。id は場所の key で、hash は今の殻の hashOf と同じく最初の : を / にした形（#/new/general・#/new/p/<名前>）。
+ * 形の違う値は null
+ */
+function newPlace(id) {
+  if (id === "general") return "general";
+  return typeof id === "string" && id.startsWith("p:") && PROJECT.test(id.slice(2)) ? id : null;
+}
+
 /** location.hash の字を経路にする（# 付きでも無しでも同じ答え。字でなければ legacy） */
 export function parseRoute(hash) {
   if (typeof hash !== "string") return LEGACY;
@@ -33,6 +44,12 @@ export function parseRoute(hash) {
   if (parts.length === 2) {
     if (PLAIN_TABS.includes(parts[1])) return tab(parts[1], null);
     if (PLAIN_PUSHES.includes(parts[1])) return push(parts[1], null);
+    return LEGACY;
+  }
+  // 話題を始める（場所つき。群の見出しの［+］）
+  if (parts[1] === "new") {
+    if (parts.length === 3 && parts[2] === "general") return push("new", "general");
+    if (parts.length === 4 && parts[2] === "p" && PROJECT.test(parts[3])) return push("new", "p:" + parts[3]);
     return LEGACY;
   }
   if (parts[1] !== "ch" || !ID.test(parts[2])) return LEGACY;
@@ -56,6 +73,7 @@ export function hashOf(route) {
   }
   if (route && route.kind === "push") {
     if (PLAIN_PUSHES.includes(route.name) && route.id === null) return "#/" + route.name;
+    if (route.name === "new" && newPlace(route.id) !== null) return "#/new/" + route.id.replace(":", "/");
     if (route.name === "place" && typeof route.id === "string" && ID.test(route.id)) return "#/ch/" + route.id + "/place";
   }
   return "";

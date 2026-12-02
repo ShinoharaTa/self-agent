@@ -71,11 +71,15 @@ test("web n-shell: 経路の読み方（表のとおり。知らない物は leg
     ["#/tasks", tab("tasks")],
     ["#/notices", tab("notices")],
     ["#/new", push("new")],
+    ["#/new/general", push("new", "general")],
+    ["#/new/p/kakeibo-app", push("new", "p:kakeibo-app")],
+    ["#/new/p/My_App2", push("new", "p:My_App2")],
     ["#/look", push("look")],
     ["#/ch/42/place", push("place", "42")],
     ...[
       "#/settings", "#/usage", "#/files/x", "#/cc/1", "#/knowledge", "#/memories", "#/devlog", "#/status", "#/reminders", "#/github",
       "#/ch/abc", "#/ch/", "#/ch/1/x", "#/ch/1/", "#/ch/1/place/", "#/ch/12345678901234567890123456", "#/ch/-1", "#/ch/1.5",
+      "#/new/", "#/new/other", "#/new/p", "#/new/p/", "#/new/p/a.b", "#/new/p/a/b", "#/new/general/", "#/new/p:a", "#/new/x/a",
       "#/topics/", "#/TOPICS", "#/Look", "#/new?x", "#/look#", "#/talk", "#/place", "#topics", "##/topics", "#//topics", "#/ ", " #/topics",
     ].map((h): [string, Route] => [h, LEGACY]),
   ];
@@ -98,6 +102,8 @@ test("web n-shell: 経路は往復する", () => {
     [tab("tasks"), "#/tasks"],
     [tab("notices"), "#/notices"],
     [push("new"), "#/new"],
+    [push("new", "general"), "#/new/general"],
+    [push("new", "p:blog"), "#/new/p/blog"],
     [push("look"), "#/look"],
     [push("place", "9"), "#/ch/9/place"],
   ];
@@ -106,7 +112,7 @@ test("web n-shell: 経路は往復する", () => {
     assert.deepEqual(route.parseRoute(route.hashOf(r)), r, JSON.stringify(r));
   }
   // legacy と形の違う値は空の字（会話へ）
-  for (const r of [LEGACY, null, undefined, {}, tab("x"), tab("topics", "1"), tab("talk", "abc"), push("x"), push("new", "1"), push("place"), push("place", "a")]) {
+  for (const r of [LEGACY, null, undefined, {}, tab("x"), tab("topics", "1"), tab("talk", "abc"), push("x"), push("new", "1"), push("new", "other"), push("new", "p:a.b"), push("place"), push("place", "a")]) {
     assert.equal(route.hashOf(r), "", JSON.stringify(r));
   }
 });

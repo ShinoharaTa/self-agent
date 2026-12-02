@@ -180,8 +180,8 @@ export function topicsView({ topics, seen, done, open, q, others, current, runni
       doneHits = doneRows.length;
       doneBlock = { key: g.key, count, open: isOpen, loading, rows: doneRows, more: isOpen && !loading && count > DONE_MAX };
     }
-    // 話題も済みも無い群は「話題なし」（今の画面の groupNote と同じ。畳んだ群には出さない）
-    const block = { key: g.key, name, empty: !isFolded && members.length === 0 && count === 0, rows, done: doneBlock };
+    // 話題も済みも無い群は「話題なし」（今の画面の groupNote と同じ。畳んだ群には出さない）。General とプロジェクトの群は見出しに［+］（今の画面の canAdd と同じ）
+    const block = { key: g.key, name, empty: !isFolded && members.length === 0 && count === 0, rows, done: doneBlock, add: g.kind === "general" || g.kind === "project" };
     if (isFolded) {
       if (othersAt < 0) othersAt = outGroups.length;
       folded.push({ block, hits: doneHits });
