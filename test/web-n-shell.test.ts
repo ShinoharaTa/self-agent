@@ -851,7 +851,7 @@ test("n-conv: 「↓ 新しい返事」は below の時だけ箱の後ろに出�
   press(find(bare, "n-view-body")[0], "onScroll", {});
 });
 
-test("n-shell: 会話のタブは会話の面、タスクのタブはタスクの面、通知のタブは通知の面、ほかの 2 つは準備中のまま", () => {
+test("n-shell: 会話のタブは会話の面、話題のタブは話題の面、タスクのタブはタスクの面、通知のタブは通知の面、あなたの番は準備中のまま", () => {
   const talk = ready({ rows: [{ key: 1, kind: "ai", blocks: [], end: null, refs: [{ id: "7", title: "庭", meta: "" }] }] });
   const s = shellOf({ talk });
   const main = find(s.tree, "n-main")[0] as El;
@@ -880,14 +880,20 @@ test("n-shell: 会話のタブは会話の面、タスクのタブはタスク�
   assert.deepEqual(find(tm, "n-soon"), []);
   assert.equal(textOf(find(tm, "n-view-title")), "タスク");
   assert.equal(textOf(find(tm, "n-tasks-msg")), "読み込み中");
+  // 話題のタブは話題の面（topics が無ければ読み込み中）
+  const pm = find(shellOf({ route: tab("topics"), base: tab("topics"), talk }).tree, "n-main");
+  assert.deepEqual(find(pm, "n-conv"), []);
+  assert.deepEqual(find(pm, "n-soon"), []);
+  assert.equal(textOf(find(pm, "n-view-title")), "話題");
+  assert.equal(textOf(find(pm, "n-tp-msg")), "読み込み中");
   // 通知のタブは通知の面（notices が無ければ読み込み中）
   const nm = find(shellOf({ route: tab("notices"), base: tab("notices"), talk }).tree, "n-main");
   assert.deepEqual(find(nm, "n-conv"), []);
   assert.deepEqual(find(nm, "n-soon"), []);
   assert.equal(textOf(find(nm, "n-view-title")), "通知");
   assert.equal(textOf(find(nm, "n-tasks-msg")), "読み込み中");
-  // ほかの 2 つのタブは talk を渡しても準備中のまま
-  for (const id of MAIN.filter((x) => x !== "talk" && x !== "tasks" && x !== "notices")) {
+  // あなたの番のタブは talk を渡しても準備中のまま
+  for (const id of MAIN.filter((x) => x !== "talk" && x !== "tasks" && x !== "notices" && x !== "topics")) {
     const m = find(shellOf({ route: tab(id), base: tab(id), talk }).tree, "n-main");
     assert.deepEqual(find(m, "n-conv"), [], id);
     assert.equal(find(m, "n-soon").length, 1, id);
@@ -1006,7 +1012,7 @@ test("web n-shell: アイコンの id の表と n-icons.svg の symbol が同じ
   const ids = [...svg.matchAll(/<symbol id="([^"]+)"/g)].map((m) => m[1] ?? "");
   assert.deepEqual([...ids].sort(), [...ICON_NAMES].sort());
   assert.equal(new Set(ids).size, ids.length, "同じ id が 2 つ");
-  assert.deepEqual([...ICON_NAMES], ["conv", "list", "next", "task", "bell", "back", "check", "send", "down"]);
+  assert.deepEqual([...ICON_NAMES], ["conv", "list", "next", "task", "bell", "back", "check", "send", "down", "search", "pin"]);
   // 中身: symbol は 24 の格子で、色と太さを書かない。script・on…=・外を指す href が無い
   assert.equal(svg.match(/<symbol\b/g)?.length, ids.length);
   for (const m of svg.matchAll(/<symbol\b[^>]*>/g)) assert.match(m[0], /^<symbol id="[a-z]+" viewBox="0 0 24 24">$/, m[0]);

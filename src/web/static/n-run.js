@@ -21,6 +21,8 @@
 // カード（§4.6 の N1d）: 行と尾の間に 許可・質問・締めの確認・付け替えの提案（n-ask.js の cardsView。止まったターンは今の画面と同じく終わり方の行と［続ける］だけ）。
 // 締めの確認は、締めを頼んで返事を待っている間（データ層の close: の鍵が、カードから送ったのでなく立っている間）は出さない。押したらすぐ送り（問い 6 = c。［元に戻す］は無い）、送っている間はデータ層の pending で押せない。
 // 受け付けたカードは、サーバーの読みからその要求が消えるまで出さない。通らなかったら押せる形のまま、入力欄の上に理由を 1 行。質問の選びと締めの候補の選びはこの画面の間だけ持つ。保留の残りが出ている間も 1 秒ごとに描き直す
+// 話題（§4.6 の N2a）: 一覧はいつも読む。探す字はこの画面の間だけ持つ（タブを離れても残す）。済みは群ごとに 1 つだけ開き、開いた群を ?done= で読む（タブを離れたら閉じる）。
+// 「ほかのプロジェクト」の開閉は今の画面と同じ鍵で覚える。行は会話のタブで開いて履歴に積む（札と同じ）
 import { answerNote, cardKeys, cardsView, closeNote, emptyDraft, moveNote, permitNote, pickLabel, pickOther, questionPicks } from "./n-ask.js";
 import { BAND_HOLD_MS, bandOf } from "./n-band.js";
 import { OLDER_PX, PINCH_RECHECK_MS, PINCH_SLACK, canMarkRead, handChannel, keepTop, lastRowId, nearEnd, newBelow, viewFit } from "./n-calc.js";
@@ -32,6 +34,7 @@ import { DRAFTS_KEY, composeView, readDrafts, restoreDraft, sendGate, sendKey, s
 import { talkView } from "./n-talk.js";
 import { DONE_MORE, DONE_SHOWN, RESULT_MS, doneText, placeOf, skipText, stopText, taskNote, tasksView } from "./n-task.js";
 import { zoned } from "./n-time.js";
+import { OTHERS_KEY, topicsView } from "./n-topic.js";
 
 /** 出の動きの終わり（animationend）が来ない時の保険（ms） */
 export const PUSH_LEAVE_MS = 400;
@@ -109,6 +112,12 @@ export function createApp(env) {
     answered: new Map(),
     /** 締めの確認のカードから close/confirm を送っている会話の id（同じ鍵の close: が立っていても、締め待ちとみなさない） */
     confirming: new Set(),
+    /** 話題のタブの探す字 */
+    topicQ: "",
+    /** 話題のタブで済みを開いている群の key（無ければ null） */
+    doneGroup: null,
+    /** 話題のタブの「ほかのプロジェクト」を開いているか */
+    othersOpen: keep.get(OTHERS_KEY) === "1",
   };
   /** 会話ごとの下書き（会話の id → 字。空は持たない）。覚えるのは今の画面と同じ鍵 */
   let drafts = readDrafts(keep.get(DRAFTS_KEY));
@@ -598,6 +607,12 @@ export function createApp(env) {
     const noticesBase = baseOf(S.next || S.route, S.under).tab === "notices";
     if (!noticesBase) S.noteMsg = null;
     const notices = noticesOf(st, noticesBase);
+    const topicsBase = baseOf(S.next || S.route, S.under).tab === "topics";
+    // 開いた済みは、話題のタブを離れたら閉じる（?done= を足して読むのをやめる）
+    if (!topicsBase && S.doneGroup !== null) {
+      S.doneGroup = null;
+      store.topicsDone(null);
+    }
     env.draw({
       route: S.route,
       base: baseOf(S.next || S.route, S.under),
@@ -609,6 +624,7 @@ export function createApp(env) {
       talk: shown,
       tasks: tasksBase ? tasks : null,
       notices: noticesBase ? notices : null,
+      topics: topicsBase ? topicsOf(st) : null,
       typing: S.typing,
       on,
     });
@@ -643,6 +659,16 @@ export function createApp(env) {
   function tasksOf(st) {
     const zone = st.status && typeof st.status.timeZone === "string" ? st.status.timeZone : null;
     return tasksView({ tasks: st.tasks, doneTasks: st.doneTasks, reminders: st.reminders, today: st.today, zone, now: clock.now(), pending: st.pending, ask: S.ask, msg: S.taskMsg, shown: S.doneShown });
+  }
+
+  // ===== 話題 =====
+
+  /** 話題の面の形（いま開いている印は、会話のタブで最後に開いていた会話。無ければ右腕）と、足元に会話ログを出すか */
+  function topicsOf(st) {
+    const zone = st.status && typeof st.status.timeZone === "string" ? st.status.timeZone : null;
+    const current = S.talkId !== null ? S.talkId : handChannel(st.topics);
+    const view = topicsView({ topics: st.topics, seen: st.seen, done: st.topicsDone, open: S.doneGroup, q: S.topicQ, others: S.othersOpen, current, zone, now: clock.now() });
+    return { ...view, dev: !!(st.status && st.status.devMode === true) };
   }
 
   let msgTimer = null;
@@ -1072,6 +1098,25 @@ export function createApp(env) {
     /** カードを押した・選んだ（name は cardOn の名前） */
     card(name, ...args) {
       if (typeof name === "string" && Object.hasOwn(cardOn, name)) cardOn[name](...args);
+    },
+    /** 話題のタブの探す字が替わった */
+    topicFind(text) {
+      S.topicQ = typeof text === "string" ? text : "";
+      draw();
+    },
+    /** 群の済みを開く・閉じる（開いておけるのは 1 つ。開くと、その群を ?done= ですぐ読む） */
+    topicDone(key) {
+      if (typeof key !== "string" || key === "") return;
+      S.doneGroup = S.doneGroup === key ? null : key;
+      store.topicsDone(S.doneGroup);
+      draw();
+    },
+    /** 「ほかのプロジェクト」を開く・閉じる（探している間は開いたまま。覚えた開閉は変えない） */
+    topicOthers() {
+      if (S.topicQ.trim() !== "") return;
+      S.othersOpen = !S.othersOpen;
+      keep.set(OTHERS_KEY, S.othersOpen ? "1" : "0");
+      draw();
     },
     /** 会話の箱が送られた: 下端の近さが替わった時だけ描き直し、上端の近くなら前を読み足す */
     scroll(box) {

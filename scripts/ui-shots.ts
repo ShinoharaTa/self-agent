@@ -229,6 +229,7 @@ const NEXT_SHOTS: readonly string[] = [
   "phone-dark-next-running", "phone-light-next-queued", "phone-dark-next-stopping", "phone-dark-next-stopped", "phone-dark-next-continue",
   "phone-dark-next-tasks", "phone-dark-next-tasks-result", "phone-dark-next-tasks-ask", "phone-dark-next-tasks-zero", "phone-light-next-tasks-kaki",
   "phone-dark-next-notices-badge", "phone-dark-next-notices", "phone-dark-next-notices-act", "phone-dark-next-notices-zero", "phone-light-next-notices",
+  "phone-dark-next-topics", "phone-dark-next-topics-find", "phone-dark-next-topics-done", "phone-light-next-topics",
   // 会話の中のカード（§4.6 の N1d）: 種類ごとに明暗 1 組
   ...(["dark", "light"] as const).flatMap((theme) => ["permission", "question", "close", "move", "stop"].map((kind) => `phone-${theme}-next-card-${kind}`)),
 ];
@@ -7337,12 +7338,12 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
             if (now.history !== before) problems.push(`タブ ${i + 1}: 履歴が ${before} → ${now.history}`);
             if (now.title !== title) problems.push(`タブ ${i + 1}: 面の題が ${String(now.title)}`);
             problems.push(...tabProblems(now, i + 1, `タブ ${i + 1}`));
-            // 準備中の面（［設定］と今までの画面へのリンク）は会話・タスク・通知のほかのタブに残る（タスクはタスクの面。§4.6 の N4a。通知は通知の面。N4b）
+            // 準備中の面（［設定］と今までの画面へのリンク）はあなたの番のタブだけに残る（話題は話題の面。§4.6 の N2a。タスクはタスクの面。N4a。通知は通知の面。N4b）
             const link = await page.evaluate(() => document.querySelector(".n-main .n-soon-link")?.getAttribute("href") ?? null);
-            if (hash === "#/tasks") {
-              if (link !== null || (await page.locator(".n-main .n-tasks").count()) !== 1) problems.push(`タブ ${i + 1}: タスクの面が無い（準備中の面のリンク ${String(link)}）`);
-            } else if (hash === "#/notices") {
-              if (link !== null || (await page.locator(".n-main .n-notes").count()) !== 1) problems.push(`タブ ${i + 1}: 通知の面が無い（準備中の面のリンク ${String(link)}）`);
+            const FACE: Record<string, string> = { "#/topics": ".n-main .n-tp", "#/tasks": ".n-main .n-tasks", "#/notices": ".n-main .n-notes" };
+            const face = FACE[hash];
+            if (face !== undefined) {
+              if (link !== null || (await page.locator(face).count()) !== 1) problems.push(`タブ ${i + 1}: ${title}の面が無い（準備中の面のリンク ${String(link)}）`);
             } else if (link !== "/") problems.push(`タブ ${i + 1}: 今までの画面へのリンクが ${String(link)}`);
           }
           // 古い経路は、同じ hash を付けて / へ（/ は空の html に差し替え、今の殻を起こさない）
@@ -7657,7 +7658,7 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
         await step("next-look", ["phone-dark-next-look"], async () => {
           const from = logLines.length;
           // ［設定］は準備中の面（会話のほかのタブ）に在る。来た元のタブへ帰るのは話題のタブで見る
-          await open(page, "#/topics");
+          await open(page, "#/turn");
           const problems: string[] = [];
           const start = await lookOf(page);
           // 家で［設定］を押す: 履歴が 1 つ増え、dialog が 1 つ、戻るに焦点
@@ -7675,7 +7676,7 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
           const closed = await lookOf(page);
           if (closed.hash !== start.hash) problems.push(`Esc: hash が ${closed.hash}（${start.hash} のはず）`);
           if (closed.focus !== "n-soon-btn") problems.push(`Esc: 焦点が ${String(closed.focus)}（［設定］のはず）`);
-          problems.push(...tabProblems(closed, 1, "Esc の後"));
+          problems.push(...tabProblems(closed, 2, "Esc の後"));
           // もう 1 回開いて撮る
           await page.locator(".n-soon-btn").click();
           await settled(page);
@@ -8872,6 +8873,179 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
       }
     }
 
+    // 話題のタブ（§4.6 の N2a）: 一覧の応答は群と話題だけ作り物に差し替え（右腕・既読は本物のまま）、?done= の時だけその群の済みを足す。
+    // 多い（右腕・入口・待機・群・畳んだプロジェクト・足元）・絞った・済みを開いた・明るい。行を押すと会話が開いて履歴に積み、戻ると話題のタブ・当たり・横にはみ出さない
+    const TP_AT = (day: number, hour: number): string => `2026-11-${String(day).padStart(2, "0")}T${String(hour).padStart(2, "0")}:00:00.000Z`;
+    const tpTopic = (id: string, title: string, group: string, o: Record<string, unknown> = {}): Record<string, unknown> => ({
+      id, title, group, place: { dir: null }, origin: "session", pinned: false, persona: null, sessionId: null, cwdLabel: null, mark: null, turn: null, state: "active",
+      activityAt: TP_AT(28, 3), last: null, movable: true, link: null, queued: false, stopped: false, ended: null, tookMs: null, byRightHand: false, ...o,
+    });
+    const tpGroup = (key: string, kind: string, name: string, open: number, done: number): Record<string, unknown> => ({ key, kind, name, turns: 0, running: 0, open, done, hasTopics: open + done > 0 });
+    const TP_GROUPS = [
+      tpGroup("p:kakeibo-app", "project", "kakeibo-app", 4, 3), tpGroup("p:blog", "project", "blog", 2, 0), tpGroup("p:home-server", "project", "home-server", 1, 0),
+      tpGroup("p:old-site", "project", "old-site", 0, 4), tpGroup("general", "general", "General", 6, 12), tpGroup("other", "other", "ほかの場所", 1, 0),
+    ];
+    const TP_TOPICS = [
+      tpTopic(`ch:${T.g3}`, "領収書の取り込みが二重になる", "p:kakeibo-app", { mark: "turn", turn: { kind: "permission", summary: "", since: TP_AT(29, 2), expiresAt: null } }),
+      tpTopic("ch:700002", "CSV の書き出し", "p:kakeibo-app", { mark: "turn", turn: { kind: "max_turns", summary: "", since: TP_AT(29, 1), expiresAt: null } }),
+      tpTopic("ch:700003", "依存の更新", "p:kakeibo-app", { mark: "running", activityAt: TP_AT(29, 2) }),
+      tpTopic("ch:700004", "月ごとの集計を暦日で直す。前の合計と食い違う月を一覧にして、直した後の数を並べる", "p:kakeibo-app", { queued: true }),
+      tpTopic("ch:700005", "記事の下書き: 小さい PC で文字起こし", "p:blog", { mark: "turn", turn: { kind: "question", summary: "", since: TP_AT(29, 0), expiresAt: null }, persona: "書き手" }),
+      tpTopic("ch:700006", "RSS に下書きが出る", "p:blog", { activityAt: TP_AT(27, 9) }),
+      tpTopic("ch:700007", "証明書の更新の手順", "p:home-server", { activityAt: TP_AT(29, 0), byRightHand: true }),
+      tpTopic("ch:700008", "来週の予定の整理", "general", { activityAt: TP_AT(26, 9), last: { id: 99999999, at: TP_AT(26, 9), kind: "agent" } }),
+      tpTopic("ch:700009", "庭の水やりの間隔", "general", { activityAt: TP_AT(25, 9) }),
+      tpTopic("ch:700010", "古い相談", "general", { activityAt: TP_AT(24, 9), stopped: true, ended: "aborted" }),
+      tpTopic("ch:700011", "買い物の一覧", "general", { activityAt: TP_AT(23, 9) }),
+      tpTopic("ch:700012", "旅行の宿", "general", { activityAt: TP_AT(22, 9) }),
+      tpTopic("ch:700013", "#tasks", "general", { pinned: true, activityAt: null }),
+      tpTopic("cc:tp-1", "端末の作業（~/scratch）", "other", { origin: "cc", activityAt: TP_AT(29, 1) }),
+    ];
+    const TP_DONE: Record<string, Array<Record<string, unknown>>> = {
+      "p:kakeibo-app": [
+        tpTopic("ch:700021", "家計の分類の見直し", "p:kakeibo-app", { state: "done", activityAt: TP_AT(20, 3) }),
+        tpTopic("ch:700022", "README の直し", "p:kakeibo-app", { state: "done", activityAt: TP_AT(18, 3) }),
+        tpTopic("ch:700023", "テストの速さ", "p:kakeibo-app", { state: "done", activityAt: TP_AT(15, 3) }),
+      ],
+    };
+    /** 一覧の応答の群と話題を作り物にする（?done= の群の済みを足す）。読んだ ?done= を dones に積む。返す関数で外す */
+    async function fakeTopics(page: Page, dones: string[]): Promise<() => Promise<void>> {
+      const match = (url: URL): boolean => url.pathname === "/api/topics";
+      const handler = async (route: Route): Promise<void> => {
+        if (route.request().method() !== "GET") {
+          await route.continue();
+          return;
+        }
+        const url = new URL(route.request().url());
+        const done = url.searchParams.get("done");
+        if (done !== null) dones.push(done);
+        const response = await route.fetch();
+        const json = (await response.json()) as Record<string, unknown>;
+        const topics = [...TP_TOPICS, ...(done !== null ? (TP_DONE[done] ?? []) : [])];
+        await route.fulfill({ response, json: { ...json, turns: 3, turnIds: [`ch:${T.g3}`, "ch:700002", "ch:700005"], groups: TP_GROUPS, topics, pins: ["700003"], cc: { enabled: true, stale: false, unreadable: false } } });
+      };
+      await page.route(match, handler);
+      return () => page.unroute(match, handler);
+    }
+    /** 話題の面の今（見出し・行・畳み・足元・当たり・箱の幅） */
+    const topicsNow = (page: Page) =>
+      page.evaluate(() => {
+        const body = document.querySelector(".n-main .n-view-body");
+        const hits = [...document.querySelectorAll(".n-main .n-tp-row, .n-main .n-tp-hand, .n-main .n-tp-fold, .n-main .n-tp-go, .n-main .n-tp-q")].map((e) => {
+          const r = e.getBoundingClientRect();
+          return { what: (e.textContent ?? "").trim().slice(0, 12) || e.className, width: r.width, height: r.height };
+        });
+        return {
+          heads: [...document.querySelectorAll(".n-tp-h")].map((e) => (e.textContent ?? "").trim()),
+          rows: [...document.querySelectorAll(".n-tp-row")].map((e) => e.getAttribute("data-k")),
+          folds: [...document.querySelectorAll(".n-tp-fold")].map((e) => `${(e.textContent ?? "").trim()}:${e.getAttribute("aria-expanded")}`),
+          note: document.querySelector(".n-tp-note")?.textContent ?? null,
+          hand: document.querySelector(".n-tp-hand")?.textContent?.trim() ?? null,
+          more: [...document.querySelectorAll(".n-tp-go")].map((e) => `${(e.textContent ?? "").trim()}=${e.getAttribute("href") ?? "button"}`),
+          hits,
+          body: body ? { scrollWidth: body.scrollWidth, clientWidth: body.clientWidth } : null,
+        };
+      });
+    type TopicsNow = Awaited<ReturnType<typeof topicsNow>>;
+    const topicsProblems = (t: TopicsNow, where: string): string[] => [
+      ...(t.body === null || t.body.scrollWidth > t.body.clientWidth ? [`d ${where}: 話題の箱が横にはみ出す（${JSON.stringify(t.body)}）`] : []),
+      ...t.hits.filter((r) => r.height < HIT_MIN.phone || r.width < HIT_MIN.phone).map((r) => `${where}: ${r.what} の当たりが ${Math.round(r.width)}×${Math.round(r.height)}`),
+    ];
+    const topicsNames = ["phone-dark-next-topics", "phone-dark-next-topics-find", "phone-dark-next-topics-done"];
+    if (topicsNames.some(wanted)) {
+      const label = "next-phone-dark-topics";
+      const { ctx, page } = await contextFor("phone", "dark", label);
+      try {
+        await step("next-topics", topicsNames, async () => {
+          const from = logLines.length;
+          const problems: string[] = [];
+          const dones: string[] = [];
+          const off = await fakeTopics(page, dones);
+          try {
+            await open(page, "#/topics");
+            const t = await topicsNow(page);
+            const look = await lookOf(page);
+            problems.push(...tabProblems(look, 1, "話題"), ...topicsProblems(t, "話題"));
+            if (look.title !== "話題") problems.push(`話題: 面の題が ${String(look.title)}`);
+            const heads = ["待機次にやる事を選ぶ", "kakeibo-app", "blog", "General", "ほかの場所"];
+            if (t.heads.join("・") !== heads.join("・")) problems.push(`話題: 見出しが ${t.heads.join("・")}（${heads.join("・")} のはず）`);
+            const rows = ["ch:700013", "ch:700008", "ch:700007", "ch:700006", "ch:700009", "ch:700010", `ch:${T.g3}`, "ch:700002", "ch:700003", "ch:700004", "ch:700005", "ch:700011", "ch:700012", "cc:tp-1"];
+            if (t.rows.join(",") !== rows.join(",")) problems.push(`話題: 行が ${t.rows.join(",")}（${rows.join(",")} のはず）`);
+            const folds = ["済み3:false", "済み12:false", "ほかのプロジェクト（1）:false"];
+            if (t.folds.join("・") !== folds.join("・")) problems.push(`話題: 畳みが ${t.folds.join("・")}`);
+            if (t.hand === null || !t.hand.startsWith("右右腕")) problems.push(`話題: 右腕の札が ${String(t.hand)}`);
+            const more = ["設定=button", "記憶=/#/memories", "ナレッジ=/#/knowledge", "使用量=/#/usage", "状態=/#/status"];
+            if (!more.every((m) => t.more.includes(m)) || !t.more.includes("今までの画面=/")) problems.push(`話題: 足元が ${t.more.join("・")}`);
+            await blurAll(page);
+            if (problems.length === 0) await shot(page, "phone-dark-next-topics");
+            // 行を押すと会話が開いて履歴に積み、戻ると話題のタブ
+            const before = (await lookOf(page)).history;
+            await page.locator(`.n-tp-row[data-k="ch:${T.g3}"]`).click();
+            await settled(page);
+            const opened = await lookOf(page);
+            if (opened.hash !== `#/ch/${T.g3}` || opened.history !== before + 1) problems.push(`行を押す: ${opened.hash}・履歴 ${before} → ${opened.history}`);
+            await page.goBack();
+            await settled(page);
+            if ((await lookOf(page)).hash !== "#/topics") problems.push(`戻る: ${(await lookOf(page)).hash}（#/topics のはず）`);
+            // 探す: 当たらなければ文。題と場所で絞る（待機は出さず、群に戻る。右腕の札は出ない）
+            await page.locator(".n-tp-q").fill("zzz");
+            await settled(page);
+            const none = await topicsNow(page);
+            if (none.rows.length !== 0 || none.note !== "当たる話題がありません") problems.push(`探す「zzz」: 行 ${none.rows.join(",")}・文 ${String(none.note)}`);
+            await page.locator(".n-tp-q").fill("kakeibo");
+            await settled(page);
+            const found = await topicsNow(page);
+            problems.push(...topicsProblems(found, "探す"));
+            if (found.heads.join("・") !== "kakeibo-app" || found.rows.length !== 4 || found.hand !== null) problems.push(`探す: 見出し ${found.heads.join("・")}・行 ${found.rows.length}・右腕 ${String(found.hand)}`);
+            if (problems.length === 0) await shot(page, "phone-dark-next-topics-find");
+            await page.locator(".n-tp-q").fill("");
+            await settled(page);
+            // 済みを開く: その群を ?done= で読み、行が出る。もう 1 回で閉じる
+            await page.locator(".n-tp-fold", { hasText: "済み3" }).click();
+            await settled(page);
+            const done = await topicsNow(page);
+            if (!dones.includes("p:kakeibo-app")) problems.push(`済み: ?done= が ${dones.join(",") || "無し"}`);
+            if (!done.rows.includes("ch:700021") || !done.folds.includes("済み3:true")) problems.push(`済み: 行 ${done.rows.join(",")}・畳み ${done.folds.join("・")}`);
+            problems.push(...topicsProblems(done, "済み"));
+            await page.locator('.n-tp-row[data-k="ch:700023"]').scrollIntoViewIfNeeded();
+            await blurAll(page);
+            if (problems.length === 0) await shot(page, "phone-dark-next-topics-done");
+            await page.locator(".n-tp-fold", { hasText: "済み3" }).click();
+            await settled(page);
+            if ((await topicsNow(page)).rows.includes("ch:700021")) problems.push("済み: もう 1 回押しても閉じない");
+          } finally {
+            await off();
+          }
+          finish(label, from, problems);
+        });
+      } finally {
+        await ctx.close();
+      }
+    }
+    if (wanted("phone-light-next-topics")) {
+      const label = "next-phone-light-topics";
+      const { ctx, page } = await contextFor("phone", "light", label);
+      try {
+        await step("next-topics-light", ["phone-light-next-topics"], async () => {
+          const from = logLines.length;
+          const problems: string[] = [];
+          const off = await fakeTopics(page, []);
+          try {
+            await open(page, "#/topics");
+            const look = await lookOf(page);
+            problems.push(...metaProblems(look, "light"), ...tabProblems(look, 1, "明るい話題"), ...topicsProblems(await topicsNow(page), "明るい話題"));
+            await blurAll(page);
+            if (problems.length === 0) await shot(page, "phone-light-next-topics");
+          } finally {
+            await off();
+          }
+          finish(label, from, problems);
+        });
+      } finally {
+        await ctx.close();
+      }
+    }
+
     if (wanted("pc-dark-next-home")) {
       const label = "next-pc-dark";
       const { ctx, page } = await contextFor("pc", "dark", label);
@@ -8909,7 +9083,7 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
           // 幅 1280 で設定を開く（［設定］は話題のタブ）: 押して入る画面は柱の中（動きが終わった後に測る。動きの途中も外に描かれない事は overflow-x の計算値で見る）
           await page.setViewportSize({ width: 1280, height: VIEWPORTS.pc.viewport.height });
           await settled(page);
-          await page.locator(".n-tab").nth(1).click();
+          await page.locator(".n-tab").nth(2).click();
           await settled(page);
           await page.locator(".n-soon-btn").click();
           await settled(page);
