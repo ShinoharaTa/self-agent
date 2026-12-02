@@ -41,14 +41,18 @@ export function Take({ view, on }) {
           ${c.body ? html`<p class="n-take-body">${c.body}</p>` : null}
           <div class="n-card-acts">
             <button type="button" class="n-card-btn n-card-btn-p" onClick=${() => call("ok")}>${TAKE_TEXT.confirmOk}</button>
-            <button type="button" class="n-card-btn" onClick=${() => call("no")}>${TAKE_TEXT.confirmNo}</button>
+            <button type="button" class="n-card-btn" data-k="take-no" onClick=${() => call("no")}>${TAKE_TEXT.confirmNo}</button>
           </div>
         </section>`
       : null}
     ${view.recheck || view.old || view.rcUrl
       ? html`<div class="n-take-more">
           ${view.recheck ? html`<button type="button" class="n-card-btn" onClick=${() => call("recheck")}>${TAKE_TEXT.recheck}</button>` : null}
-          ${view.old ? html`<a class="n-take-link" href=${view.old}>${TAKE_TEXT.pane}</a>` : null}
+          ${view.old
+            ? view.old.disabled
+              ? html`<a class="n-take-link" aria-disabled="true" title=${view.old.reason || undefined}>${TAKE_TEXT.pane}</a>`
+              : html`<a class="n-take-link" href=${view.old.href}>${TAKE_TEXT.pane}</a>`
+            : null}
           ${view.rcUrl ? html`<a class="n-take-link" href=${view.rcUrl} target="_blank" rel="noreferrer noopener">${TAKE_TEXT.rc}</a>` : null}
         </div>`
       : null}

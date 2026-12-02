@@ -9635,6 +9635,7 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
           confirm: push?.querySelector(".n-take .n-card-strong")?.textContent ?? null,
           go: go ? { text: go.textContent ?? "", disabled: go.disabled } : null,
           links: [...(push?.querySelectorAll(".n-take-link") ?? [])].map((e) => e.getAttribute("href")),
+          focus: document.activeElement?.getAttribute("data-k") ?? null,
           hits,
           body: body ? { scrollWidth: body.scrollWidth, clientWidth: body.clientWidth } : null,
         };
@@ -9683,6 +9684,7 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
             const asking = await takeNow(page);
             problems.push(...takeProblems(asking, "確かめ"));
             if (!asking.confirm?.includes("取り込みますか") || !asking.confirm.includes("acceptEdits") || asking.go?.disabled !== true) problems.push(`確かめ: ${String(asking.confirm)}・［取り込む］${JSON.stringify(asking.go)}`);
+            if (asking.focus !== "take-no") problems.push(`確かめ: 焦点が ${String(asking.focus)}（［やめる］のはず）`);
             await page.locator(".n-take .n-card-strong").scrollIntoViewIfNeeded();
             await blurAll(page);
             if (problems.length === 0) await shot(page, "phone-dark-next-take-confirm");

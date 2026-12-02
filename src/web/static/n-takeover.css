@@ -35,6 +35,12 @@
   transition: background-color var(--d-fast);
 }
 
+/* 進めている間の「端末を見る」（href を外す。押せない形） */
+.n-take-link[aria-disabled="true"] {
+  text-decoration: none;
+  cursor: default;
+}
+
 .n-take-link:active {
   background: var(--surface-2);
 }

@@ -260,6 +260,9 @@ export function fakeEnv(o: { hash?: string; mark?: Mark; kept?: Record<string, s
       log.push("focusPush");
       page.focusPushes++;
     },
+    focusPushSel(sel: string): void {
+      log.push(`focusPushSel ${sel}`);
+    },
     focusTitle(): void {
       log.push("focusTitle");
       page.focusTitles++;
