@@ -38,13 +38,35 @@
   color: var(--mute);
 }
 
-/* 失敗の 1 行（字は --ink。前の丸だけ --stop） */
-.n-tasks-note {
-  margin: 0 0 var(--s4);
-  font-size: var(--t-s);
+/* 押した行の結果と失敗の 1 行（その行の下。失敗は前に --stop の丸。字は --ink） */
+.n-task-mr {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+  margin-top: var(--s1);
 }
 
-.n-tasks-note::before,
+.n-task-msg {
+  margin: 0;
+  font-size: var(--t-s);
+  overflow-wrap: anywhere;
+}
+
+.n-task-gone .n-task-mr {
+  margin-top: 0;
+}
+
+/* ［戻す］・［もっと見る］は［飛ばす］と同じ形 */
+.n-task-undo {
+  flex: none;
+}
+
+.n-tasks-more {
+  margin-top: var(--s2);
+}
+
+.n-task-err::before,
 .n-task-over::before {
   content: "";
   display: inline-block;
