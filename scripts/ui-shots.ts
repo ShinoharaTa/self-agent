@@ -228,6 +228,7 @@ const NEXT_SHOTS: readonly string[] = [
   "phone-dark-next-compose", "phone-dark-next-sending", "phone-light-next-send-fail",
   "phone-dark-next-running", "phone-light-next-queued", "phone-dark-next-stopping", "phone-dark-next-stopped", "phone-dark-next-continue",
   "phone-dark-next-tasks", "phone-dark-next-tasks-result", "phone-dark-next-tasks-ask", "phone-dark-next-tasks-zero", "phone-light-next-tasks-kaki",
+  "phone-dark-next-notices", "phone-dark-next-notices-act", "phone-dark-next-notices-zero", "phone-light-next-notices",
 ];
 
 /** 押せる物の当たりの下限（px。指の端末 44・PC 36。docs/plan/web-ui-components.md §9 の K2） */
@@ -7334,10 +7335,12 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
             if (now.history !== before) problems.push(`タブ ${i + 1}: 履歴が ${before} → ${now.history}`);
             if (now.title !== title) problems.push(`タブ ${i + 1}: 面の題が ${String(now.title)}`);
             problems.push(...tabProblems(now, i + 1, `タブ ${i + 1}`));
-            // 準備中の面（［設定］と今までの画面へのリンク）は会話とタスクのほかのタブに残る（タスクはタスクの面。§4.6 の N4a）
+            // 準備中の面（［設定］と今までの画面へのリンク）は会話・タスク・通知のほかのタブに残る（タスクはタスクの面。§4.6 の N4a。通知は通知の面。N4b）
             const link = await page.evaluate(() => document.querySelector(".n-main .n-soon-link")?.getAttribute("href") ?? null);
             if (hash === "#/tasks") {
               if (link !== null || (await page.locator(".n-main .n-tasks").count()) !== 1) problems.push(`タブ ${i + 1}: タスクの面が無い（準備中の面のリンク ${String(link)}）`);
+            } else if (hash === "#/notices") {
+              if (link !== null || (await page.locator(".n-main .n-notes").count()) !== 1) problems.push(`タブ ${i + 1}: 通知の面が無い（準備中の面のリンク ${String(link)}）`);
             } else if (link !== "/") problems.push(`タブ ${i + 1}: 今までの画面へのリンクが ${String(link)}`);
           }
           // 古い経路は、同じ hash を付けて / へ（/ は空の html に差し替え、今の殻を起こさない）
@@ -8459,6 +8462,153 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
             problems.push(...metaProblems(look, "light"), ...tabProblems(look, 3, "明るい柿"), ...tasksProblems(await tasksOf(page), "明るい柿"));
             if (look.color !== "kaki") problems.push(`明るい柿: data-color が ${String(look.color)}`);
             if (problems.length === 0) await shot(page, "phone-light-next-tasks-kaki");
+          } finally {
+            await off();
+          }
+          finish(label, from, problems);
+        });
+      } finally {
+        await ctx.close();
+      }
+    }
+
+    // 通知のタブ（§4.6 の N4b）: 知らせ・GitHub・status・一覧の応答を作り物に差し替え（GitHub は有効・右腕の最後の行はまとめ）、［対応］の POST は話題が出来た 200 を返す。
+    // 各種（自分宛ての GitHub・押せない［対応］・知らせ・右腕のまとめ）と［対応］の結果、0 件、明るい藍。数は見た印より新しい物で、タブを開くと消える・当たり・横にはみ出さない
+    const noteAt = (min: number): string => new Date(Date.now() - min * 60000).toISOString();
+    const NOTE_GITHUB = [
+      { id: 931, level: "red", label: "レビュー", title: "月末の集計がずれる件の修正", url: "https://github.com/someone/kakeibo-app/pull/42", actorLogin: "reviewer", actorKnown: true, updatedAt: noteAt(12), handoff: true },
+      { id: 932, level: "yellow", label: "新しい Issue", title: "記事の一覧で古い順に並ぶ", url: "https://github.com/someone/blog/issues/7", actorLogin: null, actorKnown: false, updatedAt: noteAt(95), handoff: false },
+    ];
+    const NOTE_LIST = [
+      { id: 921, at: noteAt(40), guildId: "1", level: "danger", text: "GitHub の通知を取れません（gh の認証が通りません）", link: null },
+      { id: 922, at: noteAt(300), guildId: "1", level: "info", text: "再起動しました", link: null },
+    ];
+    /** 通知の応答を作り物にし（empty なら 0 件・まとめも出さない）、［対応］の POST の道を posts に積む。返す関数で外す */
+    async function fakeNotices(page: Page, empty: boolean, posts: string[]): Promise<() => Promise<void>> {
+      const match = (url: URL): boolean => ["/api/notices", "/api/github", "/api/status", "/api/topics"].includes(url.pathname) || /^\/api\/github\/\d+\/act$/.test(url.pathname);
+      const handler = async (route: Route): Promise<void> => {
+        const req = route.request();
+        const url = new URL(req.url());
+        if (req.method() === "POST") {
+          posts.push(url.pathname);
+          await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ result: "created", text: "この通知の話題を作りました", channelId: fixture.topics.open }) });
+          return;
+        }
+        if (url.pathname === "/api/notices") {
+          await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ notices: empty ? [] : NOTE_LIST, recent24h: empty ? 0 : 2 }) });
+          return;
+        }
+        if (url.pathname === "/api/github") {
+          await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ status: {}, handoff: true, notifications: empty ? [] : NOTE_GITHUB }) });
+          return;
+        }
+        // status は GitHub を有効に、一覧は右腕の最後の行をまとめに（ほかの欄は本物のまま）
+        const response = await route.fetch();
+        const json = (await response.json()) as Record<string, any>;
+        if (url.pathname === "/api/status") {
+          await route.fulfill({ response, json: { ...json, github: { ...(json.github ?? {}), enabled: true } } });
+          return;
+        }
+        const hands = Array.isArray(json.rightHands) ? json.rightHands : [];
+        const lead = (h: Record<string, any>, i: number) => (i === 0 && !empty ? { ...h, last: { id: 990001, kind: "notice", ...(h.last ?? {}), at: noteAt(25), lead: true } } : h);
+        await route.fulfill({ response, json: { ...json, rightHands: hands.map(lead) } });
+      };
+      await page.route(match, handler);
+      return () => page.unroute(match, handler);
+    }
+    /** 通知の面の今（行の種類・頭・押せる［対応］・数の印・当たり・箱の幅） */
+    const noticesOf = (page: Page) =>
+      page.evaluate(() => {
+        const body = document.querySelector(".n-main .n-view-body");
+        const hits = [...document.querySelectorAll(".n-main .n-rem-btn")].map((e) => e.getBoundingClientRect()).map((r) => ({ width: r.width, height: r.height }));
+        return {
+          rows: [...document.querySelectorAll(".n-note")].map((e) => e.getAttribute("data-k") ?? ""),
+          acts: [...document.querySelectorAll(".n-note-act")].map((e) => ((e as HTMLButtonElement).disabled ? "off" : "on")),
+          msgs: [...document.querySelectorAll(".n-main .n-tasks-msg, .n-main .n-task-msg")].map((e) => (e.textContent ?? "").trim()),
+          badge: document.querySelectorAll(".n-tab")[4]?.getAttribute("aria-label") ?? null,
+          hits,
+          body: body ? { scrollWidth: body.scrollWidth, clientWidth: body.clientWidth } : null,
+        };
+      });
+    type NoticesNow = Awaited<ReturnType<typeof noticesOf>>;
+    const noticesProblems = (n: NoticesNow, where: string): string[] => [
+      ...(n.body === null || n.body.scrollWidth > n.body.clientWidth ? [`d ${where}: 通知の箱が横にはみ出す（${JSON.stringify(n.body)}）`] : []),
+      ...n.hits.filter((r) => r.height < HIT_MIN.phone || r.width < HIT_MIN.phone).map((r) => `${where}: 当たりが ${Math.round(r.width)}×${Math.round(r.height)}`),
+    ];
+    const noticesNames = ["phone-dark-next-notices", "phone-dark-next-notices-act", "phone-dark-next-notices-zero"];
+    if (noticesNames.some(wanted)) {
+      const label = "next-phone-dark-notices";
+      const { ctx, page } = await contextFor("phone", "dark", label);
+      // 見た印は 1 時間前（それより新しい GitHub 1・知らせ 1・まとめ 1 を数える）
+      const seen = noteAt(60);
+      await ctx.addInitScript((at: string) => {
+        try {
+          if (localStorage.getItem("self-agent-web:notices-seen") === null) localStorage.setItem("self-agent-web:notices-seen", at);
+        } catch {}
+      }, seen);
+      try {
+        await step("next-notices", noticesNames, async () => {
+          const from = logLines.length;
+          const problems: string[] = [];
+          const posts: string[] = [];
+          let off = await fakeNotices(page, false, posts);
+          try {
+            // ほかのタブでは数が出て、通知のタブを開くと消える
+            await open(page, "#/tasks");
+            const before = await noticesOf(page);
+            if (before.badge !== "通知 3 件") problems.push(`通知: 開く前の下のタブの数が ${String(before.badge)}（通知 3 件のはず）`);
+            await page.locator(".n-tab").nth(4).click();
+            await settled(page);
+            const n = await noticesOf(page);
+            const look = await lookOf(page);
+            problems.push(...tabProblems(look, 4, "通知"), ...noticesProblems(n, "通知"));
+            const kinds = n.rows.map((k) => k.split(":")[0]).join(",");
+            if (kinds !== "gh,lead,notice,gh,notice") problems.push(`通知: 行の並びが ${kinds}（gh,lead,notice,gh,notice のはず）`);
+            if (n.acts.join(",") !== "on,off") problems.push(`通知: ［対応］が ${n.acts.join(",")}（on,off のはず）`);
+            if (n.badge !== null) problems.push(`通知: 開いた後の下のタブが ${String(n.badge)}（数なしのはず）`);
+            await blurAll(page);
+            if (problems.length === 0) await shot(page, "phone-dark-next-notices");
+            // ［対応］: 今の口へ POST、結果はその行の下に 1 行と［開く］
+            await page.locator(".n-note-act").first().click();
+            await settled(page);
+            const acted = await noticesOf(page);
+            if (!acted.msgs.includes("この通知の話題を作りました")) problems.push(`対応: 行の 1 行が ${acted.msgs.join("・") || "無し"}`);
+            if ((await page.locator('[data-k="gh:931"] .n-note-open').count()) !== 1) problems.push("対応: ［開く］が無い");
+            if (posts.join(" ") !== "/api/github/931/act") problems.push(`POST が ${posts.join(" ") || "無し"}（/api/github/931/act のはず）`);
+            problems.push(...noticesProblems(acted, "対応"));
+            await blurAll(page);
+            if (problems.length === 0) await shot(page, "phone-dark-next-notices-act");
+            // 0 件
+            await off();
+            off = await fakeNotices(page, true, posts);
+            await open(page, "#/notices");
+            const z = await noticesOf(page);
+            problems.push(...noticesProblems(z, "0 件"));
+            if (z.rows.length !== 0 || z.msgs.join("・") !== "通知はありません。") problems.push(`0 件: 行 ${z.rows.length}・文 ${z.msgs.join("・")}`);
+            if (z.badge !== null) problems.push(`0 件: 下のタブが ${String(z.badge)}（数なしのはず）`);
+            if (problems.length === 0) await shot(page, "phone-dark-next-notices-zero");
+          } finally {
+            await off();
+          }
+          finish(label, from, problems);
+        });
+      } finally {
+        await ctx.close();
+      }
+    }
+    if (wanted("phone-light-next-notices")) {
+      const label = "next-phone-light-notices";
+      const { ctx, page } = await contextFor("phone", "light", label);
+      try {
+        await step("next-notices-light", ["phone-light-next-notices"], async () => {
+          const from = logLines.length;
+          const problems: string[] = [];
+          const off = await fakeNotices(page, false, []);
+          try {
+            await open(page, "#/notices");
+            const look = await lookOf(page);
+            problems.push(...metaProblems(look, "light"), ...tabProblems(look, 4, "明るい"), ...noticesProblems(await noticesOf(page), "明るい"));
+            if (problems.length === 0) await shot(page, "phone-light-next-notices");
           } finally {
             await off();
           }

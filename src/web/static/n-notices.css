@@ -1,0 +1,69 @@
+/* 新しい入口の通知のタブ（n-notices.js。docs/plan/web-ui-home.md §4.6 の N4b）。形はタスクのタブ（n-tasks.css）の札と同じ。数と色は n-tokens.css のトークンだけ */
+.n-notes {
+  display: flex;
+  flex-direction: column;
+}
+
+/* 1 行: 上から 種類 · 場所 · 時刻、題、補足、操作 */
+.n-note {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s0);
+  padding: var(--s3) var(--s4);
+  border-radius: var(--r2);
+  background: var(--surface);
+}
+
+.n-note-head,
+.n-note-sub {
+  font-size: var(--t-xs);
+  color: var(--mute);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+/* 自分宛ての GitHub・danger の知らせは、頭の前に --stop の丸 */
+.n-note-hot .n-note-head::before {
+  content: "";
+  display: inline-block;
+  width: var(--s2);
+  height: var(--s2);
+  margin-right: var(--s2);
+  border-radius: 50%;
+  background: var(--stop);
+}
+
+.n-note-tx {
+  font-size: var(--t-m);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+/* リンクの題（GitHub の PR・Issue、Discord の知らせ） */
+.n-note-ln {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--line);
+  text-underline-offset: var(--s0);
+}
+
+/* ［対応］は塗り（押せない間は n-tasks.css の disabled と同じ薄さ） */
+.n-note-act,
+.n-note-act:active {
+  background: var(--ink);
+  color: var(--ground);
+}
+
+.n-note-open {
+  flex: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .n-note-act:hover:not(:disabled) {
+    background: var(--ink);
+  }
+
+  .n-note-ln:hover {
+    text-decoration-color: currentColor;
+  }
+}

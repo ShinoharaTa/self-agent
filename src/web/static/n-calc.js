@@ -343,9 +343,9 @@ export function tasksTab(view) {
 }
 
 /**
- * 通知のタブ。GitHub（配列のとき）・知らせ・（置き場所が "notices" の時だけ）未読の話題を、時刻の新しい順に混ぜる。
- * 同じ時刻は GitHub → 知らせ → 話題。時刻の無い物は最後。上から FEED_MAX 件。
- * unseen は GitHub と知らせのうち noticesSeenAt より新しい物の数（基準が無い・読めない時は 0。時刻の無い物は数えない）
+ * 通知のタブ。GitHub（配列のとき）・知らせ・（置き場所が "notices" の時だけ）未読の話題・右腕のまとめ（右腕の last.lead が真で時刻が在る時だけ 1 つ。
+ * 開く先は右腕。§4.6 の N4b）を、時刻の新しい順に混ぜる。同じ時刻は GitHub → 知らせ → 話題 → まとめ。時刻の無い物は最後。上から FEED_MAX 件。
+ * unseen は GitHub・知らせ・まとめのうち noticesSeenAt より新しい物の数（基準が無い・読めない時は 0。時刻の無い物は数えない）
  */
 export function noticesTab(view) {
   if (view.notices == null) return { ready: false, items: [], unseen: 0 };
@@ -361,6 +361,8 @@ export function noticesTab(view) {
   if (repliesOf(view) === "notices") {
     for (const item of unreadTopics(view)) all.push({ src: 2, item });
   }
+  const h = hand(view.topics);
+  if (h && h.last && h.last.lead === true && filled(h.last.at)) all.push({ src: 3, item: entry("lead:" + h.id + ":" + h.last.id, "lead", h.id, h.last.at, h) });
   const items = all
     .map((e, i) => ({ ...e, i }))
     .sort((a, b) => {
