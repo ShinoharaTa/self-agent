@@ -1,5 +1,5 @@
 <!--
-新しい入口（next.html・n-*）の線のアイコン。案 D の見本の形を 24 の格子で写した物（docs/plan/web-ui-home.md §4.5 の N0b）。
+新しい入口（index.html・n-*）の線のアイコン。案 D の見本の形を 24 の格子で写した物（docs/plan/web-ui-home.md §4.5 の N0b）。
 色と太さは書かない（n-base.css の .n-ic が付ける）。足すのは使う段で、id は n-icon.js の表と揃える（test/web-n-shell.test.ts）。
 -->
 <svg xmlns="http://www.w3.org/2000/svg">

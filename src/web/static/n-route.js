@@ -14,8 +14,11 @@ const PROJECT = /^[A-Za-z0-9_-]{1,64}$/;
 /** 取り込みの端末のセッションの id（cc/agents.ts の isUuid と同じ形。ほかの字は今の殻へ） */
 const SESSION = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** 今の殻（古い画面）の入口。新しい入口から古い画面へ送る道は、どれもここから組む（入れ替え S で "/static/v3.html" に替える） */
-export const OLD_SHELL = "/";
+/** 今の殻（古い画面）の入口。新しい入口から古い画面へ送る道は、どれもここから組む（入れ替え S の後は /static/v3.html） */
+export const OLD_SHELL = "/static/v3.html";
+
+/** 認証を通る入口（401 の［開き直す］の送り先。`/static/*` は認証なしで配られるので、今の殻ではなく `/` へ。入れ替え S の後はこの入口自身） */
+export const ENTRY = "/";
 
 /** 古い画面のその hash へ送る道（hash は "#/..." か空。空なら入口だけ） */
 export const oldHref = (hash) => OLD_SHELL + (typeof hash === "string" ? hash : "");

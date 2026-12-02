@@ -113,7 +113,7 @@ test("n-topic: 行の印と添え字（番・止まった番・作業中・順�
   assert.deepEqual([row("ch:6").mark, row("ch:6").unread, row("ch:6").sub], ["unread", true, "General · 11/20(金) 10:00"]);
   assert.deepEqual([row("ch:7").sub, row("ch:7").hand], ["General · 11:30", true]);
   assert.equal(row("ch:8").sub, "General · 中断");
-  assert.deepEqual([row("cc:ab-1").id, row("cc:ab-1").href, row("cc:ab-1").sub], [null, "/#/cc/ab-1", "10:00 · 端末"]);
+  assert.deepEqual([row("cc:ab-1").id, row("cc:ab-1").href, row("cc:ab-1").sub], [null, "/static/v3.html#/cc/ab-1", "10:00 · 端末"]);
   // 読んだ後は未読でない
   const seen = view({ seen: { "6": 50 } });
   assert.equal(seen.groups.flatMap((g: Obj) => g.rows).find((r: Obj) => r.key === "ch:6").mark, "idle");
@@ -230,7 +230,7 @@ test("n-topics: 探す欄・右腕・入口・待機・群・済み・ほか を
   const rows = find(t, "n-tp-row");
   assert.deepEqual(rows.map((r) => r.props["data-k"]), ["ch:12", "ch:6", "ch:7", "ch:5", "ch:8", "ch:9", "ch:1", "ch:2", "ch:3", "ch:4", "ch:10", "ch:11", "cc:ab-1"]);
   const cc = rows.at(-1) as El;
-  assert.deepEqual([cc.type, cc.props.href], ["a", "/#/cc/ab-1"]);
+  assert.deepEqual([cc.type, cc.props.href], ["a", "/static/v3.html#/cc/ab-1"]);
   press(rows[2]);
   assert.equal(rows[8]?.props["aria-current"], "true");
   // 未読の行は太字のクラスと、読み上げの「未読。」
@@ -252,11 +252,11 @@ test("n-topics: 探す欄・右腕・入口・待機・群・済み・ほか を
   const more = find(t, "n-tp-go");
   assert.deepEqual(more.map((m) => [m.type, m.props.href ?? null, textOf(m)]), [
     ["button", null, "設定"],
-    ["a", "/#/memories", "記憶"],
-    ["a", "/#/knowledge", "ナレッジ"],
-    ["a", "/#/usage", "使用量"],
-    ["a", "/#/status", "状態"],
-    ["a", "/", "今までの画面"],
+    ["a", "/static/v3.html#/memories", "記憶"],
+    ["a", "/static/v3.html#/knowledge", "ナレッジ"],
+    ["a", "/static/v3.html#/usage", "使用量"],
+    ["a", "/static/v3.html#/status", "状態"],
+    ["a", "/static/v3.html", "今までの画面"],
   ]);
   press(more[0]);
   assert.deepEqual(calls, ["find csv", "hand", "open 7", "done p:kakeibo", "others", "look"]);
@@ -470,10 +470,12 @@ test("n-run: 話題のタブの間は running も読み、右腕の札に作業�
 });
 
 test("web n-route: 古い画面への道は OLD_SHELL と oldHref だけから組み、ほかの n-*.js に直書きしない", async () => {
-  const { OLD_SHELL, oldHref } = (await load("n-route.js")) as { OLD_SHELL: string; oldHref(hash: unknown): string };
-  assert.equal(OLD_SHELL, "/");
-  assert.equal(oldHref("#/memories"), "/#/memories");
-  assert.equal(oldHref(undefined), "/");
+  const { OLD_SHELL, ENTRY, oldHref } = (await load("n-route.js")) as { OLD_SHELL: string; ENTRY: string; oldHref(hash: unknown): string };
+  // 入れ替え S の後: 今の殻は /static/v3.html、401 の［開き直す］は認証を通る / へ
+  assert.equal(OLD_SHELL, "/static/v3.html");
+  assert.equal(ENTRY, "/");
+  assert.equal(oldHref("#/memories"), "/static/v3.html#/memories");
+  assert.equal(oldHref(undefined), "/static/v3.html");
   const dir = new URL("../src/web/static/", import.meta.url);
   for (const name of readdirSync(dir).filter((n) => /^n-.*\.js$/.test(n) && n !== "n-route.js")) {
     const js = readFileSync(new URL(name, dir), "utf8").replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, "");

@@ -46,7 +46,7 @@ test("n-topic・n-turn: cc: の行の行き先はこの入口の取り込み", (
 
 // ===== 形 =====
 
-const raw = (o: Obj = {}): Obj => ({ title: "家計簿の直し", place: "kakeibo", rowState: "idle", activity: "11/28(土) 14:04", check: READY, checking: false, failed: false, phase: "idle", error: null, ask: "", pane: true, old: "/#/cc/" + SID, ...o });
+const raw = (o: Obj = {}): Obj => ({ title: "家計簿の直し", place: "kakeibo", rowState: "idle", activity: "11/28(土) 14:04", check: READY, checking: false, failed: false, phase: "idle", error: null, ask: "", pane: true, old: "/static/v3.html#/cc/" + SID, ...o });
 
 test("n-take: 形は今の殻の札と同じ決まり（読んでいる・取り込める・断り・読めない・進めている・結果が分からない・確かめ）", () => {
   const ready = K.takeView(raw());
@@ -69,8 +69,8 @@ test("n-take: 形は今の殻の札と同じ決まり（読んでいる・取り
   assert.equal(asking.take.disabled, true);
   const taking = K.takeView(raw({ phase: "taking", error: "前の失敗" }));
   assert.deepEqual([taking.kind, taking.note.text, taking.take.busy, taking.confirm], ["taking", K.TAKE_TEXT.taking, true, null]);
-  assert.deepEqual(taking.old, { href: "/#/cc/" + SID, disabled: true, reason: K.TAKE_TEXT.taking });
-  assert.deepEqual(ready.old, { href: "/#/cc/" + SID, disabled: false, reason: null });
+  assert.deepEqual(taking.old, { href: "/static/v3.html#/cc/" + SID, disabled: true, reason: K.TAKE_TEXT.taking });
+  assert.deepEqual(ready.old, { href: "/static/v3.html#/cc/" + SID, disabled: false, reason: null });
   assert.equal(K.takeView(raw({ pane: false })).old, null);
   const lost = K.takeView(raw({ phase: "lost" }));
   assert.deepEqual([lost.kind, lost.note.tone, lost.recheck], ["lost", "error", true]);
@@ -107,7 +107,7 @@ test("n-takeover: 札・下の文・確かめの 1 枚・リンクを描き、�
   assert.equal(textOf(find(tree, "n-view-title").at(-1) as Tree), "取り込み");
   assert.match(textOf(find(tree, "n-take")), /家計簿の直し.*場所kakeibo.*状態待機.*最後の活動11\/28/);
   const links = find(tree, "n-take-link") as El[];
-  assert.deepEqual(links.map((l) => l.props.href), ["/#/cc/" + SID, "https://claude.ai/code/abc"]);
+  assert.deepEqual(links.map((l) => l.props.href), ["/static/v3.html#/cc/" + SID, "https://claude.ai/code/abc"]);
   const go = find(tree, "n-new-go")[0] as El;
   assert.equal(go.props.disabled, false);
   click(go);

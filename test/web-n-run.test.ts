@@ -82,6 +82,22 @@ test("n-run: 表に無い経路は今の入口へ送り、描かない", async (
   assert.equal(u.draws.length, 1);
 });
 
+test("n-run: 入れ替え S の後の今までのリンク: #/ch/<id> は新しい入口でその会話、今の殻だけの道は /static/v3.html の同じ hash へ（web-ui-home.md §4.7）", async () => {
+  const R = (await load("n-route.js")) as { parseRoute(hash: string): Obj; oldHref(hash: string): string };
+  assert.deepEqual(R.parseRoute("#/ch/123"), tab("talk", "123"));
+  for (const hash of ["#/settings", "#/reminders", "#/memories", "#/github", "#/knowledge", "#/usage", "#/status", "#/devlog", "#/ch/5/x"]) {
+    assert.deepEqual(R.parseRoute(hash), { kind: "legacy" }, hash);
+    assert.equal(R.oldHref(hash), "/static/v3.html" + hash, hash);
+  }
+  // 送るのは今の hash を付けた置き換え（履歴に新しい入口を残さない）
+  assert.match(stripJsComments(read("n-app.js")), /toOld: \(\) => location\.replace\(oldHref\(location\.hash\)\)/);
+  const t = boot({ hash: "#/settings" });
+  await flush();
+  assert.deepEqual([t.nav.toOlds, t.started], [1, false]);
+  const u = boot({ hash: "#/ch/123" });
+  assert.deepEqual([u.nav.toOlds, u.last().route], [0, tab("talk", "123")]);
+});
+
 test("n-run: 401 でつなぎ直しの面だけになり、Esc を聞かない", async () => {
   const t = boot({}, { "/api/status": { status: 401, body: { error: "unauthorized" } } });
   await flush();
@@ -1652,7 +1668,7 @@ test("n-run: 読めた会話にだけ入力欄を出す", async () => {
   };
   const u = boot({ hash: "#/ch/5" }, c.routes);
   await flush();
-  assert.deepEqual(formOf(u), { kind: "old", text: "このセッションへは、今までの画面から送れます。", link: "今までの画面で開く", href: "/#/ch/5" });
+  assert.deepEqual(formOf(u), { kind: "old", text: "このセッションへは、今までの画面から送れます。", link: "今までの画面で開く", href: "/static/v3.html#/ch/5" });
   assert.deepEqual(u.log.filter((x) => x.startsWith("draft")), []);
   // 右腕は「右腕に頼む」
   const h = boot({}, talkWorld().routes);

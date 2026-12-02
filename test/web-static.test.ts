@@ -13,14 +13,15 @@ import { staticFileFor } from "../src/web/static.ts";
 const STATIC_DIR = fileURLToPath(new URL("../src/web/static/", import.meta.url));
 const files = readdirSync(STATIC_DIR);
 const read = (name: string): string => readFileSync(join(STATIC_DIR, name), "utf8");
-/** `/` が配る新しい殻（docs/plan/web-ui-v3.md の M8。古い殻は #542 で消した） */
-const SHELL_HTML = "index.html";
+/** 今の殻（docs/plan/web-ui-v3.md の M8 で `/` に。#528 の入れ替え S で /static/v3.html に移し、`/` は新しい入口。古い殻は #542 で消した） */
+const SHELL_HTML = "v3.html";
 /** scripts/make-icons.ts が書くもの（docs/plan/web-ui.md §11.5） */
 const ICON_FILES = ["app-icon.svg", "apple-touch-icon.png", "icon-192.png", "icon-512.png", "icon-512-maskable.png"];
 
 test("web static: 決めたファイルがそろっていて、base.css・icons.svg は置かない（templates/web/site のものを配る）", () => {
   for (const name of [
     "index.html",
+    "v3.html",
     "tokens.css",
     "app.css",
     "ui.js",
@@ -46,8 +47,8 @@ test("web static: 決めたファイルがそろっていて、base.css・icons.
   }
   assert.equal(files.includes("base.css"), false);
   assert.equal(files.includes("icons.svg"), false);
-  // 新しい殻は M8 で index.html に移した（前の名前の v3 の html と試し用の manifest は置かない。/static/ のその名前は 404）
-  assert.deepEqual(files.filter((n) => /(^|-)v3\./.test(n)), []);
+  // 今の殻は入れ替え S で v3.html に移した（M8 の試し用の manifest は置かない。/static/ のその名前は 404）
+  assert.deepEqual(files.filter((n) => /(^|-)v3\./.test(n)), ["v3.html"]);
 });
 
 test("web static: ファイル名はサーバーが配る形（/static/<name>）だけ", () => {
@@ -1076,7 +1077,7 @@ function decodePng(buf: Buffer): { width: number; height: number; colorType: num
   return { width, height, colorType, pixels };
 }
 
-test("web static: 殻（index.html）に manifest・favicon・theme-color 2 つ・apple の meta とアイコンがある", () => {
+test("web static: 殻（v3.html）に manifest・favicon・theme-color 2 つ・apple の meta とアイコンがある", () => {
   for (const name of [SHELL_HTML]) {
     const html = read(name);
     assert.match(html, /<link rel="manifest" href="\/static\/manifest\.webmanifest">/, name);
@@ -1091,6 +1092,12 @@ test("web static: 殻（index.html）に manifest・favicon・theme-color 2 つ�
     assert.doesNotMatch(html, /serviceWorker/, name);
   }
   for (const name of files.filter((n) => n.endsWith(".js"))) assert.doesNotMatch(read(name), /serviceWorker/, name);
+});
+
+test("web static: 入れ替え S の後、今の殻（v3.html）の JS が / へ送るのは 401 の時と設定の「新しい画面に戻る」だけ（ほかは自分の pathname と hash。web-ui-home.md §4.7）", () => {
+  const own = ["ui.js", "api.js", "sound.js", "chat.js", "views.js", "topics.js", "takeover.js", "flows.js", "pins.js", "shell.js", ...files.filter((n) => /^c-.*\.js$/.test(n))];
+  const hits = own.flatMap((name) => [...read(name).matchAll(/location\.(?:href\s*=|assign\(|replace\()\s*"\/[^"]*"|href: "\/"|["'`]\/#/g)].map((m) => `${name}: ${m[0]}`));
+  assert.deepEqual(hits, ['api.js: location.href = "/"', 'views.js: href: "/"']);
 });
 
 test("web static: manifest は §11.1 の値で、アイコンは配るファイルを指す", () => {
@@ -9243,12 +9250,13 @@ test("web static: 新しい殻のキーの表は shell.js の処理と合って�
 });
 
 // ----- 設定の「この画面の表示」（殻を行き来するリンクは M8b で消した） -----
-test("web static: 設定の「この画面の表示」はテーマの 1 行だけで、「画面」の行とリンクが無い（M8b）", () => {
+test("web static: 設定の「この画面の表示」はテーマの 1 行だけで、「画面」の行が無い（M8b）。リンクは入れ替え S の「新しい画面に戻る」（/）の 1 つだけ", () => {
   const { SA, views } = loadViews();
   (SA.app as Record<string, unknown>).theme = () => "system";
   const container = new FakeNode("div");
   (views as unknown as { info: (id: string) => { render: (c: FakeNode) => void } }).info("settings").render(container);
-  assert.equal(descendants(container).filter((n) => n.tagName === "a").length, 0);
+  const links = descendants(container).filter((n) => n.tagName === "a");
+  assert.deepEqual(links.map((n) => [n.getAttribute("href"), n.textContent]), [["/", "新しい画面に戻る"]]);
   const display = descendants(container).find((n) => n.tagName === "section" && n.textContent.startsWith("この画面の表示"));
   assert.ok(display, "この画面の表示の節");
   const list = descendants(display).find((n) => n.classes.has("kv-list"))!;
@@ -11390,7 +11398,7 @@ test("web static: 右腕の枠・丸・［広げる］のファイルと字が�
   // 古い殻と共有だった app.css・views.js と、枠の鍵を読む側を残す chat.js
   const OLD = new Set(["app.css", "views.js", "chat.js"]);
   const own = files.filter((n) => /\.(?:js|css|html)$/.test(n) && !OLD.has(n) && !n.startsWith("vendor-"));
-  assert.ok(own.includes("shell.js") && own.includes("index.html") && own.includes("c-app.js") && own.includes("gallery.html"));
+  assert.ok(own.includes("shell.js") && own.includes("v3.html") && own.includes("c-app.js") && own.includes("gallery.html"));
   for (const name of files.filter((n) => /\.(?:js|css|html)$/.test(n))) assert.doesNotMatch(read(name), /c-hand\.(?:js|css)/, name);
   for (const name of own) {
     const text = read(name);
