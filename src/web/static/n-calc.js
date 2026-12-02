@@ -394,7 +394,7 @@ export function tabBadges(view) {
 // ===== ピンの 1 段（設計書 §3.1） =====
 
 /**
- * 会話の上の 1 段: 右腕（在れば。留めていなくても先頭）→ 留めた話題（留めた順。一覧に無い物・右腕と同じチャンネル・重なりは出さない）→
+ * 会話の上の 1 段: 右腕（在れば。留めていなくても先頭）→ 留めた話題（留めた順。右腕と同じチャンネル・重なりは出さない。一覧に無い物も src: null で出す）→
  * 開いている話題（openId が右腕でも留めた話題でもなく、cc: でない時だけ最後に仮の項目）。上限はここでは切らない。
  * 項目は { key, kind: "hand"|"pin"|"temp", id, src, turn: 番が在るか, unread: 番が無く未読か }
  */
@@ -410,8 +410,8 @@ export function pinStrip(view, openId) {
   if (h) out.push({ key: "hand:" + h.id, kind: "hand", id: handId, src: h, turn: !!h.turn, unread: !h.turn && channelId !== null && isUnread(channelId, h.last, view.seen) });
   const pinned = pinIds(view).filter((p) => p !== channelId);
   for (const p of pinned) {
-    const t = topicsOf(view).find((x) => x.id === "ch:" + p);
-    if (t) out.push(topicItem("pin:ch:" + p, "pin", "ch:" + p, t));
+    const t = topicsOf(view).find((x) => x.id === "ch:" + p) || null;
+    out.push(topicItem("pin:ch:" + p, "pin", "ch:" + p, t));
   }
   if (filled(openId) && openId !== handId && !openId.startsWith("cc:") && !(openId.startsWith("ch:") && pinned.includes(openId.slice(3)))) {
     const t = topicsOf(view).find((x) => x.id === openId) || null;

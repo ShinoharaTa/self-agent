@@ -11,7 +11,7 @@ const str = (value) => (typeof value === "string" ? value : "");
 
 /**
  * 1 段の描く物の表。topics・seen はデータ層の同じ名前の物、running は実行中のターン（右腕の動いているに使う）、
- * open は開いている会話のチャンネル（ch: を付けない。null = 右腕）、title は開いている会話の題（仮の 1 つが一覧に無い時の名前）。
+ * open は開いている会話のチャンネル（ch: を付けない。null = 右腕）、title は開いている会話の題（開いている札が一覧に無い時の名前）。
  * 返す: 項目 { key, id: チャンネル, kind: "hand"|"pin"|"temp", title, mark, label: 読み上げの字, current } の配列（右腕も留めた話題も無ければ空）
  */
 export function stripView({ topics, seen, running, open, title }) {
@@ -31,7 +31,8 @@ export function stripView({ topics, seen, running, open, title }) {
     }
     const t = it.src && typeof it.src === "object" ? it.src : null;
     const s = t ? stateOf(t, seen || {}) : { mark: "idle", word: null };
-    const name = (t && str(t.title)) || str(title) || "会話";
+    // 一覧に無い札の題は、開いている会話なら会話の題、ほかは「会話」（今の殻の pins.js の titleOf と同じ順）
+    const name = (t && str(t.title)) || (current ? str(title) : "") || "会話";
     out.push({ key: it.key, id, kind: it.kind, title: name, mark: s.mark, label: name + " · " + (s.word || MARK_WORD[s.mark] || "待機"), current });
   }
   return out;

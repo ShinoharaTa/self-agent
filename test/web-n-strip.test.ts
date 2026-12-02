@@ -46,6 +46,13 @@ test("n-strip: 開いている話題が留めた物なら札が now、留めて�
   assert.deepEqual(row(stripView({ topics: topicsOf(), seen: {}, running: [{ channelId: "900" }], open: "900" })), ["hand 900 run now"]);
 });
 
+test("n-strip: 一覧に無い留めた話題も札を出す。題は開いていれば会話の題、ほかは「会話」。開いていても仮の 1 つは足さない", () => {
+  const v = stripView({ topics: topicsOf({ pins: ["404", "5", "405"] }), seen: {}, running: [], open: "404", title: "古い話題" });
+  assert.deepEqual(row(v), ["hand 900 idle", "pin 404 idle now", "pin 5 turn", "pin 405 idle"]);
+  assert.deepEqual(v.map((i) => i.title), ["しのえもん", "古い話題", "題 5", "会話"]);
+  assert.equal(v[1]!.label, "古い話題 · 待機");
+});
+
 // ===== 部品 =====
 
 test("n-conv Strip: 頭のすぐ下に nav。札は aria-current・読み上げの字・右腕は待機の輪を出さない。押すと on.open(チャンネル)", () => {
