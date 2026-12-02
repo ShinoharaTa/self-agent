@@ -483,10 +483,10 @@ test("n-run: 購読者（描き直し）が投げても読み直しは止まら�
   assert.equal(t.http.gets("/api/status"), 3);
 });
 
-test("n-run: 画面の語が無く、読むのは 帯・計算・動いている・通知の面の形・設定・経路・送る・会話の面の形・タスクの面の形・時刻 の 10 だけ", () => {
+test("n-run: 画面の語が無く、読むのは カード・帯・計算・動いている・通知の面の形・設定・経路・送る・会話の面の形・タスクの面の形・時刻 の 11 だけ", () => {
   const src = read("n-run.js");
   const js = stripJsComments(src);
-  assert.deepEqual([...js.matchAll(/\bfrom\s*(["'])([^"']+)\1/g)].map((m) => m[2]), ["./n-band.js", "./n-calc.js", "./n-live.js", "./n-notice.js", "./n-pref.js", "./n-route.js", "./n-send.js", "./n-talk.js", "./n-task.js", "./n-time.js"]);
+  assert.deepEqual([...js.matchAll(/\bfrom\s*(["'])([^"']+)\1/g)].map((m) => m[2]), ["./n-ask.js", "./n-band.js", "./n-calc.js", "./n-live.js", "./n-notice.js", "./n-pref.js", "./n-route.js", "./n-send.js", "./n-talk.js", "./n-task.js", "./n-time.js"]);
   assert.doesNotMatch(js, /\bimport\s*\(/);
   assert.doesNotMatch(js, /\b(document|window|globalThis|location|history|localStorage|sessionStorage|navigator|matchMedia|fetch|setTimeout|setInterval|requestAnimationFrame|Date)\b/);
   // 頭の階層は コメント・import・export・const・function だけ（読み込んだだけで何も起きない）
@@ -3298,4 +3298,146 @@ test("n-run: 一覧からほかの会話を止めて通らなかった時は、�
   await flush();
   assert.equal(formOf(t).note, "「庭の水やり」: 止められませんでした。もう一度試してください");
   assert.equal(t.last().talk.live.rows[0].stop.busy, false);
+});
+
+// ===== カード（§4.6 の N1d）: 許可・質問・締めの確認・付け替えの提案・止まった（ID・本文は作り物） =====
+/** 会話 5 の channel に足す欄を書き換えられる作り物（extra を書き換えると次の読みに出る） */
+function cardWorld() {
+  const w = liveWorld();
+  const extra: Obj = {};
+  const base = w.routes["/api/channels/5/turns"] as (path: string) => { status: number; body: Obj };
+  w.routes["/api/channels/5/turns"] = (path: string) => {
+    const r = base(path);
+    return { ...r, body: { ...r.body, channel: { ...r.body.channel, state: "active", permission: null, closeDraft: null, moveProposal: null, ...extra } } };
+  };
+  return { ...w, extra };
+}
+const askPerm = (o: Obj = {}): Obj => ({ id: 41, sessionId: "s1", state: "pending", toolName: "Bash", summary: "npm test", alwaysRule: "Bash(npm test *)", alwaysNote: null, requestHash: "h41", permissionMode: "default", expiresAt: "2026-11-29T00:05:00.000Z", question: null, ...o });
+const cardsOfT = (t: { last(): Obj }): Obj[] => t.last().talk.cards;
+/** 最後に描いた面のカードのボタン（字で引く） */
+const cardBtn = (t: { last(): Obj }, label: string): El | undefined => find(shellOf(t.last()), "n-card-btn").find((b) => textOf(b) === label);
+
+test("n-run: 許可のカードは押すと requestHash 付きの POST。返るまで押せず（2 回目は送らない）、受け付けたら消える。読みから消えたら印も外す", async () => {
+  const w = cardWorld();
+  w.extra.permission = askPerm();
+  const h = held();
+  w.routes["/api/cc/permissions/41/always"] = h.route;
+  const t = boot({ hash: "#/ch/5" }, w.routes);
+  await flush();
+  assert.deepEqual(cardsOfT(t).map((c) => `${c.kind} ${c.left}`), ["permission 残り 5 分 0 秒"]);
+  (cardBtn(t, "いつも許可")?.props.onClick as () => void)();
+  t.app.on.card("permit", 41, "always");
+  t.app.on.card("permit", 41, "allow");
+  const posts = t.http.calls.filter((c) => c.method === "POST" && c.path.startsWith("/api/cc/permissions/"));
+  assert.deepEqual(posts.map((c) => [c.path, c.body]), [["/api/cc/permissions/41/always", { requestHash: "h41" }]]);
+  assert.equal(cardsOfT(t)[0]?.busy, true);
+  assert.deepEqual(["許可", "いつも許可", "断る"].map((l) => cardBtn(t, l)?.props.disabled), [true, true, true]);
+  await h.release({ status: 200, body: { ok: true } });
+  assert.deepEqual(cardsOfT(t), []);
+  // 読み直しでもまだ保留中なら出さない。サーバーから消えたら印を外す（次の要求は出る）
+  w.extra.permission = null;
+  await t.clock.advance(POLL.TURNS_IDLE);
+  w.extra.permission = askPerm({ id: 43, requestHash: "h43" });
+  await t.clock.advance(POLL.TURNS_IDLE);
+  assert.deepEqual(cardsOfT(t).map((c) => c.key), ["permit:43"]);
+});
+
+test("n-run: 許可が通らなかったら押せる形のまま理由を 1 行。ルールの無い要求に［いつも許可］は送らない", async () => {
+  const w = cardWorld();
+  w.extra.permission = askPerm({ alwaysRule: null });
+  w.routes["/api/cc/permissions/41/deny"] = { status: 409, body: { error: "stale" } };
+  const t = boot({ hash: "#/ch/5" }, w.routes);
+  await flush();
+  t.app.on.card("permit", 41, "always");
+  t.app.on.card("permit", 99, "allow");
+  t.app.on.card("permit", 41, "maybe");
+  assert.equal(t.log.filter((x) => x.startsWith("POST /api/cc/")).length, 0);
+  t.app.on.card("permit", 41, "deny");
+  await flush();
+  assert.deepEqual(t.log.filter((x) => x.startsWith("POST /api/cc/")), ["POST /api/cc/permissions/41/deny"]);
+  assert.equal(cardsOfT(t)[0]?.busy, false);
+  assert.equal(formOf(t).note, "この操作は古くなっています（もう答えられたか、時間切れです）");
+});
+
+test("n-run: 質問は選んで［答える］で answers 付きの POST（選びはこの画面の間だけ）。［やめる］は deny", async () => {
+  const w = cardWorld();
+  w.extra.permission = askPerm({
+    id: 42,
+    toolName: "AskUserQuestion",
+    requestHash: "h42",
+    question: { questions: [{ question: "いくつ？", header: "数", options: [{ label: "3" }, { label: "5" }], multiSelect: false }], answers: null },
+  });
+  const sink: Obj[] = [];
+  w.routes["/api/cc/permissions/42/answer"] = (_p: string, body: Obj) => (sink.push(body), { status: 200, body: { ok: true } });
+  const t = boot({ hash: "#/ch/5" }, w.routes);
+  await flush();
+  t.app.on.card("answer", 42);
+  assert.equal(sink.length, 0);
+  t.app.on.card("pick", 42, 0, "5", true);
+  assert.deepEqual([cardsOfT(t)[0]?.ready, cardsOfT(t)[0]?.questions[0].picked], [true, ["5"]]);
+  t.app.on.card("pickOther", 42, 0, true);
+  assert.equal(cardsOfT(t)[0]?.ready, false);
+  const draws = t.draws.length;
+  t.app.on.card("other", 42, 0, "4");
+  assert.equal(t.draws.length, draws + 1);
+  t.app.on.card("other", 42, 0, "4 つ");
+  assert.equal(t.draws.length, draws + 1);
+  t.app.on.card("answer", 42);
+  await flush();
+  assert.deepEqual(sink, [{ requestHash: "h42", answers: [{ other: "4 つ" }] }]);
+  assert.deepEqual(cardsOfT(t), []);
+  // ［やめる］
+  const u = cardWorld();
+  u.extra.permission = w.extra.permission;
+  u.routes["/api/cc/permissions/42/deny"] = { status: 200, body: { ok: true } };
+  const v = boot({ hash: "#/ch/5" }, u.routes);
+  await flush();
+  v.app.on.card("dismiss", 42);
+  await flush();
+  assert.deepEqual(v.http.calls.filter((c) => c.method === "POST" && c.path.startsWith("/api/cc/")).map((c) => [c.path, c.body]), [["/api/cc/permissions/42/deny", { requestHash: "h42" }]]);
+});
+
+test("n-run: 締めの確認は候補を選んで close/confirm（selected）。付け替えの提案は moves/<id>/<accept|keep>。止まったカードは押す物が無い", async () => {
+  const w = cardWorld();
+  w.extra.closeDraft = { summary: "直しました", tasks: [{ title: "a" }, { title: "b" }] };
+  w.extra.moveProposal = { id: 12, from: "General", to: "kakeibo", expiresAt: "2026-11-29T00:05:00.000Z" };
+  const sink: Obj[] = [];
+  w.routes["/api/sessions/5/close/confirm"] = (_p: string, body: Obj) => (sink.push(body), { status: 200, body: { registered: 1 } });
+  w.routes["/api/topics/moves/12/keep"] = { status: 409, body: { error: "stale" } };
+  const t = boot({ hash: "#/ch/5" }, w.routes);
+  await flush();
+  assert.deepEqual(cardsOfT(t).map((c) => c.key), ["close:5", "move:12"]);
+  t.app.on.card("close", "picked");
+  assert.equal(sink.length, 0);
+  t.app.on.card("task", 1, true);
+  t.app.on.card("task", 7, true);
+  assert.deepEqual(cardsOfT(t)[0]?.picked, [1]);
+  t.app.on.card("close", "picked");
+  await flush();
+  assert.deepEqual(sink, [{ selected: [1] }]);
+  assert.deepEqual(cardsOfT(t).map((c) => c.key), ["move:12"]);
+  t.app.on.card("move", "12", "keep");
+  await flush();
+  assert.deepEqual(t.log.filter((x) => x.includes("/moves/")), ["POST /api/topics/moves/12/keep"]);
+  assert.equal(formOf(t).note, "この確認はもう使えません");
+  assert.deepEqual(cardsOfT(t).map((c) => [c.key, c.busy]), [["move:12", false]]);
+  // 止まった: 失敗した返事が最後
+  const u = cardWorld();
+  u.db["5"]?.push(row(22, "agent", "処理に失敗しました。時間をおいてもう一度送ってください。", { outcome: "failed" }));
+  const v = boot({ hash: "#/ch/5" }, u.routes);
+  await flush();
+  assert.deepEqual(cardsOfT(v), [{ kind: "stop", key: "stop:22", reason: "止まりました", guide: "時間をおいてもう一度送ってください。" }]);
+});
+
+test("n-run: 保留の残りが出ている間は 1 秒ごとに描き直す（ほかのタブでは描かない）", async () => {
+  const w = cardWorld();
+  w.extra.permission = askPerm();
+  const t = boot({ hash: "#/ch/5" }, w.routes);
+  await flush();
+  assert.equal(ticks(t).length, 1);
+  t.clock.late(2000);
+  await t.clock.ring(ticks(t)[0]?.id ?? -1);
+  assert.equal(cardsOfT(t)[0]?.left, "残り 4 分 58 秒");
+  t.app.on.tab("tasks");
+  assert.equal(ticks(t).length, 0);
 });

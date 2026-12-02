@@ -87,6 +87,8 @@
   --live-mk: 10px;
   --live-bd: 2px;
   --live-bd-q: 1.5px;
+  /* 会話の中のカードの種類の印（点の大きさ） */
+  --card-mk: 7px;
   --w-pn: 30px;
   --w-read: 640px;
   --w-app: 640px;
