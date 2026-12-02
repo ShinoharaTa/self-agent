@@ -310,7 +310,20 @@ export function createHandler(deps: HandlerDeps): Handler {
    * 最後のターンが失敗で終わったセッションのチャンネルの、そのターンの依頼と失敗の返事の行の id（[もう一度送る]。プロセス内。次の依頼を入れたら消す）。
    * rowId は history が無い・書けなければ undefined
    */
-  const failedRequests = new Map<string, { request: TurnRequest; rowId: number | undefined }>();
+  const failedRequests = new Map<string, { request: TurnRequest; rowId: number | undefined; conversation: string }>();
+  /**
+   * 会話の印（SDK セッション・場所・/renew・/close の時刻）。失敗の時と送り直す時で違えば、/renew・/close・場所の付け替えがあったので送り直さない
+   * （history が無くても見分けられる）
+   */
+  const conversationOf = (channelId: string): string => {
+    const session = topicSessions.get(channelId);
+    return JSON.stringify([
+      sessions.get(channelId) ?? null,
+      topicSessions.projectDirOf?.(channelId)?.projectDir ?? null,
+      session?.renewedAt ?? null,
+      session?.closedAt ?? null,
+    ]);
+  };
   /** 積んだが、まだ始まっていない発言のターンの数（key は channelId。0 になったら消す） */
   const queued = new Map<string, number>();
   const unqueue = (channelId: string): void => {
@@ -530,7 +543,7 @@ export function createHandler(deps: HandlerDeps): Handler {
           components: [{ kind: "buttons", buttons: [resendTurnButton(channelId)] }],
           ...(request.replyToId === undefined ? {} : { replyToId: request.replyToId, pingReply: true }),
         });
-        failedRequests.set(channelId, { request, rowId: recordReply(FAILURE_REPLY) });
+        failedRequests.set(channelId, { request, rowId: recordReply(FAILURE_REPLY), conversation: conversationOf(channelId) });
         return;
       }
       await reply(request, FAILURE_REPLY);
@@ -679,7 +692,7 @@ export function createHandler(deps: HandlerDeps): Handler {
       // /renew・/close の要約のターンも同じキューに入る（実行中はどれも running）
       if (running.has(channelId) || queued.has(channelId) || queue.has(channelId)) return { result: "running" };
       // 失敗の返事の後に区切り（/renew・/close・場所の付け替え）や別の行が来ていれば、古い依頼は送り直さない（知らせの行は見ない）
-      if (!isLatestRow(channelId, failed.rowId)) return { result: "not_failed" };
+      if (failed.conversation !== conversationOf(channelId) || !isLatestRow(channelId, failed.rowId)) return { result: "not_failed" };
       // owner の行は submit で書き直す（Web の発言の行の id は持ち越さない）
       const { historyId: _, ...rest } = failed.request;
       const done = submit({ ...rest, at }).catch((error: unknown) => {

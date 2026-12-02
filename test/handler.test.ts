@@ -1504,6 +1504,37 @@ test("[もう一度送る]: 失敗の後に /renew の区切り・場所の付�
   assert.deepEqual(handler.resendTurn("guild-1", "topic-1", NOW), { result: "not_failed" });
 });
 
+test("[もう一度送る]: Web UI が無効（history なし）でも、失敗の後の /renew（SDK セッションを捨てて要約を残す）・場所の付け替え（場所を替えて SDK セッションを捨てる）の後は not_failed", async (t) => {
+  const cases: Array<{ label: string; change?: (env: ReturnType<typeof setup>) => void; result: string }> = [
+    { label: "そのまま", result: "accepted" },
+    {
+      label: "/renew",
+      change: ({ topicSessions, sessions }) => {
+        topicSessions.setRenewed("topic-1", "要約");
+        sessions.delete("topic-1");
+      },
+      result: "not_failed",
+    },
+    {
+      label: "場所の付け替え",
+      change: ({ topicSessions, sessions }) => {
+        topicSessions.setProject("topic-1", "/work/other", "default");
+        sessions.delete("topic-1");
+      },
+      result: "not_failed",
+    },
+  ];
+  for (const c of cases) {
+    const env = setup(t, [{ ...CRASH, sessionId: "session-x", sessionRecorded: true }, okResult("session-x", "できました")]);
+    env.topicSessions.create(TOPIC);
+    await env.handle(message({ channelId: "topic-1" }));
+    c.change?.(env);
+    const resent = env.handler.resendTurn("guild-1", "topic-1", NOW);
+    assert.equal(resent.result, c.result, c.label);
+    if (resent.result === "accepted") await resent.done;
+  }
+});
+
 test("[もう一度送る]: 最後が失敗でない（成功・手順の上限・中断・失敗の後の発言）・#inbox・知らないチャンネルのときは not_failed", async (t) => {
   const cases: Array<{ label: string; result: RunResult }> = [
     { label: "成功", result: okResult("session-a", "できました") },
