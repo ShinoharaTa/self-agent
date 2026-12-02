@@ -1,10 +1,25 @@
 // 話題の一覧（docs/plan/web-ui-v3.md §3〜§5・§11 の M1）。セッション・プロジェクトのセッション・Claude Code のセッションを 1 つの形（Topic）にし、
 // 群（プロジェクト・General・ほかの場所）と「あなたの番」を数える純関数（DB・時計・fs を触らない）。集めるのは web/routes/topics.ts
 import type { TopicListRow } from "../agent/tools.ts";
+import type { CcQuestion } from "../cc/questions.ts";
+import type { CcPermissionRow } from "../store/cc-permissions.ts";
 import type { HistoryKind, HistoryOutcome } from "../store/history.ts";
 import type { CloseDraft } from "../store/topic-sessions.ts";
-import type { permissionJson } from "../web/routes/cc.ts";
 import { formatWallClock } from "./recurrence.ts";
+
+/**
+ * 許可の要求の 1 件（web/routes/cc.ts の permissionJson が返す形。会話のカード・/api/cc/permissions・turn.permission で同じ）。
+ * alwaysRule は常に許可のルールを「、」でつないだ物、question は質問（AskUserQuestion）なら問と選択肢と答え、それ以外は null
+ */
+export type PermissionJson = Pick<
+  CcPermissionRow,
+  "id" | "sessionId" | "state" | "via" | "toolName" | "summary" | "requestHash" | "permissionMode" | "createdAt" | "resolvedAt"
+> & {
+  alwaysRule: string | null;
+  alwaysNote: string | null;
+  expiresAt: string | null;
+  question: { questions: CcQuestion[]; answers: CcPermissionRow["answers"] } | null;
+};
 
 /** max_turns・failed は上限・失敗で止まった話題（state が active のときだけ。topicOf が作る） */
 export type TopicTurnKind = "permission" | "question" | "waiting" | "confirm" | "max_turns" | "failed";
@@ -23,7 +38,7 @@ export type TopicTurn = {
    * moveProposal: 右腕の場所を変える確認（kind confirm。/turns の channel.moveProposal と同じ）
    * Claude Code の起動・送る確認と、waiting・max_turns・failed には付けない
    */
-  permission?: ReturnType<typeof permissionJson>;
+  permission?: PermissionJson;
   closeDraft?: CloseDraft;
   moveProposal?: { id: number; from: string; to: string; expiresAt: string };
 };
