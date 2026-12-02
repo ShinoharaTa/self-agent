@@ -26,6 +26,8 @@ const T0 = Date.parse("2026-11-29T00:00:00.000Z");
 /** 決めていない道の応答（status は成功。ほかは 404） */
 function defaults(path: string): Reply {
   if (path === "/api/status") return { status: 200, body: { stopping: false, github: { enabled: false } } };
+  // 実行中のターンは無い（§4.6 の N1c から会話のタブで読む）
+  if (path === "/api/running") return { status: 200, body: { turns: [] } };
   return { status: 404, body: { error: "not_found" } };
 }
 

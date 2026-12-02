@@ -994,7 +994,7 @@ test("web n-shell: アイコンの id の表と n-icons.svg の symbol が同じ
   const ids = [...svg.matchAll(/<symbol id="([^"]+)"/g)].map((m) => m[1] ?? "");
   assert.deepEqual([...ids].sort(), [...ICON_NAMES].sort());
   assert.equal(new Set(ids).size, ids.length, "同じ id が 2 つ");
-  assert.deepEqual([...ICON_NAMES], ["conv", "list", "next", "task", "bell", "back", "check", "send"]);
+  assert.deepEqual([...ICON_NAMES], ["conv", "list", "next", "task", "bell", "back", "check", "send", "down"]);
   // 中身: symbol は 24 の格子で、色と太さを書かない。script・on…=・外を指す href が無い
   assert.equal(svg.match(/<symbol\b/g)?.length, ids.length);
   for (const m of svg.matchAll(/<symbol\b[^>]*>/g)) assert.match(m[0], /^<symbol id="[a-z]+" viewBox="0 0 24 24">$/, m[0]);

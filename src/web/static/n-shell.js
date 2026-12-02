@@ -18,9 +18,10 @@ const ROOT = { plain: { class: "n-shell" }, typing: { class: "n-shell n-shell-ty
 
 /**
  * route は今の経路、base はその下に在るタブの経路（n-route.js の baseOf）、leaving は押して入る画面の出の最中、band は帯の字か null、
- * gate が真ならつなぎ直しの面だけ、pref = { theme, color }、badges はタブの印（N0b は null）、talk は会話の面の形（n-talk.js の talkView に配線が below・compose を足した物。会話のタブの時だけ使う）。
+ * gate が真ならつなぎ直しの面だけ、pref = { theme, color }、badges はタブの印（N0b は null）、talk は会話の面の形（n-talk.js の talkView に配線が below・compose・live・tail を足した物。会話のタブの時だけ使う）。
  * typing が真なら打っている間（§4.6 の N1b-3。タッチが主の端末で入力欄に焦点が在る間）で、下のタブを描かない。
- * on = { tab(id), look(), back(), gone(), theme(id), color(id), reopen(), open(id), hand(), older(), end(), scroll(box), input(id, text), send(id), key(id, k) → boolean, focus(), blur() }
+ * on = { tab(id), look(), back(), gone(), theme(id), color(id), reopen(), open(id), hand(), older(), end(), scroll(box), input(id, text), send(id), key(id, k) → boolean, focus(), blur(),
+ * live(), goLive(id), stop(id), cont(id) }（最後の 4 つは §4.6 の N1c）
  */
 export function Shell({ route, base, leaving, band, gate, pref, badges, talk, typing, on }) {
   const h = on || {};
@@ -43,6 +44,10 @@ export function Shell({ route, base, leaving, band, gate, pref, badges, talk, ty
     key: (id, k) => typeof h.key === "function" && h.key(id, k) === true,
     focus: () => call("focus"),
     blur: () => call("blur"),
+    live: () => call("live"),
+    goLive: (id) => call("goLive", id),
+    stop: (id) => call("stop", id),
+    cont: (id) => call("cont", id),
   };
   const hide = typing === true;
   const body = pushed && route.name === "look"

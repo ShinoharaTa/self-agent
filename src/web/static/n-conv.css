@@ -318,3 +318,216 @@
 .n-conv-new:active {
   transform: scale(.97);
 }
+
+/* ===== 動いている（§4.6 の N1c）。--live は印（輪）だけに使い、字の色には使わない ===== */
+
+/* 印: 動いている = 明滅する輪、順番待ち = 点線の輪 */
+.n-live-mk {
+  flex: none;
+  width: var(--live-mk);
+  height: var(--live-mk);
+  border: var(--live-bd) solid var(--live);
+  border-radius: 50%;
+}
+
+.n-live-mk-wait {
+  border: var(--live-bd-q) dashed var(--mute);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .n-live-mk:not(.n-live-mk-wait) {
+    animation: n-live-pulse var(--live-pulse) ease-in-out infinite;
+  }
+}
+
+@keyframes n-live-pulse {
+  50% {
+    opacity: .35;
+  }
+}
+
+/* 頭の「動いている N · 待ち N」（題の右。押すと一覧） */
+.n-live-tog {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s1);
+  min-height: var(--hit);
+  margin-inline-end: calc(var(--s2) * -1);
+  padding: 0 var(--s2);
+  border-radius: var(--r1);
+  font-size: var(--t-s);
+  color: var(--mute);
+  white-space: nowrap;
+  transition: background-color var(--d-fast);
+}
+
+.n-live-tog > .n-live-mk {
+  margin-inline-end: var(--s1);
+}
+
+.n-live-tog b {
+  font-weight: 700;
+  font-size: var(--t-m);
+  color: var(--ink);
+}
+
+.n-live-tog:active {
+  background: var(--surface-2);
+}
+
+.n-live-tog .n-ic {
+  transition: transform var(--d-mid) var(--eo);
+}
+
+/* 開いている間は矢印を上下に返す */
+.n-live-tog[aria-expanded="true"] .n-ic {
+  transform: scaleY(-1);
+}
+
+/* 頭の下の一覧 */
+.n-live-list {
+  flex: none;
+  padding: var(--s1) var(--gr) var(--s2) var(--gl);
+  box-shadow: var(--rule-bottom);
+  animation: n-live-in var(--d-mid) var(--eo);
+}
+
+@keyframes n-live-in {
+  from {
+    opacity: 0;
+  }
+}
+
+.n-live-rows {
+  max-width: var(--w-read);
+  margin: 0 auto;
+  padding: 0;
+  list-style: none;
+}
+
+.n-live-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s1);
+}
+
+/* 行: 印 | 題 · 経過 / いま · 手順の数（印は 2 段を跨ぐ） */
+.n-live-go {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: var(--live-mk) minmax(0, 1fr) auto;
+  column-gap: var(--s3);
+  align-items: center;
+  min-height: var(--hit);
+  padding: var(--s1) 0;
+  border-radius: var(--r1);
+  text-align: start;
+  font-size: var(--t-s);
+  line-height: 1.4;
+  color: var(--mute);
+  transition: background-color var(--d-fast);
+}
+
+.n-live-go:active {
+  background: var(--surface-2);
+}
+
+.n-live-go > .n-live-mk {
+  grid-row: span 2;
+}
+
+.n-live-t {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.n-live-go > .n-live-now {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.n-live-r {
+  text-align: end;
+  white-space: nowrap;
+}
+
+/* ［止める］（墨の字。押している間は弱い字） */
+.n-live-stop {
+  flex: none;
+  min-height: var(--hit);
+  padding: 0 var(--s3);
+  border-radius: var(--r1);
+  background: var(--surface-2);
+  font-size: var(--t-s);
+  color: var(--ink);
+  white-space: nowrap;
+  transition: background-color var(--d-fast), transform var(--d-fast) var(--eo);
+}
+
+.n-live-stop:active {
+  transform: scale(.97);
+  background: var(--surface-3);
+}
+
+.n-live-stop:disabled {
+  transform: none;
+  background: var(--surface-2);
+  color: var(--mute);
+  cursor: default;
+}
+
+/* 会話の尾（行の後ろ。行との間は .n-conv の gap） */
+.n-live-tail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+}
+
+.n-live-line,
+.n-live-wait {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-height: var(--hit);
+  margin: 0;
+  font-size: var(--t-s);
+  color: var(--mute);
+}
+
+/* いま は 1 行で省き、経過と手順の数は省かない */
+.n-live-tx {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  gap: var(--s1);
+  margin: 0;
+  white-space: nowrap;
+}
+
+.n-live-tx > .n-live-now {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.n-live-meta {
+  flex: none;
+}
+
+.n-live-cont {
+  display: flex;
+}
+
+.n-live-cont > .n-conv-btn:disabled {
+  transform: none;
+  color: var(--mute);
+  cursor: default;
+}

@@ -483,10 +483,10 @@ test("n-run: 購読者（描き直し）が投げても読み直しは止まら�
   assert.equal(t.http.gets("/api/status"), 3);
 });
 
-test("n-run: 画面の語が無く、読むのは 帯・計算・設定・経路・送る・会話の面の形・時刻 の 7 つだけ", () => {
+test("n-run: 画面の語が無く、読むのは 帯・計算・動いている・設定・経路・送る・会話の面の形・時刻 の 8 つだけ", () => {
   const src = read("n-run.js");
   const js = stripJsComments(src);
-  assert.deepEqual([...js.matchAll(/\bfrom\s*(["'])([^"']+)\1/g)].map((m) => m[2]), ["./n-band.js", "./n-calc.js", "./n-pref.js", "./n-route.js", "./n-send.js", "./n-talk.js", "./n-time.js"]);
+  assert.deepEqual([...js.matchAll(/\bfrom\s*(["'])([^"']+)\1/g)].map((m) => m[2]), ["./n-band.js", "./n-calc.js", "./n-live.js", "./n-pref.js", "./n-route.js", "./n-send.js", "./n-talk.js", "./n-time.js"]);
   assert.doesNotMatch(js, /\bimport\s*\(/);
   assert.doesNotMatch(js, /\b(document|window|globalThis|location|history|localStorage|sessionStorage|navigator|matchMedia|fetch|setTimeout|setInterval|requestAnimationFrame|Date)\b/);
   // 頭の階層は コメント・import・export・const・function だけ（読み込んだだけで何も起きない）
@@ -3085,4 +3085,175 @@ test("n-run: 会話が出ていない時（起動の直後・ほかのタブ・�
   f.page.touching = false;
   app.viewport();
   assert.deepEqual(f.log, ["fit 844 0 false", "pin", "fit 500 0 true", "pin", "fit null"]);
+});
+
+// ===== 動いている（§4.6 の N1c）: 実行中のターン・［止める］・順番待ち・［続ける］・頭の行と一覧（ID・本文は作り物） =====
+const { LIVE_TICK_MS } = (await load("n-run.js")) as { LIVE_TICK_MS: number };
+/** 実行中のターンの作り物（live.list を書き換えると次の読みに出る） */
+function liveWorld() {
+  const w = talkWorld();
+  const live = { list: [] as Obj[] };
+  w.routes["/api/running"] = () => ({ status: 200, body: { turns: live.list.map((r) => ({ ...r })) } });
+  return { ...w, live };
+}
+const liveRun = (channelId: string, o: Obj = {}): Obj => ({ guildId: "1", channelId, turnSeq: 4, startedAt: "2026-11-29T00:00:00.000Z", toolCalls: 3, label: "Bash npm test", steps: ["Read a.ts", "Bash npm test"], source: "web", abortable: true, elapsedMs: 5000, ...o });
+/** 最後に描いた面の木で、class が cls の要素 */
+const liveEls = (t: { last(): Obj }, cls: string): El[] => find(shellOf(t.last()), cls);
+/** 生きている経過の予約 */
+const ticks = (t: { clock: { app: { sets: Array<{ id: number; ms: number }> }; pending(id: number): boolean } }) => t.clock.app.sets.filter((j) => j.ms === LIVE_TICK_MS && t.clock.pending(j.id));
+
+test("n-run: 会話のタブで会話が決まっている間は running も読み、動いている間は 1 秒ごとに経過が進む（ほかのタブ・終わった後は進めない）", async () => {
+  const w = liveWorld();
+  w.live.list = [liveRun("5")];
+  const t = boot({ hash: "#/ch/5" }, w.routes);
+  await flush();
+  assert.equal(t.http.gets("/api/running"), 1);
+  assert.deepEqual(t.last().talk.tail, { run: { now: "Bash npm test", elapsed: "0:05", steps: 3, stop: { busy: false } }, wait: null, cont: null });
+  // 予約は 1 つだけ。鳴ると、読まなくても描き直して受け取った後の時間を足す
+  assert.equal(ticks(t).length, 1);
+  t.clock.late(2000);
+  const draws = t.draws.length;
+  await t.clock.ring(ticks(t)[0]?.id ?? -1);
+  assert.ok(t.draws.length > draws);
+  assert.equal(t.last().talk.tail.run.elapsed, "0:07");
+  assert.equal(ticks(t).length, 1);
+  // ほかのタブでは描き直さない（予約を消す）
+  t.app.on.tab("tasks");
+  assert.equal(ticks(t).length, 0);
+  t.app.on.tab("talk");
+  await flush();
+  assert.equal(ticks(t).length, 1);
+  // 終わった: 尾の行が消え、予約も消える
+  w.live.list = [];
+  await t.clock.advance(POLL.RUNNING_OPEN);
+  assert.equal(t.last().talk.tail, null);
+  assert.equal(ticks(t).length, 0);
+});
+
+test("n-run: ［止める］で abort の POST が出て、そのターンが消えるまで「止めています」で押せない（2 回目は送らない）", async () => {
+  const w = liveWorld();
+  w.live.list = [liveRun("5")];
+  const h = held();
+  w.routes["/api/channels/5/turns/4/abort"] = h.route;
+  const t = boot({ hash: "#/ch/5" }, w.routes);
+  await flush();
+  const stop = liveEls(t, "n-live-stop")[0];
+  assert.deepEqual([textOf(stop as El), stop?.props.disabled], ["止める", false]);
+  (stop?.props.onClick as () => void)();
+  t.app.on.stop("5");
+  assert.equal(t.log.filter((x) => x === "POST /api/channels/5/turns/4/abort").length, 1);
+  assert.deepEqual([textOf(liveEls(t, "n-live-stop")[0] as El), liveEls(t, "n-live-stop")[0]?.props.disabled], ["止めています", true]);
+  // 通った後も、ターンが消えるまでは押せない
+  await h.release({ status: 200, body: { aborted: true } });
+  assert.equal(liveEls(t, "n-live-stop")[0]?.props.disabled, true);
+  t.app.on.stop("5");
+  assert.equal(h.waiting, 0);
+  // ターンが消えた
+  w.live.list = [];
+  await t.clock.advance(POLL.RUNNING_OPEN);
+  assert.equal(liveEls(t, "n-live-stop").length, 0);
+  // 次のターンはまた止められる
+  w.live.list = [liveRun("5", { turnSeq: 5 })];
+  await t.clock.advance(POLL.RUNNING_IDLE);
+  assert.equal(liveEls(t, "n-live-stop")[0]?.props.disabled, false);
+});
+
+test("n-run: ［止める］が通らなかったら押せる形に戻し、入力欄の上に理由を 1 行（打つと消える）", async () => {
+  const w = liveWorld();
+  w.live.list = [liveRun("5")];
+  w.routes["/api/channels/5/turns/4/abort"] = { status: 409, body: { error: "stale" } };
+  const t = boot({ hash: "#/ch/5" }, w.routes);
+  await flush();
+  t.app.on.stop("5");
+  await flush();
+  assert.equal(liveEls(t, "n-live-stop")[0]?.props.disabled, false);
+  assert.equal(formOf(t).note, "この操作は古くなっています");
+  t.app.on.input("5", "あ");
+  assert.equal(formOf(t).note, null);
+  // 止められないターン・動いていない会話では何もしない
+  w.live.list = [liveRun("5", { abortable: false })];
+  await t.clock.advance(POLL.RUNNING_OPEN);
+  const posts = t.log.filter((x) => x.endsWith("/abort")).length;
+  t.app.on.stop("5");
+  t.app.on.stop("7");
+  assert.equal(t.log.filter((x) => x.endsWith("/abort")).length, posts);
+});
+
+test("n-run: 順番待ちの会話に文が出る（一覧の queued。動き出したら動いている行に替わる）", async () => {
+  const w = liveWorld();
+  const body = topicsBody();
+  body.topics[1].queued = true;
+  w.routes["/api/topics"] = { status: 200, body };
+  const t = boot({ hash: "#/ch/7" }, w.routes);
+  await flush();
+  assert.deepEqual(t.last().talk.tail, { run: null, wait: "順番待ち。前の話題が終わると始まります。", cont: null });
+  w.live.list = [liveRun("7")];
+  await t.clock.advance(POLL.RUNNING_IDLE);
+  assert.equal(t.last().talk.tail.wait, null);
+  assert.equal(t.last().talk.tail.run.now, "Bash npm test");
+});
+
+test("n-run: ［続ける］は手順の上限で止まった最後の返事にだけ出て、押すと continue の POST。返るまで押せず、受け付けたら消える", async () => {
+  const w = liveWorld();
+  w.db["5"]?.push(row(22, "agent", "ここまで進めました。", { outcome: "max_turns", steps: ["Read a.ts"], toolCalls: 1, durationMs: 1000 }));
+  const h = held();
+  w.routes["/api/channels/5/continue"] = h.route;
+  const t = boot({ hash: "#/ch/5" }, w.routes);
+  await flush();
+  assert.deepEqual(t.last().talk.tail.cont, { key: 22, busy: false });
+  const btn = find(liveEls(t, "n-live-cont")[0] as El, "n-conv-btn")[0];
+  (btn?.props.onClick as () => void)();
+  t.app.on.cont("5");
+  assert.equal(t.log.filter((x) => x === "POST /api/channels/5/continue").length, 1);
+  assert.deepEqual(t.last().talk.tail.cont, { key: 22, busy: true });
+  await h.release({ status: 202, body: { accepted: true } });
+  assert.equal(t.last().talk.tail, null);
+  // 通らなかった時は出したまま、理由を 1 行
+  const u = liveWorld();
+  u.db["5"]?.push(row(22, "agent", "ここまで進めました。", { outcome: "max_turns" }));
+  u.routes["/api/channels/5/continue"] = { status: 409, body: { error: "running" } };
+  const v = boot({ hash: "#/ch/5" }, u.routes);
+  await flush();
+  v.app.on.cont("5");
+  await flush();
+  assert.deepEqual(v.last().talk.tail.cont, { key: 22, busy: false });
+  assert.equal(formOf(v).note, "実行中のターンがあります");
+  // 開いていない会話には送らない
+  v.app.on.cont("7");
+  assert.equal(v.log.filter((x) => x.endsWith("/continue")).length, 1);
+});
+
+test("n-run: 頭の「動いている N · 待ち N」を押すと一覧が開き、行を押すと閉じてその会話へ（履歴に積む）。無くなったら閉じる", async () => {
+  const w = liveWorld();
+  const body = topicsBody();
+  body.topics[1].queued = true;
+  w.routes["/api/topics"] = { status: 200, body };
+  w.live.list = [liveRun("5")];
+  const t = boot({ hash: "#/ch/5" }, w.routes);
+  await flush();
+  assert.deepEqual([t.last().talk.live.run, t.last().talk.live.wait, t.last().talk.live.open], [1, 1, false]);
+  t.app.on.live();
+  assert.equal(t.last().talk.live.open, true);
+  assert.deepEqual(t.last().talk.live.rows.map((r: Obj) => `${r.kind} ${r.id} ${r.title}`), ["run 5 月ごとの集計", "wait 7 庭の水やり"]);
+  t.app.on.goLive("7");
+  await flush();
+  assert.equal(t.last().talk.live.open, false);
+  assert.deepEqual(t.last().route, tab("talk", "7"));
+  assert.equal(t.nav.pushes.at(-1)?.hash, "#/ch/7");
+  // 今の会話の行を押した時は閉じるだけ
+  t.app.on.live();
+  const pushes = t.nav.pushes.length;
+  t.app.on.goLive("7");
+  assert.equal(t.last().talk.live.open, false);
+  assert.equal(t.nav.pushes.length, pushes);
+  // 動いている・待ちが無くなると頭の行ごと消え、開いていた一覧も閉じる（また出ても閉じたまま）
+  t.app.on.live();
+  w.live.list = [];
+  body.topics[1].queued = false;
+  t.store.refresh("topics");
+  await t.clock.advance(POLL.RUNNING_IDLE);
+  assert.equal(t.last().talk.live, null);
+  w.live.list = [liveRun("5")];
+  await t.clock.advance(POLL.RUNNING_IDLE);
+  assert.equal(t.last().talk.live.open, false);
 });
