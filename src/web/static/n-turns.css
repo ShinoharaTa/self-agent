@@ -1,0 +1,204 @@
+/* 新しい入口のあなたの番のタブ（n-turns.js。docs/plan/web-ui-home.md §4.6 の N3a）。形は案 D の番の板（大きい数字・カード。一番上の 1 枚だけ強い色）と、
+   下の「返事が来ている」の節（タスクのタブ（n-tasks.css）の札と同じ形）。数と色は n-tokens.css のトークンだけ */
+.n-turns {
+  display: flex;
+  flex-direction: column;
+}
+
+/* 頭の大きい数字 */
+.n-turn-hero {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--s3);
+  margin: 0 0 var(--s3);
+}
+
+.n-turn-n {
+  font-size: var(--t-hero);
+  font-weight: 800;
+  line-height: .8;
+}
+
+.n-turn-hw {
+  font-size: var(--t-s);
+  color: var(--mute);
+}
+
+.n-turn-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* カード: 上から 種類 · 場所 · 待ち始め、題、要約、［開く］ */
+.n-turn {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  min-width: 0;
+  padding: var(--s4);
+  border-radius: var(--r3);
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.n-turn-strong {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.n-turn-h {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  margin: 0;
+  font-size: var(--t-s);
+  color: var(--mute);
+  white-space: nowrap;
+}
+
+.n-turn-hs {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+
+/* 種類の語の前に丸（番は --accent、止まった番は --stop） */
+.n-turn-kd {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  color: var(--ink);
+}
+
+.n-turn-kd::before {
+  content: "";
+  flex: none;
+  width: var(--card-mk);
+  height: var(--card-mk);
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.n-turn-stop::before {
+  background: var(--stop);
+}
+
+.n-turn-t {
+  margin: 0;
+  font-size: var(--t-s);
+  color: var(--mute);
+  overflow-wrap: anywhere;
+}
+
+.n-turn-q {
+  margin: 0;
+  font-size: var(--t-l);
+  font-weight: 700;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.n-turn-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+  margin-top: var(--s1);
+}
+
+/* ［開く］は塗り（地の上は墨、強いカードの上は --on-accent） */
+.n-turn-open,
+.n-turn-open:active {
+  display: inline-flex;
+  align-items: center;
+  background: var(--ink);
+  color: var(--ground);
+  text-decoration: none;
+}
+
+.n-turn-strong .n-turn-h,
+.n-turn-strong .n-turn-kd,
+.n-turn-strong .n-turn-t {
+  color: var(--on-accent-3);
+}
+
+.n-turn-strong .n-turn-kd::before {
+  background: var(--on-accent);
+}
+
+.n-turn-strong .n-turn-stop::before {
+  background: var(--stop);
+}
+
+.n-turn-strong .n-turn-open,
+.n-turn-strong .n-turn-open:active {
+  background: var(--on-accent);
+  color: var(--accent);
+}
+
+/* 返事が来ている: 行の全体が開く口。題の前に墨の丸（未読） */
+.n-turn-list + .n-replies {
+  margin-top: var(--s5);
+}
+
+.n-reply {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s0);
+  width: 100%;
+  min-height: var(--hit);
+  padding: var(--s3) var(--s4);
+  border-radius: var(--r2);
+  background: var(--surface);
+  color: var(--ink);
+  text-align: left;
+  text-decoration: none;
+  transition: background-color var(--d-fast), transform var(--d-fast) var(--eo);
+}
+
+.n-reply:active {
+  transform: scale(.99);
+  background: var(--surface-2);
+}
+
+.n-reply-t {
+  font-size: var(--t-m);
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.n-reply-t::before {
+  content: "";
+  display: inline-block;
+  width: var(--s2);
+  height: var(--s2);
+  margin-right: var(--s2);
+  border-radius: 50%;
+  background: var(--ink);
+  vertical-align: middle;
+}
+
+.n-reply-h {
+  font-size: var(--t-xs);
+  color: var(--mute);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .n-turn-open:hover:not(:disabled) {
+    background: var(--ink);
+  }
+
+  .n-turn-strong .n-turn-open:hover:not(:disabled) {
+    background: var(--on-accent);
+  }
+
+  .n-reply:hover {
+    background: var(--surface-2);
+  }
+}

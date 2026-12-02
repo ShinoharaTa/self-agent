@@ -490,15 +490,13 @@ test("web n-shell: 押して入る画面が出ている間、下の面とタブ�
   assert.equal(main.props.inert, false);
   assert.equal(find(root, "n-tabs")[0]?.props.inert, false);
   assert.deepEqual(byType(root, "section").filter((s) => s.props.role === "dialog"), []);
-  // 面の題は下のタブの名前、中身は仮の面
+  // 面の題は下のタブの名前、中身はその面（あなたの番。§4.6 の N3a で仮の面のタブは無くなった）
   assert.equal(textOf(find(main, "n-view-title")), "あなたの番");
   assert.deepEqual(find(root, "n-tab").map((b) => b.props["aria-current"] ?? null), [null, null, "page", null, null]);
-  assert.equal(textOf(find(main, "n-soon-text")), "この画面は準備中です。");
-  assert.deepEqual(find(main, "n-soon-link").map((a) => [a.type, a.props.href, textOf(a)]), [["a", "/", "今までの画面を開く"]]);
-  assert.deepEqual(find(main, "n-soon-btn").map((b) => [b.type, b.props.type, textOf(b)]), [["button", "button", "設定"]]);
-  press(find(main, "n-soon-btn")[0]);
+  assert.equal(find(main, "n-turns").length, 1);
+  assert.deepEqual(find(main, "n-soon"), []);
   press(find(root, "n-tab")[1]);
-  assert.deepEqual(plain.calls, ["look", "tab topics"]);
+  assert.deepEqual(plain.calls, ["tab topics"]);
   // 仮の面の手が無くても投げない
   press(find(expand(Soon({})), "n-soon-btn")[0]);
   // 帯が無ければ出さない
@@ -851,7 +849,7 @@ test("n-conv: 「↓ 新しい返事」は below の時だけ箱の後ろに出�
   press(find(bare, "n-view-body")[0], "onScroll", {});
 });
 
-test("n-shell: 会話のタブは会話の面、話題のタブは話題の面、タスクのタブはタスクの面、通知のタブは通知の面、あなたの番は準備中のまま", () => {
+test("n-shell: 会話のタブは会話の面、話題のタブは話題の面、タスクのタブはタスクの面、通知のタブは通知の面、あなたの番のタブはあなたの番の面", () => {
   const talk = ready({ rows: [{ key: 1, kind: "ai", blocks: [], end: null, refs: [{ id: "7", title: "庭", meta: "" }] }] });
   const s = shellOf({ talk });
   const main = find(s.tree, "n-main")[0] as El;
@@ -892,12 +890,14 @@ test("n-shell: 会話のタブは会話の面、話題のタブは話題の面�
   assert.deepEqual(find(nm, "n-soon"), []);
   assert.equal(textOf(find(nm, "n-view-title")), "通知");
   assert.equal(textOf(find(nm, "n-tasks-msg")), "読み込み中");
-  // あなたの番のタブは talk を渡しても準備中のまま
-  for (const id of MAIN.filter((x) => x !== "talk" && x !== "tasks" && x !== "notices" && x !== "topics")) {
-    const m = find(shellOf({ route: tab(id), base: tab(id), talk }).tree, "n-main");
-    assert.deepEqual(find(m, "n-conv"), [], id);
-    assert.equal(find(m, "n-soon").length, 1, id);
-  }
+  // あなたの番のタブはあなたの番の面（turn が無ければ読み込み中。§4.6 の N3a）
+  const um = find(shellOf({ route: tab("turn"), base: tab("turn"), talk }).tree, "n-main");
+  assert.deepEqual(find(um, "n-conv"), []);
+  assert.deepEqual(find(um, "n-soon"), []);
+  assert.equal(textOf(find(um, "n-view-title")), "あなたの番");
+  assert.equal(textOf(find(um, "n-tasks-msg")), "読み込み中");
+  // 準備中のタブは残っていない（どのタブも面を持つ）
+  for (const id of MAIN) assert.deepEqual(find(shellOf({ route: tab(id), base: tab(id), talk }).tree, "n-soon"), [], id);
   // 設定が重なっていても、下の会話の面はそのまま（inert）
   const lookMain = find(one(shellOf({ route: push("look"), base: tab("talk"), talk }).tree as unknown), "n-main")[0] as El;
   assert.equal(find(lookMain, "n-conv").length, 1);
