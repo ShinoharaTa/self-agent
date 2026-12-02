@@ -1,0 +1,310 @@
+/* 新しい入口の会話の中のカード（n-card.js。docs/plan/web-ui-home.md §4.6 の N1d）。数と色は n-tokens.css のトークンだけ。
+   一番上の答えるカードだけ強い色（.n-card-strong。地 = --accent、字 = --on-accent）。--stop は止まったカードの印だけに使い、字の色には使わない */
+.n-cards {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  min-width: 0;
+}
+
+.n-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  min-width: 0;
+  padding: var(--s4);
+  border-radius: var(--r3);
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.n-card-strong {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+/* 頭の行: 種類（印つき）· あなたの番、右に残り時間か「Discord でも選べます」 */
+.n-card-h {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s1) var(--s2);
+  margin: 0;
+  font-size: var(--t-s);
+  color: var(--mute);
+}
+
+.n-card-kd {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  color: var(--ink);
+}
+
+.n-card-kd::before {
+  content: "";
+  flex: none;
+  width: var(--card-mk);
+  height: var(--card-mk);
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.n-card-kd-stop::before {
+  background: var(--stop);
+}
+
+.n-card-side {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.n-card-side[data-urgent="true"] {
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.n-card-strong .n-card-h,
+.n-card-strong .n-card-kd,
+.n-card-strong .n-card-sub,
+.n-card-strong .n-card-note,
+.n-card-strong .n-card-lg,
+.n-card-strong .n-card-od,
+.n-card-strong .n-card-dt {
+  color: var(--on-accent-3);
+}
+
+.n-card-strong .n-card-kd::before {
+  background: var(--on-accent);
+}
+
+.n-card-strong .n-card-side[data-urgent="true"] {
+  color: var(--on-accent);
+}
+
+/* 問い（1 行の大きい字） */
+.n-card-q {
+  margin: 0;
+  font-size: var(--t-l);
+  font-weight: 700;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.n-card-mono {
+  font-family: var(--f-mono);
+}
+
+.n-card-q > .n-card-mono {
+  font-weight: 700;
+}
+
+.n-card-sub,
+.n-card-note {
+  margin: 0;
+  font-size: var(--t-s);
+  line-height: 1.6;
+  color: var(--mute);
+  overflow-wrap: anywhere;
+}
+
+.n-card-note {
+  font-size: var(--t-xs);
+}
+
+/* 許可の中身・締めの要約（面の上の一段濃い面。折り返して横にはみ出さない） */
+.n-card-code,
+.n-card-sum {
+  margin: 0;
+  padding: var(--s2) var(--s3);
+  border-radius: var(--r1);
+  background: var(--surface-2);
+  font-size: var(--t-s);
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.n-card-code {
+  font-family: var(--f-mono);
+}
+
+.n-card-strong .n-card-code,
+.n-card-strong .n-card-sum {
+  background: var(--on-accent-2);
+  color: var(--on-accent);
+}
+
+/* 問ごとの組と、候補の組（枠を消す） */
+.n-card-set {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.n-card-lg {
+  padding: 0;
+  margin-bottom: var(--s1);
+  font-size: var(--t-s);
+  color: var(--mute);
+}
+
+/* 選択肢の行（label が包む。当たりは行ごと） */
+.n-card-opt {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s3);
+  min-height: var(--hit);
+  padding: var(--s2) var(--s3);
+  border-radius: var(--r1);
+  background: var(--surface-2);
+  cursor: pointer;
+}
+
+.n-card-strong .n-card-opt {
+  background: var(--on-accent-2);
+}
+
+.n-card-in {
+  flex: none;
+  width: var(--i-s);
+  height: var(--i-s);
+  margin: var(--s0) 0 0;
+  accent-color: var(--accent);
+}
+
+/* 強い色の地は暗でも明るいので、印の中を明るいまま描く（暗の既定だと黒い丸になる） */
+.n-card-strong .n-card-in {
+  accent-color: var(--on-accent);
+  color-scheme: light;
+}
+
+.n-card-ot {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s0);
+  min-width: 0;
+}
+
+.n-card-ol {
+  font-size: var(--t-b);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.n-card-od {
+  font-size: var(--t-s);
+  color: var(--mute);
+  overflow-wrap: anywhere;
+}
+
+/* 「その他」の欄（16px で、iOS が寄せて広げない） */
+.n-card-other {
+  width: 100%;
+  min-height: var(--hit);
+  padding: var(--s2) var(--s3);
+  border: 0;
+  border-radius: var(--r1);
+  background: var(--surface-2);
+  color: inherit;
+  font: inherit;
+  font-size: var(--t-b);
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.n-card-strong .n-card-other {
+  background: var(--on-accent-2);
+}
+
+.n-card-set:disabled .n-card-opt {
+  cursor: default;
+}
+
+/* 付け替えの 2 行（今の場所・替える先） */
+.n-card-dl {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  margin: 0;
+}
+
+.n-card-dr {
+  display: flex;
+  gap: var(--s3);
+  min-width: 0;
+}
+
+.n-card-dt {
+  flex: none;
+  font-size: var(--t-s);
+  color: var(--mute);
+}
+
+.n-card-dd {
+  min-width: 0;
+  margin: 0;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+/* ボタンの並び（折り返す）。主 = 強い色の地、ふつう = 面の地、控えめ = 地なし */
+.n-card-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+
+.n-card-btn {
+  min-height: var(--hit);
+  padding: 0 var(--s4);
+  border-radius: var(--r1);
+  background: var(--surface-2);
+  color: var(--ink);
+  font-size: var(--t-m);
+  font-weight: 700;
+  transition: transform var(--d-fast) var(--eo);
+}
+
+.n-card-btn-p {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.n-card-btn-q {
+  background: none;
+  color: var(--mute);
+}
+
+.n-card-strong .n-card-btn {
+  background: var(--on-accent-2);
+  color: var(--on-accent);
+}
+
+.n-card-strong .n-card-btn-p {
+  background: var(--on-accent);
+  color: var(--accent);
+}
+
+.n-card-strong .n-card-btn-q {
+  background: none;
+  color: var(--on-accent-3);
+}
+
+.n-card-btn:active {
+  transform: scale(.97);
+}
+
+.n-card-btn:disabled {
+  transform: none;
+  opacity: .55;
+  cursor: default;
+}
+
+.n-card-strong :focus-visible {
+  outline-color: var(--on-accent);
+}

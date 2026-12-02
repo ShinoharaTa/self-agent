@@ -18,6 +18,9 @@
 // タスク（§4.6 の N4a）: 下のタブの数のため、開いているタスクと日付はいつも読み、完了とリマインドはタスクのタブが下に在る間だけ読む。書く操作はデータ層の口
 // （完了・戻す・飛ばす・止める）。止める前はその行に確かめを出す（今の画面の確かめと同じ文）。結果と失敗は押した行の下に 1 行（今の画面のトーストと同じ文。
 // 結果は RESULT_MS か次の操作で、失敗は次の操作で消える。どちらもタブを離れたら消す）。終わった後、焦点が失われていれば押した行の次に操作できる物へ
+// カード（§4.6 の N1d）: 行と尾の間に 許可・質問・締めの確認・付け替えの提案・止まった（n-ask.js の cardsView）。押したらすぐ送り（問い 6 = c。［元に戻す］は無い）、送っている間はデータ層の pending で押せない。
+// 受け付けたカードは、サーバーの読みからその要求が消えるまで出さない。通らなかったら押せる形のまま、入力欄の上に理由を 1 行。質問の選びと締めの候補の選びはこの画面の間だけ持つ。保留の残りが出ている間も 1 秒ごとに描き直す
+import { answerNote, cardKeys, cardsView, closeNote, emptyDraft, moveNote, permitNote, pickLabel, pickOther, questionPicks } from "./n-ask.js";
 import { BAND_HOLD_MS, bandOf } from "./n-band.js";
 import { OLDER_PX, PINCH_RECHECK_MS, PINCH_SLACK, canMarkRead, handChannel, keepTop, lastRowId, nearEnd, newBelow, viewFit } from "./n-calc.js";
 import { contNote, liveTitle, liveView, pruneStopping, runOf, stopNote, tailView } from "./n-live.js";
@@ -97,6 +100,12 @@ export function createApp(env) {
     noteMsg: null,
     /** 見た通知の時刻（端末ごとに覚える。ISO か null） */
     seenAt: keep.get(NOTICES_SEEN_KEY),
+    /** 質問の選び（要求の id → 問ごとの { labels, other, text }。この画面の間だけ。受け付けた・古くなった要求の分は捨てる） */
+    asks: new Map(),
+    /** 締めの確認の候補の選んだ番号（会話の id → Set） */
+    picks: new Map(),
+    /** 受け付けたカード（key → 会話の id）。その会話の読みからカードが消えるまで出さない */
+    answered: new Map(),
   };
   /** 会話ごとの下書き（会話の id → 字。空は持たない）。覚えるのは今の画面と同じ鍵 */
   let drafts = readDrafts(keep.get(DRAFTS_KEY));
@@ -237,12 +246,152 @@ export function createApp(env) {
   function withBelow(view, st) {
     const now = clock.now();
     const live = liveView({ running: st.running, topics: st.topics, at: runAt, now, stopping: S.stopping, open: S.liveOpen });
-    if (view.state !== "ready") return { ...view, compose: null, live, tail: null };
+    if (view.state !== "ready") return { ...view, compose: null, live, tail: null, cards: [] };
     const t = st.turns[view.id];
     const turns = t && Array.isArray(t.turns) ? t.turns.filter((turn) => turn && typeof turn === "object") : [];
     const seenId = st.seen ? st.seen[view.id] : undefined;
-    return { ...view, below: newBelow({ nearEnd: S.near !== false, turns, seenId }), compose: formOf(view), live, tail: tailOf(view, st, now) };
+    return { ...view, below: newBelow({ nearEnd: S.near !== false, turns, seenId }), compose: formOf(view), live, tail: tailOf(view, st, now), cards: cardsOf(view, st, now) };
   }
+
+  /** カードの入力（answered と pending は呼ぶ側が足す） */
+  function cardInput(view, st, now) {
+    return { id: view.id, chan: view.chan, turns: st.turns[view.id], run: runOf(st.running, view.id), drafts: S.asks, picked: S.picks.get(view.id), now };
+  }
+
+  /** 会話の中のカード（n-ask.js の cardsView。読めた会話だけ）。受け付けた印は、その会話の今の読みにもう無いカードの分を外してから使う */
+  function cardsOf(view, st, now) {
+    if (!view || view.state !== "ready") return [];
+    const input = cardInput(view, st, now);
+    if ([...S.answered.values()].includes(view.id)) {
+      const keys = cardKeys(input);
+      for (const [key, id] of S.answered) if (id === view.id && !keys.has(key)) S.answered.delete(key);
+    }
+    return cardsView({ ...input, pending: st.pending, answered: new Set(S.answered.keys()) });
+  }
+
+  /** 今の会話に出ている、押せるカード（key が合い、送っている最中でない物。無ければ null） */
+  function liveCard(key) {
+    const view = shownTalk === null ? null : shownTalk.view;
+    if (!view || view.state !== "ready" || !talkSub || view.id !== talkSub.id || !talkBase() || pushed()) return null;
+    const card = cardsOf(view, store.get(), clock.now()).find((c) => c.key === key);
+    return card && card.busy !== true ? card : null;
+  }
+
+  /** 今の会話の保留中の要求（許可・質問。id が合う物だけ） */
+  function askOf(pid) {
+    const t = talkSub ? store.get().turns[talkSub.id] : null;
+    const p = t && t.channel && typeof t.channel === "object" ? t.channel.permission : null;
+    return p && typeof p === "object" && p.id === pid ? p : null;
+  }
+
+  /**
+   * カードの答えを送った後: 送っている間の形を描き、返ったら 受け付けた（カードを外す・ok を呼ぶ）か、通らなかった（押せる形のまま理由を 1 行・fail を呼ぶ）を描く。
+   * 押したボタンが消える・押せなくなるので、焦点が失われていれば PC は入力欄・タッチが主の端末は題へ
+   */
+  function sendCard(id, key, p, noteOf, ok, fail) {
+    S.notes.delete(id);
+    draw();
+    p.then(
+      () => {
+        S.answered.set(key, id);
+        if (ok) ok();
+        drawSettled();
+        page.refocus(page.touch() ? "title" : "input");
+      },
+      (err) => {
+        const note = noteOf(err);
+        if (note !== null) S.notes.set(id, note);
+        if (fail) fail(err);
+        drawSettled();
+        page.refocus(page.touch() ? "title" : "input");
+      },
+    );
+  }
+
+  /** 質問の選びを 1 問替えて描く（読めない問・送っている最中は何もしない） */
+  function editAsk(pid, index, change) {
+    const card = liveCard("permit:" + pid);
+    if (!card || card.kind !== "question" || !Number.isInteger(index) || index < 0 || index >= card.questions.length) return;
+    const prev = S.asks.get(pid);
+    const drafts = Array.isArray(prev) && prev.length === card.questions.length ? prev.slice() : emptyDraft(card.questions.length);
+    drafts[index] = change(drafts[index], card.questions[index].multi === true);
+    S.asks.set(pid, drafts);
+    return card;
+  }
+
+  /** カードの口（name ごと。今の会話に出ている押せるカードにだけ効く） */
+  const cardOn = {
+    permit(pid, decision) {
+      const card = liveCard("permit:" + pid);
+      const p = askOf(pid);
+      if (!card || card.kind !== "permission" || !p || !["allow", "always", "deny"].includes(decision) || (decision === "always" && card.rule === "")) return;
+      const id = talkSub.id;
+      sendCard(id, card.key, store.permit(id, pid, decision, p.requestHash), permitNote);
+    },
+    answer(pid) {
+      const card = liveCard("permit:" + pid);
+      const p = askOf(pid);
+      if (!card || card.kind !== "question" || card.ready !== true || !p) return;
+      const picks = questionPicks(p.question.questions, S.asks.get(pid));
+      if (picks === null) return;
+      const id = talkSub.id;
+      const forget = () => S.asks.delete(pid);
+      sendCard(id, card.key, store.answer(id, pid, p.requestHash, picks), answerNote, forget, (err) => {
+        if (err && (err.status === 404 || err.status === 409)) forget();
+      });
+    },
+    dismiss(pid) {
+      const card = liveCard("permit:" + pid);
+      const p = askOf(pid);
+      if (!card || card.kind !== "question" || !p) return;
+      const id = talkSub.id;
+      const forget = () => S.asks.delete(pid);
+      sendCard(id, card.key, store.permit(id, pid, "deny", p.requestHash), answerNote, forget, (err) => {
+        if (err && (err.status === 404 || err.status === 409)) forget();
+      });
+    },
+    pick(pid, index, label, checked) {
+      if (editAsk(pid, index, (d, multi) => pickLabel(d, multi, label, checked === true))) draw();
+    },
+    pickOther(pid, index, checked) {
+      if (editAsk(pid, index, (d, multi) => pickOther(d, multi, checked === true))) draw();
+    },
+    /** 「その他」に打った（欄は制御しないので、答えられるかが替わった時だけ描く） */
+    other(pid, index, text) {
+      const before = liveCard("permit:" + pid);
+      const card = editAsk(pid, index, (d) => ({ ...d, text: typeof text === "string" ? text : "" }));
+      if (!card || !before) return;
+      const p = askOf(pid);
+      const ready = !!p && questionPicks(p.question.questions, S.asks.get(pid)) !== null;
+      if (ready !== (before.ready === true)) draw();
+    },
+    task(index, checked) {
+      const id = talkSub ? talkSub.id : null;
+      const card = id === null ? null : liveCard("close:" + id);
+      if (!card || !Number.isInteger(index) || index < 0 || index >= card.tasks.length) return;
+      const set = new Set(S.picks.get(id) || []);
+      if (checked === true) set.add(index);
+      else set.delete(index);
+      S.picks.set(id, set);
+      draw();
+    },
+    close(which) {
+      const id = talkSub ? talkSub.id : null;
+      const card = id === null ? null : liveCard("close:" + id);
+      if (!card) return;
+      let selected;
+      if (which === "all" || which === "none") selected = which;
+      else if (which === "picked" && card.picked.length > 0) selected = card.picked.slice();
+      else return;
+      sendCard(id, card.key, store.closeConfirm(id, selected), closeNote, () => S.picks.delete(id));
+    },
+    move(mid, action) {
+      const card = liveCard("move:" + mid);
+      if (!card || card.kind !== "move" || (action !== "accept" && action !== "keep")) return;
+      const id = talkSub.id;
+      sendCard(id, card.key, store.moveAnswer(id, mid, action), moveNote);
+    },
+  };
 
   /** 会話の尾（n-live.js の tailView。読めた会話だけ） */
   function tailOf(view, st, now) {
@@ -454,7 +603,9 @@ export function createApp(env) {
       on,
     });
     // 経過の字が出ているのは、今の会話の尾の行と、開いている一覧だけ
-    const ticking = talk !== null && talk.id !== null && (runOf(st.running, talk.id) !== null || (S.liveOpen && Array.isArray(st.running) && st.running.length > 0));
+    // 保留の残り（カードの右の字）も 1 秒ごとに替わる
+    const counting = shown !== null && Array.isArray(shown.cards) && shown.cards.some((c) => typeof c.left === "string" && c.left !== "");
+    const ticking = talk !== null && talk.id !== null && (runOf(st.running, talk.id) !== null || (S.liveOpen && Array.isArray(st.running) && st.running.length > 0) || counting);
     armTick(ticking && page.visible());
     shownForm = form;
     if (next !== shownCompose) {
@@ -907,6 +1058,10 @@ export function createApp(env) {
       const near = at >= 0 ? list[at + 1] || list[at - 1] : null;
       const text = titleOf(key);
       taskAct(key, () => store.reminderCancel(id), () => stopText(text), false, near ? '[data-k="' + near.key + '"] .n-rem-btn' : null);
+    },
+    /** カードを押した・選んだ（name は cardOn の名前） */
+    card(name, ...args) {
+      if (typeof name === "string" && Object.hasOwn(cardOn, name)) cardOn[name](...args);
     },
     /** 会話の箱が送られた: 下端の近さが替わった時だけ描き直し、上端の近くなら前を読み足す */
     scroll(box) {
