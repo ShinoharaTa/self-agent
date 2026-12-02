@@ -230,6 +230,8 @@ const NEXT_SHOTS: readonly string[] = [
   "phone-dark-next-talk-top", "phone-dark-next-talk-new",
   "phone-dark-next-compose", "phone-dark-next-sending", "phone-light-next-send-fail",
   "phone-dark-next-running", "phone-light-next-queued", "phone-dark-next-stopping", "phone-dark-next-stopped", "phone-dark-next-continue",
+  // 失敗で止まった返事の［もう一度送る］（#622）: 会話の尾・通らなかった 1 行・あなたの番のカードの通らなかった 1 行
+  "phone-dark-next-resend", "phone-dark-next-resend-fail", "phone-dark-next-turn-resend-fail",
   "phone-dark-next-tasks", "phone-dark-next-tasks-result", "phone-dark-next-tasks-ask", "phone-dark-next-tasks-zero", "phone-light-next-tasks-kaki",
   "phone-dark-next-notices-badge", "phone-dark-next-notices", "phone-dark-next-notices-act", "phone-dark-next-notices-zero", "phone-light-next-notices",
   "phone-dark-next-notices-fired",
@@ -8139,7 +8141,7 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
       ...(l.togBox !== null && l.togBox.right > l.view + 0.5 ? [`${where}: 頭の行が画面の外へ出る（${Math.round(l.togBox.right)} > ${l.view}）`] : []),
       ...(l.togBox !== null && l.togBox.height < HIT_MIN.phone ? [`${where}: 頭の行の当たりが ${Math.round(l.togBox.height)}`] : []),
     ];
-    const liveNames = ["phone-dark-next-running", "phone-light-next-queued", "phone-dark-next-stopping", "phone-dark-next-stopped", "phone-dark-next-continue"];
+    const liveNames = ["phone-dark-next-running", "phone-light-next-queued", "phone-dark-next-stopping", "phone-dark-next-stopped", "phone-dark-next-continue", "phone-dark-next-resend", "phone-dark-next-resend-fail"];
     if (liveNames.some(wanted)) {
       for (const theme of ["dark", "light"] as const) {
         const names = liveNames.filter((name) => name.startsWith(`phone-${theme}-`));
@@ -8272,6 +8274,65 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
                 await page.unroute(contPath, onCont);
                 await off();
               }
+              finish(label, from, problems);
+            });
+
+            // ［もう一度送る］（#622）: 話題の会話の最後に、失敗で止まった返事を足す。1 回目は口が無い（404）ので入力欄の上に 1 行、2 回目は 202 で受け付けて消える
+            await step("next-resend", ["phone-dark-next-resend", "phone-dark-next-resend-fail"], async () => {
+              const from = logLines.length;
+              const problems: string[] = [];
+              const FAILED_ROW = talkRow(900402, "agent", "処理に失敗しました。時間をおいてもう一度送ってください。", { outcome: "failed", toolCalls: 2, durationMs: 31_000, steps: ["Read src/sum.ts", "Bash npm test"] });
+              const off = await editTurns(page, (data) => (data.channel?.id === T.open && Array.isArray(data.turns) ? [...data.turns, FAILED_ROW] : null));
+              const posts: string[] = [];
+              const resendPath = `**/api/channels/${T.open}/resend`;
+              const onResend = async (route: Route): Promise<void> => {
+                posts.push(new URL(route.request().url()).pathname);
+                await (posts.length === 1
+                  ? route.fulfill({ status: 404, contentType: "application/json", body: JSON.stringify({ error: "not_found" }) })
+                  : route.fulfill({ status: 202, contentType: "application/json", body: JSON.stringify({ accepted: true }) }));
+              };
+              const btnOf = () =>
+                page.evaluate(() => {
+                  const b = document.querySelector<HTMLButtonElement>(".n-main .n-live-cont .n-conv-btn");
+                  const r = b?.getBoundingClientRect();
+                  const body = document.querySelector(".n-main .n-view-body");
+                  return {
+                    text: b?.textContent ?? null,
+                    disabled: b?.disabled ?? null,
+                    h: r?.height ?? 0,
+                    right: r?.right ?? 0,
+                    view: document.documentElement.clientWidth,
+                    note: document.querySelector(".n-main .n-compose-note")?.textContent ?? null,
+                    atEnd: body ? body.scrollHeight - body.scrollTop - body.clientHeight : null,
+                  };
+                });
+              await page.route(resendPath, onResend);
+              try {
+                await open(page, `#/ch/${T.open}`);
+                const a = await btnOf();
+                if (a.text !== "もう一度送る" || a.disabled !== false || a.h < HIT_MIN.phone || a.right > a.view + 0.5) problems.push(`もう一度送る: ボタンが ${JSON.stringify(a)}`);
+                if (a.atEnd === null || a.atEnd > 1) problems.push(`もう一度送る: 箱が下端でない（残り ${String(a.atEnd)}）`);
+                await blurAll(page);
+                if (problems.length === 0) await shot(page, "phone-dark-next-resend");
+                await page.locator(".n-main .n-live-cont .n-conv-btn").click();
+                await page.waitForFunction(() => document.querySelector(".n-main .n-compose-note") !== null, undefined, { timeout: 5000 }).catch(() => undefined);
+                await settled(page);
+                const b = await btnOf();
+                if (b.note !== "この操作は古くなっています" || b.text !== "もう一度送る" || b.disabled !== false) problems.push(`通らなかった: ${JSON.stringify(b)}`);
+                await blurAll(page);
+                if (problems.length === 0) await shot(page, "phone-dark-next-resend-fail");
+                await page.locator(".n-main .n-live-cont .n-conv-btn").click();
+                await page.waitForSelector(".n-main .n-live-cont", { state: "detached", timeout: 5000 }).catch(() => undefined);
+                if (posts.length !== 2) problems.push(`もう一度送る: POST が ${posts.length} 回`);
+                if ((await page.locator(".n-main .n-live-cont").count()) !== 0) problems.push("もう一度送る: 受け付けた後も残る");
+              } finally {
+                await page.unroute(resendPath, onResend);
+                await off();
+              }
+              // 作り物の 404 の、要求の記録と console に出る 2 行だけを外す
+              const missing = [`[${label}] HTTP 404 POST /api/channels/${T.open}/resend`, `[${label}] console.error: Failed to load resource: the server responded with a status of 404 (Not Found)`];
+              const rest = logLines.slice(from).filter((line) => !missing.includes(line));
+              logLines.splice(from, logLines.length - from, ...rest);
               finish(label, from, problems);
             });
           } else {
@@ -8771,7 +8832,7 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
       ...(n.body === null || n.body.scrollWidth > n.body.clientWidth ? [`d ${where}: あなたの番の箱が横にはみ出す（${JSON.stringify(n.body)}）`] : []),
       ...n.hits.filter((r) => r.height < HIT_MIN.phone || r.width < HIT_MIN.phone).map((r) => `${where}: 当たりが ${Math.round(r.width)}×${Math.round(r.height)}`),
     ];
-    const turnNames = ["phone-dark-next-turn", "phone-dark-next-turn-replies", "phone-dark-next-turn-zero", "phone-dark-next-turn-none", "phone-dark-next-turn-stopped"];
+    const turnNames = ["phone-dark-next-turn", "phone-dark-next-turn-replies", "phone-dark-next-turn-zero", "phone-dark-next-turn-none", "phone-dark-next-turn-stopped", "phone-dark-next-turn-resend-fail"];
     if (turnNames.some(wanted)) {
       const label = "next-phone-dark-turn";
       const { ctx, page } = await contextFor("phone", "dark", label);
@@ -8839,6 +8900,40 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
             if (st.cards.length !== 2 || st.stops !== 2 || st.strong[0] !== st.cards[0]) problems.push(`止まった: カード ${st.cards.length}・止まった印 ${st.stops}・強い ${st.strong.join(",")}`);
             if (dots.length !== 2 || dots[0]?.dot !== dots[0]?.ground || dots[1]?.dot === dots[0]?.dot) problems.push(`止まった: 丸の色が ${JSON.stringify(dots)}（一番上は字と同じ --on-accent、2 枚目は --stop のはず）`);
             if (problems.length === 0) await shot(page, "phone-dark-next-turn-stopped");
+            // 失敗の番の［もう一度送る］（#622）: 1 回目は口が無い（404）のでカードの下に 1 行、2 回目は 202 で受け付けて番ごと消える
+            const failedKey = st.cards[1] ?? "";
+            const failedId = failedKey.replace("turn:ch:", "");
+            const resends: string[] = [];
+            const resendPath = `**/api/channels/${failedId}/resend`;
+            const onResend = async (route: Route): Promise<void> => {
+              resends.push(new URL(route.request().url()).pathname);
+              await (resends.length === 1
+                ? route.fulfill({ status: 404, contentType: "application/json", body: JSON.stringify({ error: "not_found" }) })
+                : route.fulfill({ status: 202, contentType: "application/json", body: JSON.stringify({ accepted: true }) }));
+            };
+            await page.route(resendPath, onResend);
+            try {
+              const btns = await page.evaluate((key) => [...document.querySelectorAll(`[data-k="${key}"] .n-turn-acts button`)].map((b) => b.textContent ?? ""), failedKey);
+              if (btns.join("・") !== "もう一度送る・開く") problems.push(`もう一度送る: 失敗の番のボタンが ${btns.join("・")}`);
+              await page.locator(`[data-k="${failedKey}"] .n-turn-acts button`).first().click();
+              await page.waitForSelector(`[data-k="${failedKey}"] .n-turn-note`, { timeout: 5000 }).catch(() => undefined);
+              await settled(page);
+              const note = await page.evaluate((key) => document.querySelector(`[data-k="${key}"] .n-turn-note`)?.textContent ?? null, failedKey);
+              if (note !== "この操作は古くなっています") problems.push(`もう一度送る: 通らなかった 1 行が ${String(note)}`);
+              problems.push(...turnProblems(await turnOf(page), "もう一度送る"));
+              await blurAll(page);
+              if (problems.length === 0) await shot(page, "phone-dark-next-turn-resend-fail");
+              await page.locator(`[data-k="${failedKey}"] .n-turn-acts button`).first().click();
+              await page.waitForSelector(`[data-k="${failedKey}"]`, { state: "detached", timeout: 5000 }).catch(() => undefined);
+              if (resends.length !== 2) problems.push(`もう一度送る: POST が ${resends.length} 回`);
+              if ((await page.locator(`[data-k="${failedKey}"]`).count()) !== 0) problems.push("もう一度送る: 受け付けた後も番が残る");
+            } finally {
+              await page.unroute(resendPath, onResend);
+            }
+            // 作り物の 404 の、要求の記録と console に出る 2 行だけを外す
+            const missing = [`[${label}] HTTP 404 POST /api/channels/${failedId}/resend`, `[${label}] console.error: Failed to load resource: the server responded with a status of 404 (Not Found)`];
+            const rest = logLines.slice(from).filter((line) => !missing.includes(line));
+            logLines.splice(from, logLines.length - from, ...rest);
           } finally {
             await off();
           }

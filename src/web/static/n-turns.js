@@ -2,7 +2,8 @@
 // 頭に番の数、番のカード（種類 · 場所 · 待ち始め、題、1 行の要約、［開く］。一番上の 1 枚だけ強い色）、その下に「返事が来ている」の節（番が 0 件ならこれが主役）。
 // ［開く］と返事の行は on.open(channelId)。cc: の話題は取り込み（#/cc/<id>）へのリンク。
 // その場で答える（§4.6 の N3b）: answer の在るカードは、1 行の要約の代わりに会話の中のカードの中身とボタン（n-card.js の CardBody）を出し、押す・選ぶは on.card(channelId, name, ...args)。
-// 通らなかった時の 1 行（note）はボタンの下。答えるボタンの在るカードの［開く］は控えめの地（答えるボタンの主より弱く）。中身の無い番は［開く］だけ
+// 通らなかった時の 1 行（note）はボタンの下。答えるボタンの在るカードの［開く］は控えめの地（答えるボタンの主より弱く）。中身の無い番は［開く］だけ。
+// 失敗の番（resend の在るカード。#622）は［もう一度送る］（塗り）と控えめの［開く］。押すと on.card(channelId, "resend")。送っている最中は押せない。通らなかった時の 1 行はボタンの下
 import { html } from "./c-lib.js";
 import { CardBody } from "./n-card.js";
 import { View } from "./n-view.js";
@@ -33,7 +34,11 @@ function card(c, call) {
       ? html`<p class="n-turn-q">${c.summary}</p>`
       : null}
     ${c.answer && c.note ? html`<p class="n-turn-note" role="alert">${c.note}</p>` : null}
-    <div class="n-turn-acts">${opener(c, call, c.answer ? OPEN.quiet.class : OPEN.btn.class, c.name, "開く")}</div>
+    <div class="n-turn-acts">
+      ${c.resend ? html`<button type="button" class=${OPEN.btn.class} disabled=${c.resend.busy === true} onClick=${() => call("card", c.id, "resend")}>もう一度送る</button>` : null}
+      ${opener(c, call, c.answer || c.resend ? OPEN.quiet.class : OPEN.btn.class, c.name, "開く")}
+    </div>
+    ${!c.answer && c.resend && c.note ? html`<p class="n-turn-note" role="alert">${c.note}</p>` : null}
   </li>`;
 }
 

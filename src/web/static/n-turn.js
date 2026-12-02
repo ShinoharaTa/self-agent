@@ -4,6 +4,7 @@
 // 開く先は ch: の話題はその会話（id）、cc: の話題は取り込みの道（href。n-route.js の takeHref）
 // その場で答える（§4.6 の N3b）: ch: の番の turn に答えるのに要る物（permission・closeDraft・moveProposal。V1）が在れば、会話の中のカード（n-ask.js の cardsView）と同じ形を answer に足す。
 // 受け付けたカード（ask.answered に key が在る物）の番は出さず、数からも外す。通らなかった時の 1 行は note
+// 失敗の番（ch: の話題。右腕は除く）には［もう一度送る］（#622。resend）。受け付けた番（ask.resent に resendKey が在る物）は出さず、数からも外す
 import { cardsView } from "./n-ask.js";
 import { turnTab } from "./n-calc.js";
 import { takeHref } from "./n-route.js";
@@ -63,6 +64,14 @@ export function answerOf(id, src, ask, now) {
   return card;
 }
 
+/** ［もう一度送る］の番の鍵（会話の id と待ち始め。同じ話題がまた失敗すれば別の鍵）。ch: の話題の失敗の番でなければ null */
+export function resendKey(id, src) {
+  const t = target(id);
+  const turn = src && typeof src === "object" && src.turn && typeof src.turn === "object" ? src.turn : null;
+  if (t.id === null || turn === null || turn.kind !== "failed") return null;
+  return "again:" + t.id + ":" + str(turn.since);
+}
+
 /** 一覧の読みに在る、その場で答えるカードの key の集まり（受け付けた印を、読みから消えた物から外すのに使う。送っている最中も見ない） */
 export function answerKeys(topics) {
   const t = topics && typeof topics === "object" ? topics : {};
@@ -82,12 +91,22 @@ function answeredOf(e, ask, now) {
   return all !== null && ask.answered.has(all.key);
 }
 
+/** 受け付けた［もう一度送る］の番か */
+function resentOf(e, ask) {
+  if (!ask || !(ask.resent instanceof Set) || ask.resent.size === 0 || e.hand === true) return false;
+  const key = resendKey(e.id, e.src);
+  return key !== null && ask.resent.has(key);
+}
+
 /** 番のカード */
 function cardOf(e, topics, now, i, ask) {
   const src = e.src && typeof e.src === "object" ? e.src : {};
   const turn = src.turn && typeof src.turn === "object" ? src.turn : {};
   const answer = answerOf(e.id, src, ask, now);
   const notes = ask && ask.notes instanceof Map ? ask.notes : null;
+  const again = e.hand === true ? null : resendKey(e.id, src);
+  const pending = ask && ask.pending && typeof ask.pending === "object" ? ask.pending : {};
+  const noteKey = answer !== null ? answer.key : again;
   const kind = str(turn.kind);
   const title = e.hand === true ? HAND_TITLE : filled(src.title) ? src.title : "（題名なし）";
   return {
@@ -103,7 +122,9 @@ function cardOf(e, topics, now, i, ask) {
     name: "「" + title + "」を開く",
     strong: i === 0,
     answer: answer === null ? null : { ...answer, strong: i === 0 },
-    note: answer !== null && notes !== null && typeof notes.get(answer.key) === "string" ? notes.get(answer.key) : "",
+    // 送っている最中はデータ層の pending（resend の鍵）
+    resend: again === null ? null : { key: again, busy: pending["resend:" + target(e.id).id] === true },
+    note: noteKey !== null && notes !== null && typeof notes.get(noteKey) === "string" ? notes.get(noteKey) : "",
   };
 }
 
@@ -123,13 +144,13 @@ function replyOf(e, topics, zone, now) {
 /**
  * あなたの番のタブの描く物の表。topics・seen はデータ層の同じ名前の物（topics が null ならまだ読めていない）、zone は表示のタイムゾーン、now は今の時刻（ms）。
  * ask はその場で答える物の状態（{ pending（データ層の pending）, drafts（要求の id → 質問の選び）, picks（会話の id → 締めの候補の Set）, answered（受け付けたカードの key の Set）,
- * confirming（締めを送っている会話の id の Set）, notes（カードの key → 通らなかった時の 1 行）}。無くて良い）。
+ * confirming（締めを送っている会話の id の Set）, resent（受け付けた［もう一度送る］の resendKey の Set）, notes（カードの key・resendKey → 通らなかった時の 1 行）}。無くて良い）。
  * 返す: { state: "wait"・"ready", count（下のタブの数 = 番の数）, cards, replies }。同じ入力には同じ出力で、入力を書き換えない
  */
 export function turnView({ topics, seen, zone, now, ask }) {
   const tab = turnTab({ topics: topics && typeof topics === "object" ? topics : null, seen });
   if (!tab.ready) return { state: "wait", count: 0, cards: [], replies: [] };
-  const turns = tab.turns.filter((e) => !answeredOf(e, ask, now));
+  const turns = tab.turns.filter((e) => !answeredOf(e, ask, now) && !resentOf(e, ask));
   return {
     state: "ready",
     count: tab.count - (tab.turns.length - turns.length),

@@ -3,8 +3,10 @@
 // 押した時のサーバーの読み（一覧の turn）に、押したカードと同じ key の物が在って送っている最中でない時だけ送る（読み直しの間に他の端末で答えられて要求が替わっていれば送らない）。
 // 問い 6 = c: ［元に戻す］は出さず、押したらすぐ送る。通らなかったら押せる形のまま、そのカードの下に理由を 1 行（次にそのカードを押すか、タブを離れるまで）。
 // 質問の選びと締めの候補の選びはこの画面の間だけ持つ（会話の中のカードの選びとは別）。受け付けた印と締めを送っている印は会話の中のカードと共通（配線が渡す。外すのも配線）
+// 失敗の番の［もう一度送る］（#622）もここ。受け付けた番は読みから消える（失敗の番でなくなる）まで出さない。通らなかったら押せる形のまま、そのカードの下に理由を 1 行
 import { answerNote, closeNote, emptyDraft, moveNote, permitNote, pickLabel, pickOther, questionPicks } from "./n-ask.js";
-import { answerOf } from "./n-turn.js";
+import { resendNote } from "./n-live.js";
+import { answerOf, resendKey } from "./n-turn.js";
 
 /**
  * env = { store, clock: { now }, draw(), shown()（あなたの番のタブが出ていて、押して入る画面が重なっていない間）, refocus()（焦点が失われていれば題へ）,
@@ -21,8 +23,10 @@ export function createTurnAsk(env) {
   const answered = env.answered;
   /** 締めの確認から close/confirm を送っている会話の id */
   const confirming = env.confirming;
-  /** 通らなかった時の 1 行（カードの key → 字） */
+  /** 通らなかった時の 1 行（カードの key・resendKey → 字） */
   const notes = new Map();
+  /** 受け付けた［もう一度送る］の番の resendKey。読みに無くなったら外す */
+  const resent = new Set();
 
   /** 会話の id の番の元（話題か右腕。無ければ null） */
   function srcOf(topics, id) {
@@ -32,7 +36,12 @@ export function createTurnAsk(env) {
   }
 
   function input(st) {
-    return { pending: st.pending, drafts: asks, picks, answered: new Set(answered.keys()), confirming, notes };
+    if (resent.size > 0) {
+      const t = st.topics && typeof st.topics === "object" ? st.topics : {};
+      const listed = new Set((Array.isArray(t.topics) ? t.topics : []).map((src) => (src && typeof src.id === "string" ? resendKey(src.id, src) : null)));
+      for (const key of [...resent]) if (!listed.has(key)) resent.delete(key);
+    }
+    return { pending: st.pending, drafts: asks, picks, answered: new Set(answered.keys()), confirming, resent: new Set(resent), notes };
   }
 
   /** 今出ている、押せるカード（会話の id と key が合い、送っている最中でない物。無ければ null） */
@@ -146,6 +155,29 @@ export function createTurnAsk(env) {
         () => confirming.delete(id),
       );
       send(id, card.key, p, closeNote, () => picks.delete(id));
+    },
+    /** ［もう一度送る］: 今の読みでその話題が失敗の番で、受け付けていず、送っている最中でない時だけ */
+    resend(id) {
+      if (typeof id !== "string" || id === "" || !env.shown()) return;
+      const st = store.get();
+      const key = resendKey("ch:" + id, srcOf(st.topics, id));
+      if (key === null || resent.has(key) || (st.pending && st.pending["resend:" + id] === true)) return;
+      notes.delete(key);
+      const p = store.resend(id);
+      env.draw();
+      p.then(
+        () => {
+          resent.add(key);
+          env.draw();
+          env.refocus();
+        },
+        (err) => {
+          const note = resendNote(err);
+          if (note !== null) notes.set(key, note);
+          env.draw();
+          env.refocus();
+        },
+      );
     },
     move(id, mid, action) {
       const card = live(id, "move:" + mid);

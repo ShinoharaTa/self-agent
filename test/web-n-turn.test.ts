@@ -419,3 +419,80 @@ test("n-run: 会話の中のカードで答えた直後は、同じ要求の番�
   await f.clock.advance(2000);
   assert.equal(last().turn.cards.find((c: Obj) => c.key === "turn:ch:1")?.answer.key, "permit:41");
 });
+
+// ===== ［もう一度送る］（#622）: 失敗の番 =====
+
+/** ch:3 を失敗の番にした一覧（右腕の番も失敗にして、右腕には出ない事を見る） */
+const failedTopics = (since = at(2, 30)): Obj => ({
+  ...TOPICS,
+  topics: TOPICS.topics.map((t: Obj) => (t.id === "ch:3" ? { ...t, turn: { kind: "failed", summary: "処理に失敗しました", since } } : t)),
+  rightHands: [{ ...TOPICS.rightHands[0], turn: { kind: "failed", summary: "処理に失敗しました", since: at(2, 58) } }],
+});
+
+test("n-turn: 失敗の番（ch: の話題）は resend（鍵は会話の id と待ち始め・送っている間は busy）。右腕・ほかの種類は null。受け付けた番は出さず数からも外す", () => {
+  const v = view({ topics: failedTopics() });
+  assert.deepEqual(v.cards.map((c: Obj) => [c.key, c.resend]), [
+    ["turn:ch:100", null],
+    ["turn:ch:1", null],
+    ["turn:ch:2", null],
+    ["turn:ch:3", { key: `again:3:${at(2, 30)}`, busy: false }],
+    ["turn:cc:abc/def", null],
+  ]);
+  assert.equal(view({ topics: failedTopics(), ask: { pending: { "resend:3": true } } }).cards[3].resend.busy, true);
+  const note = view({ topics: failedTopics(), ask: { notes: new Map([[`again:3:${at(2, 30)}`, "この操作は古くなっています"]]) } });
+  assert.equal(note.cards[3].note, "この操作は古くなっています");
+  const done = view({ topics: failedTopics(), ask: { resent: new Set([`again:3:${at(2, 30)}`]) } });
+  assert.deepEqual([done.count, done.cards.map((c: Obj) => c.key)], [4, ["turn:ch:100", "turn:ch:1", "turn:ch:2", "turn:cc:abc/def"]]);
+  // また失敗した（待ち始めが替わった）番は、前に受け付けた印では消えない
+  assert.equal(view({ topics: failedTopics(at(2, 55)), ask: { resent: new Set([`again:3:${at(2, 30)}`]) } }).count, 5);
+});
+
+test("n-turns: 失敗の番のカードは［もう一度送る］（押すと on.card(会話の id, \"resend\")・送っている間は押せない）と控えめの［開く］。note はボタンの下", () => {
+  const calls: string[] = [];
+  const v = view({ topics: failedTopics(), ask: { notes: new Map([[`again:3:${at(2, 30)}`, "この操作は古くなっています"]]) } });
+  const t = tree(v, calls);
+  const card = find(t, "n-turn").find((e) => e.props["data-k"] === "turn:ch:3") as El;
+  const btns = find([card], "n-rem-btn");
+  assert.deepEqual(btns.map((b) => [textOf(b), b.props.class, b.props.disabled ?? null]), [
+    ["もう一度送る", "n-rem-btn n-turn-open", false],
+    ["開く", "n-rem-btn n-turn-open n-turn-open-q", null],
+  ]);
+  press(btns[0]);
+  assert.deepEqual(calls, ["card 3 resend"]);
+  assert.deepEqual(find([card], "n-turn-note").map((e) => [textOf(e), e.props.role]), [["この操作は古くなっています", "alert"]]);
+  // 右腕の失敗の番には出さない
+  const hand = find(t, "n-turn").find((e) => e.props["data-k"] === "turn:ch:100") as El;
+  assert.deepEqual(find([hand], "n-rem-btn").map(textOf), ["開く"]);
+  const busy = tree(view({ topics: failedTopics(), ask: { pending: { "resend:3": true } } }), []);
+  const busyCard = find(busy, "n-turn").find((e) => e.props["data-k"] === "turn:ch:3") as El;
+  assert.equal(find([busyCard], "n-rem-btn")[0]?.props.disabled, true);
+});
+
+test("n-run: 番のカードの［もう一度送る］は resend の POST（会話を開かない）。返るまで押せず 2 回目は送らない。受け付けたら番ごと消え、また失敗したら出る。通らなければ理由を 1 行", async () => {
+  const h = hold();
+  const t = askBoot(failedTopics());
+  t.http.routes.set("/api/channels/3/resend", h.route as never);
+  await flush();
+  assert.deepEqual(t.last().badges.turn, { count: 5 });
+  t.app.on.turnCard("3", "resend");
+  t.app.on.turnCard("3", "resend");
+  // 失敗の番でない会話には送らない
+  t.app.on.turnCard("1", "resend");
+  assert.deepEqual(t.posts(), [["/api/channels/3/resend", {}]]);
+  assert.equal(cardOfKey(t, "turn:ch:3")?.resend.busy, true);
+  assert.deepEqual(t.last().route, { kind: "tab", tab: "turn", id: null });
+  await h.release({ status: 202, body: { accepted: true } });
+  assert.equal(cardOfKey(t, "turn:ch:3"), undefined);
+  assert.deepEqual(t.last().badges.turn, { count: 4 });
+  // 送り直しがまた失敗した（待ち始めが替わった）ら出る
+  t.http.routes.set("/api/topics", { status: 200, body: failedTopics(at(2, 59)) });
+  t.store.refresh("topics");
+  await t.clock.advance(2000);
+  assert.deepEqual(cardOfKey(t, "turn:ch:3")?.resend, { key: `again:3:${at(2, 59)}`, busy: false });
+  // 通らなかった（口が無い）: 押せる形のまま理由を 1 行
+  t.http.routes.set("/api/channels/3/resend", { status: 404, body: { error: "not_found" } });
+  t.app.on.turnCard("3", "resend");
+  await flush();
+  const c = cardOfKey(t, "turn:ch:3");
+  assert.deepEqual([c?.resend.busy, c?.note], [false, "この操作は古くなっています"]);
+});
