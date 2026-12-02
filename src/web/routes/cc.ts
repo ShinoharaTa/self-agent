@@ -9,6 +9,7 @@
 // GET・POST のたびに registry の touch() を呼ぶ（見ている間は一覧を設定の周期で読む。§2.2）。
 // 名前・cwd・最後の指示は hook から来たデータで、画面は textContent で出す。log は /unfollow の 1 行だけ（名前・パス・sessionId・ペイン id を出さない）
 import { closeReply } from "../../app/commands/cc.ts";
+import type { PermissionJson } from "../../app/topics.ts";
 import { isUuid } from "../../cc/agents.ts";
 import { ccRcUrl, cwdLabel } from "../../cc/labels.ts";
 import { type CcPermissionHold, permissionExpiresAt } from "../../cc/permission-hold.ts";
@@ -165,13 +166,13 @@ export type HoldSeconds = { holdSec: number; questionHoldSec: number };
  * 質問の行の問と答え（question_input から作る。表示用に切らない。画面が切る）。質問でない・読めなければ null。
  * answers は答えたときに返したもの（question の文 → 値）で、答えていなければ null
  */
-export function questionJson(row: CcPermissionRow) {
+export function questionJson(row: CcPermissionRow): PermissionJson["question"] {
   const parsed = parseQuestionInput(row.questionInput);
   return parsed === undefined ? null : { questions: parsed.questions, answers: row.answers };
 }
 
 /** 許可の要求の 1 件（Web は textContent で出す。要約・ツール名・質問は hook から来たデータ） */
-export function permissionJson(row: CcPermissionRow, hold: HoldSeconds) {
+export function permissionJson(row: CcPermissionRow, hold: HoldSeconds): PermissionJson {
   return {
     id: row.id,
     sessionId: row.sessionId,

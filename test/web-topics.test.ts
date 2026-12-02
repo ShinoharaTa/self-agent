@@ -463,6 +463,21 @@ test("web topics: 許可・質問の turn に、その場で答えるのに要�
   assert.equal(byId(result, "ch:203")!.turn!.permission, undefined);
 });
 
+test("web topics: waiting・max_turns・failed の turn には permission・closeDraft・moveProposal のどれも付かない", async (t) => {
+  const { server, topicSessions, history } = await setup(t, { cc: true });
+  for (const [channelId, outcome] of [["206", "max_turns"], ["207", "failed"]] as const) {
+    topicSessions.create({ channelId, guildId: GUILD, title: outcome, categoryId: "c" });
+    history.add({ guildId: GUILD, channelId, kind: "owner", source: "system", text: "始め" });
+    history.add({ guildId: GUILD, channelId, kind: "agent", source: "discord", text: "返事", outcome, durationMs: 1_000 });
+  }
+  const result = await topics(server);
+  const plain = [...result.topics, ...result.rightHands]
+    .map((item) => item.turn)
+    .filter((turn) => turn !== null && (turn.kind === "waiting" || turn.kind === "max_turns" || turn.kind === "failed"));
+  assert.deepEqual([...new Set(plain.map((turn) => turn!.kind))].sort(), ["failed", "max_turns", "waiting"]);
+  for (const turn of plain) assert.deepEqual(Object.keys(turn!).sort(), ["expiresAt", "kind", "since", "summary"]);
+});
+
 test("web topics: /close の確認が最後の行のときだけ confirm になる", async (t) => {
   const { server } = await setup(t);
   const result = await topics(server);
