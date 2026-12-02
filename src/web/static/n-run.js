@@ -546,7 +546,8 @@ export function createApp(env) {
    */
   function noticesOf(st, open) {
     const zone = st.status && typeof st.status.timeZone === "string" ? st.status.timeZone : null;
-    const githubOn = !!(st.status && st.status.github && st.status.github.enabled === true);
+    // status がまだ無い間は未定（null）。知らせが先に届いても、GitHub を読む前に見た印を決めない
+    const githubOn = st.status ? !!(st.status.github && st.status.github.enabled === true) : null;
     const input = { notices: st.notices, github: st.github, githubOn, topics: st.topics, seen: st.seen, zone, now: clock.now(), pending: st.pending, msg: S.noteMsg };
     const v = noticesView({ ...input, seenAt: S.seenAt });
     const mark = nextSeen(v, S.seenAt, clock.now(), open && page.visible());

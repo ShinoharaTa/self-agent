@@ -228,7 +228,7 @@ const NEXT_SHOTS: readonly string[] = [
   "phone-dark-next-compose", "phone-dark-next-sending", "phone-light-next-send-fail",
   "phone-dark-next-running", "phone-light-next-queued", "phone-dark-next-stopping", "phone-dark-next-stopped", "phone-dark-next-continue",
   "phone-dark-next-tasks", "phone-dark-next-tasks-result", "phone-dark-next-tasks-ask", "phone-dark-next-tasks-zero", "phone-light-next-tasks-kaki",
-  "phone-dark-next-notices", "phone-dark-next-notices-act", "phone-dark-next-notices-zero", "phone-light-next-notices",
+  "phone-dark-next-notices-badge", "phone-dark-next-notices", "phone-dark-next-notices-act", "phone-dark-next-notices-zero", "phone-light-next-notices",
 ];
 
 /** 押せる物の当たりの下限（px。指の端末 44・PC 36。docs/plan/web-ui-components.md §9 の K2） */
@@ -8535,7 +8535,7 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
       ...(n.body === null || n.body.scrollWidth > n.body.clientWidth ? [`d ${where}: 通知の箱が横にはみ出す（${JSON.stringify(n.body)}）`] : []),
       ...n.hits.filter((r) => r.height < HIT_MIN.phone || r.width < HIT_MIN.phone).map((r) => `${where}: 当たりが ${Math.round(r.width)}×${Math.round(r.height)}`),
     ];
-    const noticesNames = ["phone-dark-next-notices", "phone-dark-next-notices-act", "phone-dark-next-notices-zero"];
+    const noticesNames = ["phone-dark-next-notices-badge", "phone-dark-next-notices", "phone-dark-next-notices-act", "phone-dark-next-notices-zero"];
     if (noticesNames.some(wanted)) {
       const label = "next-phone-dark-notices";
       const { ctx, page } = await contextFor("phone", "dark", label);
@@ -8557,6 +8557,8 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
             await open(page, "#/tasks");
             const before = await noticesOf(page);
             if (before.badge !== "通知 3 件") problems.push(`通知: 開く前の下のタブの数が ${String(before.badge)}（通知 3 件のはず）`);
+            await blurAll(page);
+            if (problems.length === 0) await shot(page, "phone-dark-next-notices-badge");
             await page.locator(".n-tab").nth(4).click();
             await settled(page);
             const n = await noticesOf(page);

@@ -47,11 +47,17 @@
   text-underline-offset: var(--s0);
 }
 
-/* ［対応］は塗り（押せない間は n-tasks.css の disabled と同じ薄さ） */
+/* ［対応］は塗り。押せない間は塗らず、薄くもせず、地の上の弱い字（押せる塗りと見分ける） */
 .n-note-act,
 .n-note-act:active {
   background: var(--ink);
   color: var(--ground);
+}
+
+.n-note-act:disabled {
+  background: var(--surface-2);
+  color: var(--mute);
+  opacity: 1;
 }
 
 .n-note-open {

@@ -84,6 +84,8 @@ test("n-notice: 読めていない・GitHub が無効・まとめが無い・見
   const early = view({ github: null });
   assert.deepEqual([early.state, early.settled, early.rows.length], ["ready", false, 3]);
   // 無効なら github を見ない
+  // GitHub が有効か未定（status がまだ）の間も、見た印を決めない
+  assert.deepEqual([view({ githubOn: null }).settled, view({ githubOn: null }).rows.some((r: Obj) => r.kind === "github")], [false, false]);
   const off = view({ githubOn: false });
   assert.deepEqual([off.settled, off.rows.some((r: Obj) => r.kind === "github")], [true, false]);
   // 右腕の最後の行がまとめでなければ出さない
@@ -206,6 +208,26 @@ test("n-run: 通知と GitHub はいつも読み、下のタブの数は見た�
   await flush();
   assert.equal(u.keep.map.get(NOTICES_SEEN_KEY), at(2, 45));
   assert.deepEqual(u.last().badges.notices, { count: 0 });
+});
+
+test("n-run: 知らせが status より先に届いても、初めての端末は GitHub を読むまで見た印を決めない（古い GitHub の通知を数えない）", async () => {
+  const f = fakeEnv({ hash: "" });
+  for (const [path, r] of Object.entries(routes())) f.http.routes.set(path, r);
+  let release: () => void = () => {};
+  const status = routes()["/api/status"];
+  f.http.routes.set("/api/status", () => new Promise<{ status: number; body?: unknown }>((resolve) => (release = () => resolve(status))));
+  const app = createApp(f.env);
+  app.start();
+  await flush();
+  // 知らせは届いたが status はまだ: 印を覚えない
+  assert.ok(f.http.gets("/api/notices") >= 1);
+  assert.equal(f.keep.map.get(NOTICES_SEEN_KEY), undefined);
+  release();
+  await flush();
+  // status（GitHub 有効）→ GitHub が届いてから、一番新しい物（まとめ 11:45）で覚え、数は 0
+  assert.equal(f.http.gets("/api/github"), 1);
+  assert.equal(f.keep.map.get(NOTICES_SEEN_KEY), at(2, 45));
+  assert.deepEqual(f.draws.at(-1)?.badges.notices, { count: 0 });
 });
 
 test("n-run: 通知のタブを開くと数が消え、印を覚える。ほかの窓が覚えた印も取り込む", async () => {
