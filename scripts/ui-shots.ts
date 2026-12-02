@@ -730,8 +730,15 @@ function cardProblems({ demos, pc, label }: { demos: string[]; pc: boolean; labe
   if (section.querySelector('[data-demo="card-status"] [aria-busy]:not(.c-btn)') !== null) say("card-status のボタンのほかに aria-busy が在る");
   const statusButtons = section.querySelectorAll('[data-demo="card-status"] .c-status > .c-btn');
   if (statusButtons.length !== 2) say(`card-status の［やめる］の数 ${statusButtons.length}。2 のはず`);
-  const statusHeights = new Set(statusRows.map((row) => row.getBoundingClientRect().height.toFixed(1)));
-  if (statusHeights.size !== 1) say(`card-status の 3 行の高さが違う（${[...statusHeights].join("・")}）`);
+  // ［やめる］が文の下へ折り返した行（.c-status は flex-wrap。スマホの幅と Noto Sans CJK JP で長い文の行が折り返す）は比べない。1 行の行が 2 つ以上
+  const wrapped = (row: Element): boolean => {
+    const p = row.querySelector(":scope > p");
+    const btn = row.querySelector(":scope > .c-btn");
+    return p !== null && btn !== null && btn.getBoundingClientRect().top >= p.getBoundingClientRect().bottom;
+  };
+  const oneLine = statusRows.filter((row) => !wrapped(row));
+  const statusHeights = new Set(oneLine.map((row) => row.getBoundingClientRect().height.toFixed(1)));
+  if (oneLine.length < 2 || statusHeights.size !== 1) say(`card-status の 1 行の行 ${oneLine.length} つ（2 つ以上のはず）・高さ ${[...statusHeights].join("・")}（1 通りのはず）`);
   // 8. 「その他」の欄（card-q-other だけ見える）
   for (const demo of ["card-q-one", "card-q-two", "card-q-other", "card-q-busy", "card-q-session"]) {
     const fields = [...section.querySelectorAll(`[data-demo="${demo}"] textarea.c-card-other`)];
@@ -3510,7 +3517,8 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
           range.setEnd(text, len);
           const rects = [...range.getClientRects()];
           const r = rects.at(-1);
-          tail = r !== undefined && r.right <= lb.right + 0.5 && r.bottom <= lb.bottom + 0.5;
+          // 縦は字の箱の真ん中で見る（Noto Sans CJK JP は字の箱が行の高さより高く、最後の行の字の箱の下端が文の箱から 1px 出る）
+          tail = r !== undefined && r.right <= lb.right + 0.5 && (r.top + r.bottom) / 2 <= lb.bottom;
         }
         const act = last.querySelector(":scope > .c-msg-act");
         // 行の幅の上限: .c-talk の中身の幅 × .c-msg の max-width（c-talk.css。D4 から幅によらず 100%）
