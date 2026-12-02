@@ -237,3 +237,94 @@ test("n-conv: 頭の「動いている N · 待ち N」は題の右。押すと 
   assert.equal(find(expand(Conv({ view: { state: "wait", title: "会話", live }, on })), "n-live-tog").length, 1);
   assert.equal(find(tree(ready()), "n-live-tog").length, 0);
 });
+
+// ===== 右の柱の札（§4.6 の N6b。n-live.js の livesView・cardLine・runIds と n-lives.js の Lives） =====
+const { livesView, cardLine, runIds, CARD_LINES } = await load("n-live.js");
+const { Lives, CARDS_EMPTY } = (await load("n-lives.js")) as { Lives(props: Obj): unknown; CARDS_EMPTY: string };
+const turn = (id: number, kind: string, text: string): Obj => ({ id, kind, text });
+
+test("n-live: cardLine はコードの段を（コード）、<#番号> を「題」（引けなければ消す）、印の字を外して改行を空白にする", () => {
+  const names = new Map([["7", "庭の水やり"]]);
+  assert.equal(cardLine("**直しました**\n\n```ts\nconst a = 1;\n```\n> 次は <#7> と <#9>", names), "直しました （コード） 次は 「庭の水やり」 と");
+  assert.equal(cardLine("`npm test` が # 通った", names), "npm test が  通った");
+  // 閉じていないコードの段も（コード）。字でない物は空
+  assert.equal(cardLine("見ます\n```\nnpm", names), "見ます （コード）");
+  for (const v of [undefined, null, 5]) assert.equal(cardLine(v, names), "");
+});
+
+test("n-live: livesView は動いている会話ごとの札（直近 3 行・いま · 経過・［止める］）と順番待ちの行。読めていない会話は行なし", () => {
+  assert.equal(CARD_LINES, 3);
+  const turns = {
+    "5": { loaded: true, missing: false, turns: [turn(1, "owner", "1 つ目"), turn(2, "notice", "知らせ"), turn(3, "agent", "2 つ目"), turn(4, "owner", ""), turn(5, "agent", "3 つ目"), turn(6, "divider", "")] },
+  };
+  const sends = { "5": [{ key: 9, text: "送っている", state: "sending" }, { key: 10, text: "落ちた", state: "failed" }] };
+  const v = livesView({ running: [run("5"), run("7", { abortable: false }), run("5")], topics: topics(), turns, sends, at: 1000, now: 3000, stopping: new Map([["5", 3]]) });
+  assert.deepEqual([v.run, v.wait], [2, 1]);
+  assert.deepEqual(v.cards[0], {
+    id: "5",
+    title: "月ごとの集計",
+    lines: [{ key: "3", me: false, text: "2 つ目" }, { key: "5", me: false, text: "3 つ目" }, { key: "s:9", me: true, text: "送っている" }],
+    now: "Bash npm test",
+    elapsed: "1:07",
+    stop: { busy: true },
+  });
+  // 一覧で動いている 7 は順番待ちに出さない。止められないターンは stop が null
+  assert.deepEqual([v.cards[1].id, v.cards[1].lines, v.cards[1].stop], ["7", [], null]);
+  assert.deepEqual(v.waits, [{ id: "8", title: "画像の圧縮" }]);
+  // 何も無い・変な値
+  assert.deepEqual(livesView({}), { run: 0, wait: 0, cards: [], waits: [] });
+  assert.deepEqual(runIds([run("5"), run("7"), run("5"), { channelId: "" }, null]), ["5", "7"]);
+});
+
+test("n-lives: 札は 印・題・［止める］・直近の行（自分は「あなた: 」）・いま · 経過・1 行・入力欄。題と順番待ちの行は on.open、打つ・鍵・送るは会話の id 付き。form が null なら欄なし", () => {
+  const got: string[] = [];
+  const lon = {
+    open: (id: string) => got.push(`open ${id}`),
+    stop: (id: string) => got.push(`stop ${id}`),
+    input: (id: string, text: string) => got.push(`input ${id} ${text}`),
+    send: (id: string) => got.push(`send ${id}`),
+    key: (id: string, k: Obj) => (got.push(`key ${id} ${k.key}`), true),
+  };
+  const form = { kind: "input", id: "7", label: "庭の水やり に送る", placeholder: "この話題に送る", hint: "send", gate: "empty", title: "本文を入れると送れます", count: null, note: "送れませんでした。もう一度試してください" };
+  const view = {
+    run: 2,
+    wait: 1,
+    cards: [
+      { id: "5", title: "月ごとの集計", lines: [{ key: "1", me: true, text: "グラフも" }, { key: "2", me: false, text: "描きます" }], now: "Bash npm test", elapsed: "1:05", stop: { busy: false }, form: null },
+      { id: "7", title: "庭の水やり", lines: [], now: "考えています", elapsed: "0:03", stop: { busy: true }, form },
+    ],
+    waits: [{ id: "8", title: "画像の圧縮" }],
+  };
+  const t = expand(Lives({ view, on: lon }));
+  assert.equal(textOf(find(t, "n-lv-h")[0] as El), "動いている2· 待ち 1");
+  const cards = find(t, "n-lv-card");
+  assert.equal(cards.length, 2);
+  assert.deepEqual(find(cards[0] as El, "n-lv-l").map((p) => textOf(p)), ["あなた: グラフも", "描きます"]);
+  assert.equal(textOf(find(cards[0] as El, "n-lv-now")[0] as El), "Bash npm test· 1:05");
+  assert.equal(find(cards[0] as El, "n-lv-ta").length, 0);
+  assert.equal(find(cards[1] as El, "n-lv-log").length, 0);
+  // 止めている最中は「止めています」で押せない
+  const stops = find(t, "n-live-stop");
+  assert.deepEqual(stops.map((b) => [textOf(b), b.props.disabled]), [["止める", false], ["止めています", true]]);
+  // 欄: id は n-lv-ta-<id>（会話の入力欄の id と別）、label が欄を指す。押せない［送る］は aria-disabled と title
+  const ta = find(cards[1] as El, "n-lv-ta")[0] as El;
+  assert.equal(ta.props.id, "n-lv-ta-7");
+  assert.equal(find(cards[1] as El, "n-vh")[0]?.props.for, "n-lv-ta-7");
+  assert.equal(ta.props.placeholder, "この話題に送る");
+  const send = find(cards[1] as El, "n-lv-send")[0] as El;
+  assert.deepEqual([send.props["aria-disabled"], send.props.title], ["true", "本文を入れると送れます"]);
+  assert.equal(textOf(find(cards[1] as El, "n-lv-note")[0] as El), "送れませんでした。もう一度試してください");
+  (ta.props.onInput as (e: unknown) => void)({ currentTarget: { value: "あ" } });
+  let prevented = false;
+  (ta.props.onKeyDown as (e: unknown) => void)({ key: "Enter", shiftKey: false, ctrlKey: false, metaKey: false, isComposing: false, keyCode: 13, preventDefault: () => (prevented = true) });
+  press(send);
+  press(find(cards[0] as El, "n-lv-t")[0]);
+  press(stops[0]);
+  press(find(t, "n-lv-wait")[0]);
+  assert.deepEqual(got, ["input 7 あ", "key 7 Enter", "send 7", "open 5", "stop 5", "open 8"]);
+  assert.equal(prevented, true);
+  // 札も順番待ちも無い時は 1 文。view が null なら描かない
+  const empty = expand(Lives({ view: { run: 0, wait: 0, cards: [], waits: [] }, on: lon }));
+  assert.equal(textOf(find(empty, "n-lv-empty")[0] as El), CARDS_EMPTY);
+  assert.equal(Lives({ view: null, on: lon }), null);
+});

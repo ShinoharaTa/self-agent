@@ -253,6 +253,8 @@ const NEXT_SHOTS: readonly string[] = [
   ...(["dark", "light"] as const).flatMap((theme) => ["permission", "question", "close", "move", "stop"].map((kind) => `phone-${theme}-next-card-${kind}`)),
   // PC の 3 本柱（§4.6 の N6a）: 幅 1024・Ctrl+K・真ん中のタスク・真ん中の押して入る画面・明るい 1440（暗い 1440 は上の pc-dark-next-home）
   "pc-dark-next-home-1024", "pc-dark-next-find", "pc-dark-next-tasks", "pc-dark-next-look", "pc-light-next-home",
+  // 右の柱の動いている札（§4.6 の N6b）: 札 0・1・3 枚・札から送った後・幅 1024・明るい
+  "pc-dark-next-lives-zero", "pc-dark-next-lives-one", "pc-dark-next-lives", "pc-dark-next-lives-sent", "pc-dark-next-lives-1024", "pc-light-next-lives",
 ];
 
 /** 押せる物の当たりの下限（px。指の端末 44・PC 36。docs/plan/web-ui-components.md §9 の K2） */
@@ -10633,6 +10635,174 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
           finish(label, from, problems);
         });
       } finally {
+        await ctx.close();
+      }
+    }
+
+    // 右の柱の動いている札（§4.6 の N6b）: /api/running を page.route で 0・1・3 件に替える（3 件は本物の 1 件を写して会話だけ替える）。真ん中は右腕の会話
+    /** 札の今（札ごとの題・行の数・欄の id・［止める］・いま · 経過の箱と札の箱、節の見出し・空の文、真ん中の頭の「動いている N」の数、右の柱の箱のはみ出し） */
+    const livesShape = (page: Page) =>
+      page.evaluate(() => {
+        const rect = (el: Element | null) => {
+          const r = el?.getBoundingClientRect();
+          return r ? { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height } : null;
+        };
+        const body = document.querySelector(".n-col-r .n-view-body");
+        return {
+          head: document.querySelector(".n-col-r .n-lv-h")?.textContent ?? null,
+          empty: document.querySelector(".n-col-r .n-lv-empty")?.textContent ?? null,
+          cards: [...document.querySelectorAll(".n-col-r .n-lv-card")].map((c) => ({
+            title: c.querySelector(".n-lv-t")?.textContent ?? "",
+            lines: [...c.querySelectorAll(".n-lv-l")].map((l) => l.textContent ?? ""),
+            ta: c.querySelector(".n-lv-ta")?.id ?? null,
+            stop: rect(c.querySelector(".n-live-stop")),
+            send: rect(c.querySelector(".n-lv-send")),
+            now: c.querySelector(".n-lv-now")?.textContent ?? "",
+            el: rect(c.querySelector(".n-lv-el")),
+            box: rect(c),
+          })),
+          tog: document.querySelectorAll(".n-main .n-live-tog").length,
+          body: body ? { scrollWidth: body.scrollWidth, clientWidth: body.clientWidth } : null,
+        };
+      });
+    /** 札の形: 札の数・節の見出し・欄の id（n-lv-ta-<id>）・［止める］と［送る］の当たり・経過が札の中・横にはみ出さない・真ん中の頭に「動いている N」が無い */
+    const livesProblems = (l: Awaited<ReturnType<typeof livesShape>>, want: number, where: string): string[] => {
+      const out: string[] = [];
+      if (l.cards.length !== want) out.push(`${where}: 札が ${l.cards.length} 枚（${want} のはず）`);
+      if (l.head === null || !l.head.startsWith(`動いている${want}`)) out.push(`${where}: 節の見出しが ${JSON.stringify(l.head)}`);
+      if (want === 0 && l.empty === null) out.push(`${where}: 札が無い時の文が無い`);
+      if (l.tog !== 0) out.push(`${where}: 真ん中の頭に「動いている N」が ${l.tog} つ`);
+      if (l.body !== null && l.body.scrollWidth > l.body.clientWidth) out.push(`d ${where}: 右の柱の箱が横にはみ出す（${l.body.scrollWidth} > ${l.body.clientWidth}）`);
+      for (const c of l.cards) {
+        if (c.ta === null || !/^n-lv-ta-\d+$/.test(c.ta)) out.push(`${where}: 「${c.title}」の欄の id が ${String(c.ta)}`);
+        for (const [name, r] of [["［止める］", c.stop], ["［送る］", c.send]] as const) {
+          if (r === null || r.height < HIT_MIN.pc) out.push(`${where}: 「${c.title}」の${name}が ${JSON.stringify(r)}`);
+          else if (c.box !== null && r.right > c.box.right + 0.5) out.push(`${where}: 「${c.title}」の${name}が札の外（${Math.round(r.right)} > ${Math.round(c.box.right)}）`);
+        }
+        if (c.el === null || c.box === null || c.el.right > c.box.right + 0.5) out.push(`${where}: 「${c.title}」の経過が札の外（${JSON.stringify(c.el)}）`);
+        if (c.lines.length > 3) out.push(`${where}: 「${c.title}」の行が ${c.lines.length}（3 まで）`);
+      }
+      return out;
+    };
+    /** /api/running を n 件に替える（0 は空、1 は本物のまま、3 は本物の 1 件を写して T.open・T.long に）。外す関数を返す */
+    const RUNNING = "**/api/running";
+    async function runningAs(page: Page, n: 0 | 1 | 3): Promise<() => Promise<void>> {
+      const handler = async (route: Route): Promise<void> => {
+        if (n === 1) {
+          await route.continue();
+          return;
+        }
+        if (n === 0) {
+          await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ turns: [] }) });
+          return;
+        }
+        const res = await route.fetch();
+        const data = (await res.json()) as { turns: Array<Record<string, unknown>> };
+        const first = data.turns[0];
+        const turns = first === undefined ? [] : [
+          first,
+          { ...first, channelId: T.open, turnSeq: 7, toolCalls: 2, label: "Read docs/plan.md", steps: ["Read docs/plan.md"], elapsedMs: 412_000 },
+          { ...first, channelId: T.long, turnSeq: 3, toolCalls: 0, label: undefined, steps: [], elapsedMs: 8_000 },
+        ];
+        await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ...data, turns }) });
+      };
+      await page.route(RUNNING, handler);
+      return () => page.unroute(RUNNING, handler);
+    }
+    /** 右の柱の箱だけを札の節まで送る（絵に札が入るように。scrollIntoView は overflow: hidden の祖先まで送るので使わない） */
+    const toLives = async (page: Page): Promise<void> => {
+      await page.evaluate(() => {
+        const body = document.querySelector(".n-col-r .n-view-body");
+        const lv = document.querySelector(".n-col-r .n-lv");
+        if (body && lv) body.scrollTop += lv.getBoundingClientRect().top - body.getBoundingClientRect().top;
+      });
+      await settled(page);
+    };
+    const livesNames = ["pc-dark-next-lives-zero", "pc-dark-next-lives-one", "pc-dark-next-lives", "pc-dark-next-lives-sent", "pc-dark-next-lives-1024", "pc-light-next-lives"];
+    for (const theme of ["dark", "light"] as const) {
+      const names = livesNames.filter((name) => name.startsWith(`pc-${theme}-`));
+      if (!names.some(wanted)) continue;
+      const label = `next-pc-${theme}-lives`;
+      const { ctx, page } = await contextFor("pc", theme, label);
+      // 札の会話の既読の POST（札では既読にしない。§3.2 の 4）
+      const reads: string[] = [];
+      const onRead = (req: PageRequest): void => {
+        if (req.method() === "POST" && /\/api\/topics\/ch:\d+\/read$/.test(new URL(req.url()).pathname)) reads.push(new URL(req.url()).pathname);
+      };
+      page.on("request", onRead);
+      try {
+        await step(`next-lives-${theme}`, names, async () => {
+          const from = logLines.length;
+          const problems: string[] = [];
+          const cardReads = (): string[] => reads.filter((r) => r.endsWith(`ch:${T.run}/read`) || r.endsWith(`ch:${T.open}/read`) || r.endsWith(`ch:${T.long}/read`));
+          if (theme === "dark") {
+            for (const n of [0, 1] as const) {
+              const off = await runningAs(page, n);
+              try {
+                await open(page);
+                await toLives(page);
+                problems.push(...colsProblems(await colsOf(page), `札 ${n} 枚`), ...livesProblems(await livesShape(page), n, `札 ${n} 枚`));
+                if (problems.length === 0) await shot(page, n === 0 ? "pc-dark-next-lives-zero" : "pc-dark-next-lives-one");
+              } finally {
+                await off();
+              }
+            }
+          }
+          const off = await runningAs(page, 3);
+          try {
+            await open(page);
+            await toLives(page);
+            const three = await livesShape(page);
+            problems.push(...colsProblems(await colsOf(page), "札 3 枚"), ...livesProblems(three, 3, "札 3 枚"));
+            if (three.cards.some((c) => c.lines.length === 0)) problems.push(`札 3 枚: 直近の行の無い札が在る（${three.cards.map((c) => c.lines.length).join("・")}）`);
+            // 経過は 1 秒ごとに進む
+            await wait(1200);
+            const later = await livesShape(page);
+            if (later.cards[0]?.now === three.cards[0]?.now) problems.push(`札 3 枚: 1.2 秒で経過が進まない（${JSON.stringify(later.cards[0]?.now)}）`);
+            if (problems.length === 0) await shot(page, theme === "dark" ? "pc-dark-next-lives" : "pc-light-next-lives");
+            if (theme === "dark") {
+              // 札から送る: その会話へ POST が 1 回（作り物のサーバーには届かせず 202）。欄は空になり、札の最後の行が送った文。真ん中の会話は替わらない
+              const posted: string[] = [];
+              let turnId = 990001;
+              const onSend = async (route: Route): Promise<void> => {
+                posted.push(new URL(route.request().url()).pathname);
+                await route.fulfill({ status: 202, contentType: "application/json", body: JSON.stringify({ turnId: turnId++, link: null }) });
+              };
+              await page.route(SEND_POST, onSend);
+              try {
+                const title = (await colsOf(page)).title;
+                const ta = page.locator(`#n-lv-ta-${T.open}`);
+                await ta.fill("ここまでで一度まとめて");
+                await ta.press("Enter");
+                await settled(page);
+                await toLives(page);
+                const sentShape = await livesShape(page);
+                const card = sentShape.cards.find((c) => c.ta === `n-lv-ta-${T.open}`);
+                if (posted.length !== 1 || posted[0] !== `/api/channels/${T.open}/messages`) problems.push(`札から送る: POST が ${JSON.stringify(posted)}`);
+                if ((await ta.inputValue()) !== "") problems.push("札から送る: 欄が空にならない");
+                if (card === undefined || !(card.lines.at(-1) ?? "").includes("ここまでで一度まとめて")) problems.push(`札から送る: 札の最後の行が ${JSON.stringify(card?.lines)}`);
+                if ((await colsOf(page)).title !== title) problems.push("札から送る: 真ん中の会話が替わった");
+                if (problems.length === 0) await shot(page, "pc-dark-next-lives-sent");
+              } finally {
+                await page.unroute(SEND_POST, onSend);
+              }
+              // 幅 1024（3 本柱の下限）でも札は右の柱の中
+              await page.setViewportSize({ width: 1024, height: 768 });
+              await settled(page);
+              await toLives(page);
+              problems.push(...colsProblems(await colsOf(page), "札 幅 1024"), ...livesProblems(await livesShape(page), 3, "札 幅 1024"));
+              if (problems.length === 0) await shot(page, "pc-dark-next-lives-1024");
+              await page.setViewportSize(VIEWPORTS.pc.viewport);
+              await settled(page);
+            }
+          } finally {
+            await off();
+          }
+          if (cardReads().length > 0) problems.push(`札の会話の既読が送られた（${cardReads().join("・")}）`);
+          finish(label, from, problems);
+        });
+      } finally {
+        page.off("request", onRead);
         await ctx.close();
       }
     }

@@ -126,6 +126,11 @@ const app = createApp({
       const grow = ta.closest(".n-compose-grow");
       if (grow) grow.setAttribute("data-v", text);
     },
+    /** 右の柱の札のその会話の入力欄に字を書く（札が出た・送った・戻した時だけ。無ければ何もしない。§4.6 の N6b） */
+    liveDraft(id, text) {
+      const ta = document.getElementById("n-lv-ta-" + id);
+      if (ta) ta.value = text;
+    },
     /** 伸びの写しだけを書く（打った時。value は触らない = 変換中の字と caret を壊さない） */
     grow(text) {
       const grow = document.querySelector(".n-main .n-compose-grow");

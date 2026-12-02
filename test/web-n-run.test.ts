@@ -3624,3 +3624,133 @@ test("n-run: Mac（page.mac）の探す欄は ⌘K だけ。Ctrl+K と Shift・A
   assert.equal(t.app.keyDown("k", false, { meta: true }), true);
   assert.deepEqual(t.log.slice(from).filter((l) => l === "focusFind"), ["focusFind"]);
 });
+
+// ===== 右の柱の札（§4.6 の N6b）: 1024px 以上で動いている会話ごとの札（直近 3 行・いま · 経過・［止める］・小さい入力欄）。ID・本文は作り物 =====
+/** 動いている会話と送る口の在る作り物（"5" と "7" が動いている） */
+function cardWorldN6() {
+  const w = sendWorld();
+  const live = { list: [liveRun("5"), liveRun("7", { turnSeq: 9, label: "Read b.ts" })] as Obj[] };
+  w.routes["/api/running"] = () => ({ status: 200, body: { turns: live.list.map((r) => ({ ...r })) } });
+  return { ...w, live };
+}
+/** 最後に描いた札（id → 札） */
+const livesOf = (t: { last(): Obj }): Map<string, Obj> => new Map((t.last().lives?.cards ?? []).map((c: Obj) => [c.id, c]));
+
+test("n-run: 1024px 以上は右の柱に動いている会話の札（直近 3 行・いま · 経過）を渡し、札の会話の行も読む。頭の「動いている N」は出さず、スマホの形では札を渡さない（§4.6 の N6b）", async () => {
+  const w = cardWorldN6();
+  w.db["5"]?.push(row(22, "owner", "グラフも"), row(23, "agent", "```\nnpm run chart\n```\n描きます"));
+  const t = boot({ hash: "#/topics", wide: true }, w.routes);
+  await flush();
+  const p = t.last();
+  assert.equal(p.talk.id, HAND);
+  assert.equal(p.talk.live, null);
+  assert.ok(turnGets(t, "5") >= 1 && turnGets(t, "7") >= 1);
+  const cards = livesOf(t);
+  assert.deepEqual([...cards.keys()], ["5", "7"]);
+  assert.deepEqual(cards.get("5")?.lines.map((l: Obj) => [l.me, l.text]), [[false, "調べます。"], [true, "グラフも"], [false, "（コード） 描きます"]]);
+  assert.deepEqual([cards.get("5")?.now, cards.get("5")?.elapsed, cards.get("5")?.stop], ["Bash npm test", "0:05", { busy: false }]);
+  assert.equal(cards.get("7")?.form.id, "7");
+  assert.equal(cards.get("7")?.form.placeholder, "この話題に送る");
+  // 経過は 1 秒ごとに進む（真ん中の会話は動いていない）
+  assert.equal(ticks(t).length, 1);
+  t.clock.late(2000);
+  await t.clock.ring(ticks(t)[0]?.id ?? -1);
+  assert.equal(livesOf(t).get("5")?.elapsed, "0:07");
+  // 札の会話の行が届いても既読は送らない（真ん中の右腕だけ）
+  w.db["7"]?.push(row(12, "agent", "水やりは 3 回"));
+  await t.clock.advance(POLL.TURNS_BUSY);
+  assert.equal(livesOf(t).get("7")?.lines.at(-1)?.text, "水やりは 3 回");
+  assert.equal(readPosts(t, "7"), 0);
+  assert.equal(readPosts(t, "5"), 0);
+  // 終わった会話の札は消え、その会話の行は読まなくなる
+  w.live.list = [liveRun("5")];
+  await t.clock.advance(POLL.RUNNING_BUSY);
+  assert.deepEqual([...livesOf(t).keys()], ["5"]);
+  const gets7 = turnGets(t, "7");
+  await t.clock.advance(POLL.TURNS_IDLE * 2);
+  assert.equal(turnGets(t, "7"), gets7);
+  // スマホの形: 札を渡さず、頭の「動いている 1」に戻る
+  t.page.widening = false;
+  t.app.widened();
+  t.last().on.tab("talk");
+  t.last().on.open("7");
+  await flush();
+  assert.equal(t.last().lives, null);
+  assert.equal(t.last().talk.live.run, 1);
+});
+
+test("n-run: 札から送ると、その会話へ POST が出る（二重に送らない・送っている間は押せない・真ん中の会話は替わらない）。真ん中に出ている会話の札には入力欄を出さない（§4.6 の N6b）", async () => {
+  const w = cardWorldN6();
+  const h = held();
+  w.routes["/api/channels/7/messages"] = h.route;
+  const t = boot({ hash: "#/ch/5", wide: true }, w.routes);
+  await flush();
+  // 真ん中が 5: 5 の札は入力欄なし、7 の札は欄（出た時に下書きを書く）
+  assert.equal(livesOf(t).get("5")?.form, null);
+  assert.ok(t.log.includes("liveDraft 7 0"));
+  assert.ok(!t.log.some((l) => l.startsWith("liveDraft 5 ")));
+  // 欄の出ていない会話・空の欄は聞かない
+  t.app.on.liveInput("5", "だめ");
+  t.app.on.liveSend("5");
+  t.app.on.liveSend("7");
+  assert.equal(sent(t, "5").length + sent(t, "7").length, 0);
+  // 打つ: 下書きは会話の入力欄と同じ鍵
+  t.app.on.liveInput("7", "水やりを止めて");
+  assert.deepEqual(savedDrafts(t), { "7": "水やりを止めて" });
+  assert.equal(livesOf(t).get("7")?.form.gate, "ok");
+  // Enter で送る（PC）。欄は空になり、送っている間は押せない。2 回目は送らない
+  assert.equal(t.app.on.liveKey("7", ENTER), true);
+  t.app.on.liveSend("7");
+  assert.equal(sent(t, "7").length, 1);
+  assert.deepEqual(sent(t, "7")[0]?.body, { text: "水やりを止めて" });
+  assert.equal(t.page.lives.get("7"), "");
+  assert.equal(livesOf(t).get("7")?.form.gate, "sending");
+  assert.equal(livesOf(t).get("7")?.lines.at(-1)?.text, "水やりを止めて");
+  assert.deepEqual(savedDrafts(t), {});
+  assert.equal(t.last().talk.id, "5");
+  await h.release({ status: 202, body: { turnId: 601, link: null } });
+  assert.equal(livesOf(t).get("7")?.form.gate, "empty");
+  // 札の会話の既読は送らない
+  assert.equal(readPosts(t, "7"), 0);
+});
+
+test("n-run: 札から送れなかったら文を札の欄に戻し、その札の欄の上に理由を 1 行（打つと消える）。［止める］が通らなかった時もその札に 1 行（§4.6 の N6b）", async () => {
+  const w = cardWorldN6();
+  w.routes["/api/channels/7/messages"] = fail503;
+  w.routes["/api/channels/7/turns/9/abort"] = { status: 409, body: { error: "stale" } };
+  const h = held();
+  w.routes["/api/channels/5/turns/4/abort"] = h.route;
+  const t = boot({ hash: "#/topics", wide: true }, w.routes);
+  await flush();
+  t.app.on.liveInput("7", "あと 1 回");
+  t.app.on.liveSend("7");
+  await flush();
+  assert.equal(t.page.lives.get("7"), "あと 1 回");
+  assert.deepEqual(savedDrafts(t), { "7": "あと 1 回" });
+  assert.equal(livesOf(t).get("7")?.form.note, "送れませんでした。Bot が Discord につながっていません");
+  t.app.on.liveInput("7", "あと 1 回だけ");
+  assert.equal(livesOf(t).get("7")?.form.note, null);
+  // ［止める］: 押している間は「止めています」で、2 回目は送らない
+  t.app.on.liveStop("5");
+  t.app.on.liveStop("5");
+  assert.equal(t.log.filter((x) => x === "POST /api/channels/5/turns/4/abort").length, 1);
+  assert.deepEqual(livesOf(t).get("5")?.stop, { busy: true });
+  await h.release({ status: 200, body: { aborted: true } });
+  // 通らなかった: その札の欄の上に、題を付けずに 1 行（真ん中の右腕の欄には出さない）
+  t.app.on.liveStop("7");
+  await flush();
+  assert.equal(livesOf(t).get("7")?.form.note, "この操作は古くなっています");
+  assert.equal(livesOf(t).get("7")?.stop.busy, false);
+  assert.equal(t.last().talk.compose.note, null);
+});
+
+test("n-run: ほかの窓が下書きを替えても、札に出ている欄の字は替えない（§4.6 の N6b）", async () => {
+  const w = cardWorldN6();
+  const t = boot({ hash: "#/topics", wide: true }, w.routes);
+  await flush();
+  t.app.on.liveInput("7", "ここで打っている");
+  t.keep.map.set(DRAFTS_KEY, JSON.stringify({ "7": "ほかの窓", "5": "ほかの窓の 5" }));
+  t.app.kept(DRAFTS_KEY);
+  t.app.on.liveSend("7");
+  assert.deepEqual(sent(t, "7")[0]?.body, { text: "ここで打っている" });
+});

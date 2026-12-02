@@ -48,6 +48,7 @@ export const shellOf = (props: Obj): Tree[] => expand(Shell(props));
  * 焦点（§4.6 の N1b-3）: page.refocus は log に "refocus <to>" を残し、page.lost（焦点が失われているか。書き換えられる）が真なら行き先へ移す（lost を偽に、"input" なら page.inside を真に）。page.inInput は page.inside を返す。
  * 見えている高さ（§4.6 の N1b-4）: page.view は page.vv（検査が決める。null なら visualViewport が無い）の写しを返す。page.fit は log に "fit <h> <top> <kb>"（null なら "fit null"）を残して page.fits に、page.pin は log に "pin" を残して page.pins を数える。
  * 柱（§4.6 の N6a）: wide は 1024px 以上か（page.widening を書き換えられる）、mac は Mac か（o.mac）。page.focusFind は log に "focusFind" を残す
+ * 右の柱の札（§4.6 の N6b）: page.liveDraft は札の欄の字（page.lives）を書き、log には会話の id と字数だけを残す
  */
 export function fakeEnv(o: { hash?: string; mark?: Mark; kept?: Record<string, string>; visible?: boolean; touch?: boolean; wide?: boolean; mac?: boolean } = {}) {
   // ===== 通信 =====
@@ -244,6 +245,12 @@ export function fakeEnv(o: { hash?: string; mark?: Mark; kept?: Record<string, s
     grow(text: string): void {
       log.push(`grow ${text.length}`);
       page.mirror = text;
+    },
+    /** 右の柱の札の入力欄の字（§4.6 の N6b。会話の id → 字。page.liveDraft だけが書く） */
+    lives: new Map<string, string>(),
+    liveDraft(id: string, text: string): void {
+      log.push(`liveDraft ${id} ${text.length}`);
+      page.lives.set(id, text);
     },
     refocus(to: string): void {
       log.push(`refocus ${to}`);

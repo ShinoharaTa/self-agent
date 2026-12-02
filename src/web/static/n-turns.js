@@ -48,14 +48,17 @@ function reply(r, call) {
   return html`<li key=${r.key} data-k=${r.key}>${opener(r, call, OPEN.row.class, undefined, inner) || html`<span class=${OPEN.row.class}>${inner}</span>`}</li>`;
 }
 
-/** あなたの番のタブの面。view は turnView の結果（無ければ読み込み中）、on = { open(channelId), card(channelId, name, ...args) } */
-export function Turns({ view, on }) {
+/**
+ * あなたの番のタブの面。view は turnView の結果（無ければ読み込み中）、on = { open(channelId), card(channelId, name, ...args) }。
+ * after は面の中身の後ろ（同じ縦に送る箱の中）に置く節（1024px 以上の右の柱の「動いている」の札。§4.6 の N6b。在る時だけ）
+ */
+export function Turns({ view, on, after }) {
   const v = view && typeof view === "object" ? view : { state: "wait" };
   const h = on || {};
   const call = (name, ...args) => {
     if (typeof h[name] === "function") h[name](...args);
   };
-  if (v.state !== "ready") return html`<${View} title="あなたの番"><div class="n-turns"><p class="n-tasks-msg" aria-busy="true">読み込み中</p></div><//>`;
+  if (v.state !== "ready") return html`<${View} title="あなたの番"><div class="n-turns"><p class="n-tasks-msg" aria-busy="true">読み込み中</p></div>${after || null}<//>`;
   const cards = Array.isArray(v.cards) ? v.cards : [];
   const replies = Array.isArray(v.replies) ? v.replies : [];
   return html`<${View} title="あなたの番">
@@ -71,5 +74,6 @@ export function Turns({ view, on }) {
           </section>`
         : null}
     </div>
+    ${after || null}
   <//>`;
 }

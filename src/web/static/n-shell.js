@@ -1,7 +1,7 @@
 // 新しい入口の組み立て（docs/plan/web-ui-home.md §4.5 の N0b）: 帯 → 下のタブの面 → 下のタブ → 押して入る画面。組むだけで、状態は入口（n-app.js）が持つ。
 // 会話のタブは会話の面（Conv。§4.6 の N1a-4）、話題のタブは話題の面（Topics。§4.6 の N2a）、タスクのタブはタスクの面（Tasks。§4.6 の N4a）、通知のタブは通知の面（Notices。§4.6 の N4b）、あなたの番のタブはあなたの番の面（Turns。§4.6 の N3a）。押して入る画面は設定（Look）と話題を始める（Start。§4.6 の N2b）と取り込み（Take。§4.6 の N2d）と「この話題」（Ops）と「場所を替える」（Place。どちらも §4.6 の N2c）。押して入る画面が出ている間、裏の面とタブは inert（焦点が行かない）
 // 1024px 以上（wide。§4.6 の N6a）は 3 本柱: 左 = 話題の面と足元の 通知・タスク、真ん中 = 会話・タスク・通知（タスク・通知は頭に「‹ 会話」）と押して入る画面、右 = あなたの番の面。下のタブは出さない。
-// 押して入る画面は真ん中の柱だけを覆い、出ている間は 3 本とも inert。右の柱の動いている札（N6b）は、あなたの番の面の下に足す
+// 押して入る画面は真ん中の柱だけを覆い、出ている間は 3 本とも inert。右の柱の動いている札（Lives。§4.6 の N6b）は、あなたの番の面の下（同じ縦に送る箱の中）に置く
 import { html } from "./c-lib.js";
 import { Band } from "./n-band.js";
 import { Conv } from "./n-conv.js";
@@ -12,6 +12,7 @@ import { Notices } from "./n-notices.js";
 import { Ops, Place } from "./n-ops.js";
 import { PUSH_TITLE } from "./n-route.js";
 import { Icon } from "./n-icon.js";
+import { Lives } from "./n-lives.js";
 import { Tabs, countOf } from "./n-tabs.js";
 import { Take, TakeFoot } from "./n-takeover.js";
 import { Tasks } from "./n-tasks.js";
@@ -38,12 +39,13 @@ const FOOT = [
  * start は話題を始めるの形（n-start.js の startView。#/new の時だけ使う）。take は取り込みの形（n-take.js の takeView。#/cc/<id> の時だけ使う）。ops は「この話題」の形（n-op.js の opsView。#/ch/<id>/topic の時だけ使う）。place は「場所を替える」の形（n-place.js の placeView。#/ch/<id>/place の時だけ使う）。
  * typing が真なら打っている間（§4.6 の N1b-3。タッチが主の端末で入力欄に焦点が在る間）で、下のタブを描かない。
  * wide が真なら 1024px 以上の 3 本柱（§4.6 の N6a）。base は真ん中のタブ（会話・タスク・通知）で、topics と turn はいつも渡る。タスク・通知の頭の「‹ 会話」は on.talkBack()、足元の行は tab(id)。
+ * lives は右の柱の札の形（n-live.js の livesView に札ごとの form を足した物。wide の時だけ使う。§4.6 の N6b）。札の題・順番待ちの行は open(id)、［止める］は liveStop(id)、入力欄は liveInput(id, text)・liveSend(id)・liveKey(id, k) → boolean。
  * on = { tab(id), look(), back(), gone(), theme(id), color(id), reopen(), open(id), hand(), older(), end(), scroll(box), input(id, text), send(id), key(id, k) → boolean,
  * live(), goLive(id), stop(id), cont(id)（§4.6 の N1c）, card(name, ...args)（§4.6 の N1d）, taskDone(id), taskReopen(id), remSkip(id), remAsk(id), remKeep(), remStop(id), taskMore()（§4.6 の N4a）, noteAct(id)（§4.6 の N4b）,
  * topicFind(text), topicDone(key), topicOthers()（§4.6 の N2a。行は open(id)・右腕は hand()・［設定］は look()）, start(place?), startPlace(id), startModel(id), startInput(text), startSubmit()（§4.6 の N2b）,
  * takeGo(), takeOk(), takeNo(), takeRecheck()（§4.6 の N2d）, more(), moreOff(), moreGo(key), opAct(key), opKeep(), opYes(key), opMode(id), placePick(id), placeKeep(), placeYes(id)（§4.6 の N2c） }
  */
-export function Shell({ route, base, leaving, band, gate, pref, badges, talk, tasks, notices, topics, turn, start, take, ops, place, typing, wide, on }) {
+export function Shell({ route, base, leaving, band, gate, pref, badges, talk, tasks, notices, topics, turn, start, take, ops, place, typing, wide, lives, on }) {
   const h = on || {};
   const call = (name, ...args) => {
     if (typeof h[name] === "function") h[name](...args);
@@ -132,6 +134,13 @@ export function Shell({ route, base, leaving, band, gate, pref, badges, talk, ta
     ? html`<${Push} title=${PUSH_TITLE[route.name]} leaving=${leaving === true} onBack=${() => call("back")} onGone=${() => call("gone")} foot=${isNew && start ? html`<${StartFoot} view=${start} />` : isTake ? html`<${TakeFoot} view=${take} on=${takeOn} />` : null}>${body}<//>`
     : null;
   if (wide === true) {
+    const livesOn = {
+      open: (id) => call("open", id),
+      stop: (id) => call("liveStop", id),
+      input: (id, text) => call("liveInput", id, text),
+      send: (id) => call("liveSend", id),
+      key: (id, k) => typeof h.liveKey === "function" && h.liveKey(id, k) === true,
+    };
     const back = html`<button type="button" class="n-col-back" onClick=${() => call("talkBack")}><${Icon} name="back" size="back" />会話</button>`;
     return html`<div class=${ROOT.wide.class}>
       <${Band} text=${band} />
@@ -152,8 +161,8 @@ export function Shell({ route, base, leaving, band, gate, pref, badges, talk, ta
           ? html`<${Notices} view=${notices} on=${noticesOn} lead=${back} />`
           : html`<${Conv} view=${talk} on=${talkOn} />`}
       </main>
-      <aside class="n-col n-col-r" aria-label="あなたの番" inert=${pushed}>
-        <${Turns} view=${turn} on=${turnsOn} />
+      <aside class="n-col n-col-r" aria-label="あなたの番と動いている話題" inert=${pushed}>
+        <${Turns} view=${turn} on=${turnsOn} after=${html`<${Lives} view=${lives} on=${livesOn} />`} />
       </aside>
       ${pushView}
     </div>`;

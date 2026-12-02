@@ -35,10 +35,13 @@
 // PC の 3 本柱（§4.6 の N6a）: 1024px 以上（page.wide）では、話題の面を左・あなたの番の面を右にいつも出し、真ん中は会話・タスク・通知（centerBase）。
 // 経路が #/topics・#/turn の時の真ん中は会話のタブと同じ（最後に開いていた会話。無ければ右腕）なので、幅を跨いでも経路はそのまま・同じ会話。
 // 真ん中のタスク・通知は「‹ 会話」か Esc で会話のタブへ戻る（タブと同じく履歴を置き換える）。Ctrl+K（Mac は ⌘K）は左の柱の探す欄へ
+// 右の柱の札（§4.6 の N6b）: 1024px 以上では、あなたの番の面の下に動いている会話ごとの札（n-live.js の livesView）。札の会話の行も読み、その変化で描く（真ん中の会話は真ん中の購読が描く）。
+// 札では既読にしない（設計書 §3.2 の 4。maybeRead は真ん中の会話だけを見る）。送る・止めるは会話の物と同じ口と印（送っている最中・止めている最中・入力欄の上の 1 行・下書きの鍵）。
+// 真ん中にその会話の入力欄が出ている札は入力欄を出さない（1 つの会話の欄を 2 つにしない）。PC では会話の頭の「動いている N · 待ち N」を出さない（札がその代わり）
 import { answerNote, cardKeys, cardsView, closeNote, emptyDraft, moveNote, permitNote, pickLabel, pickOther, questionPicks } from "./n-ask.js";
 import { BAND_HOLD_MS, bandOf } from "./n-band.js";
 import { OLDER_PX, PINCH_RECHECK_MS, PINCH_SLACK, canMarkRead, findMod, handChannel, keepTop, lastRowId, nearEnd, newBelow, viewFit } from "./n-calc.js";
-import { contNote, liveTitle, liveView, pruneStopping, resendNote, runOf, stopNote, tailView } from "./n-live.js";
+import { contNote, liveTitle, liveView, livesView, pruneStopping, resendNote, runIds, runOf, stopNote, tailView } from "./n-live.js";
 import { NOTICES_SEEN_KEY, actNote, actResult, nextSeen, noticesView } from "./n-notice.js";
 import { MODE_ROWS, SUMMARY_MAX_MS, lastRealId, modeNote, modeText, opNote, opsView, summaryLive, waitText } from "./n-op.js";
 import { moreItems, pinMax, pinNote, placeAccepted, placeNote, placeView } from "./n-place.js";
@@ -68,6 +71,7 @@ export const LIVE_TICK_MS = 1000;
  * view は見えている所の { height, width, top, scale }（無ければ null）、fit は viewFit の答えを根に書く（null なら全部 外す）、pin はずらされたページを上へ戻す。
  * focusSel(sel, lost) は下のタブの面の中で sel に当たる最初の要素へ焦点を送る（無ければ何もしない。lost が真なら焦点が失われている時だけ））。focusPushSel(sel, lost) は押して入る画面の中で同じ事をする（取り込みの確かめの［やめる］・「この話題」）。
  * wide は 1024px 以上か（測るだけ。§4.6 の N6a）、mac は Mac か（探す欄のキーが ⌘K。無ければ偽）、focusFind は左の柱の探す欄へ焦点を送る（無ければ何もしない）。
+ * liveDraft(id, text) は右の柱の札のその会話の入力欄に字を書く（無ければ何もしない。§4.6 の N6b）。
  * 返す口は start・on・routeChanged・keyDown(key, composing, mods)・kept(key)・shown・schemeChanged・resized・viewport・widened（n-app.js がイベントにつなぐ）
  */
 export function createApp(env) {
@@ -181,6 +185,10 @@ export function createApp(env) {
   let shownStrip = null;
   /** 最後に描いた入力欄の形（打った時に、形が替わったかを比べる） */
   let shownForm = null;
+  /** 右の柱の札で入力欄が出ている会話（id → 最後に描いた入力欄の形。§4.6 の N6b）。打つ・送るは、ここに在る会話から来た時だけ聞く */
+  let shownCards = new Map();
+  /** 札の会話の行の購読（id → 外す関数。真ん中の会話と同じ id の物は、真ん中の購読が描く） */
+  const cardSubs = new Map();
   let leaveTimer = null;
   let bandTimer = null;
   /** 今読んでいる会話（{ id, off: 購読を外す }。会話のタブが下に無い・会話が決まらない間は null） */
@@ -320,8 +328,37 @@ export function createApp(env) {
     const tasks = centerBase().tab === "tasks" ? TASKS_OPEN : TASKS_ALWAYS;
     const topicsTab = topicsShown();
     const models = startOpen() ? ["models"] : [];
-    store.need(id === null ? ["status", "topics", ...(topicsTab ? ["running"] : []), ...tasks, ...NOTICES, ...models] : ["status", "topics", "running", "turns:" + id, ...tasks, ...NOTICES, ...models]);
+    const cards = syncCards(id);
+    store.need(id === null ? ["status", "topics", ...(topicsTab ? ["running"] : []), ...cards, ...tasks, ...NOTICES, ...models] : ["status", "topics", "running", "turns:" + id, ...cards, ...tasks, ...NOTICES, ...models]);
     return base !== null && prev !== null && prev !== id && S.route.kind === "tab" && S.next === null;
+  }
+
+  /**
+   * 右の柱の札の会話（1024px 以上で動いている会話。§4.6 の N6b）の行の購読を合わせ、読む種類（turns:<id>。真ん中の会話 talk の分は除く）を返す。
+   * 札の会話の行・送っている最中の文が替わったら描く（その時 真ん中の会話になっていれば、真ん中の購読に任せる）
+   */
+  function syncCards(talk) {
+    const ids = S.wide ? runIds(store.get().running) : [];
+    for (const [id, off] of cardSubs) {
+      if (ids.includes(id)) continue;
+      off();
+      cardSubs.delete(id);
+    }
+    for (const id of ids) {
+      if (cardSubs.has(id)) continue;
+      const changed = () => {
+        if (talkSub === null || talkSub.id !== id) draw();
+      };
+      const offs = [store.subscribe("turns:" + id, changed), store.subscribe("sends:" + id, changed)];
+      cardSubs.set(id, () => offs.forEach((off) => off()));
+    }
+    return ids.filter((id) => id !== talk).map((id) => "turns:" + id);
+  }
+
+  /** 札の会話が替わったか（1024px 以上で、動いている会話の並びが今の購読と違う） */
+  function cardsMoved() {
+    const ids = S.wide ? runIds(store.get().running) : [];
+    return ids.length !== cardSubs.size || ids.some((id) => !cardSubs.has(id));
   }
 
   /**
@@ -360,7 +397,8 @@ export function createApp(env) {
    */
   function withBelow(view, st) {
     const now = clock.now();
-    const live = liveView({ running: st.running, topics: st.topics, at: runAt, now, stopping: S.stopping, open: S.liveOpen });
+    // 1024px 以上は頭の「動いている N · 待ち N」を出さない（右の柱の札がその代わり。§4.6 の N6b）
+    const live = S.wide ? null : liveView({ running: st.running, topics: st.topics, at: runAt, now, stopping: S.stopping, open: S.liveOpen });
     // 会話の上の 1 段（§4.6 の N5。読めていない・消えた会話でも出す）
     const strip = stripView({ topics: st.topics, seen: st.seen, running: st.running, open: view.id, title: view.title });
     if (view.state !== "ready") return { ...view, compose: null, live, tail: null, cards: [], more: null, strip };
@@ -695,7 +733,7 @@ export function createApp(env) {
     const st = store.get();
     // 止めたターンが消えた・別のターンになった会話は、また止められる。動いている・待ちが無くなったら一覧を閉じる
     S.stopping = pruneStopping(S.stopping, st.running);
-    if (S.liveOpen && liveView({ running: st.running, topics: st.topics, at: runAt, now: 0, stopping: null, open: false }) === null) S.liveOpen = false;
+    if (S.liveOpen && (S.wide || liveView({ running: st.running, topics: st.topics, at: runAt, now: 0, stopping: null, open: false }) === null)) S.liveOpen = false;
     const since = S.offlineAt === null ? 0 : clock.now() - S.offlineAt;
     const offlineMs = S.offlineHeld ? Math.max(BAND_HOLD_MS, since) : since;
     const talk = talkBase() ? talkOf(st) : null;
@@ -732,6 +770,7 @@ export function createApp(env) {
     if (!turnBase) turnAsk.leave();
     pruneAnswered(st);
     const turn = turnView({ topics: st.topics, seen: st.seen, zone: st.status && typeof st.status.timeZone === "string" ? st.status.timeZone : null, now: clock.now(), ask: turnAsk.input(st) });
+    const lives = S.wide ? livesOf(st, next) : null;
     // 話題を始めるの形は #/new に入った時に作り、出たら捨てる（出の動きの間は描き続ける）
     // 「この話題」の確かめ・押した行の 1 行・送っているモードは、画面を出たら戻す
     const onOps = S.route.kind === "push" && S.route.name === "topic";
@@ -774,6 +813,7 @@ export function createApp(env) {
       place: onPlace ? placeShape(st) : null,
       typing: S.typing,
       wide: S.wide,
+      lives,
       on,
     });
     // 経過の字が出ているのは、今の会話の尾の行と、開いている一覧だけ
@@ -781,7 +821,8 @@ export function createApp(env) {
     const counting = shown !== null && Array.isArray(shown.cards) && shown.cards.some((c) => typeof c.left === "string" && c.left !== "");
     // あなたの番のカードの許可・質問の残りも同じ
     const turnCounting = turnBase && turn.cards.some((c) => c.answer && typeof c.answer.left === "string" && c.answer.left !== "");
-    const ticking = (talk !== null && talk.id !== null && (runOf(st.running, talk.id) !== null || (S.liveOpen && Array.isArray(st.running) && st.running.length > 0) || counting)) || turnCounting;
+    // 右の柱の札の経過も同じ（§4.6 の N6b）
+    const ticking = (talk !== null && talk.id !== null && (runOf(st.running, talk.id) !== null || (S.liveOpen && Array.isArray(st.running) && st.running.length > 0) || counting)) || turnCounting || (lives !== null && lives.cards.length > 0);
     armTick(ticking && page.visible());
     shownForm = form;
     const stripNow = shown !== null && Array.isArray(shown.strip) ? (shown.strip.find((x) => x.current) || { key: null }).key : null;
@@ -793,6 +834,10 @@ export function createApp(env) {
       shownCompose = next;
       if (next !== null) page.draft(drafts.get(next) || "");
     }
+    // 札の入力欄が新しく出た会話は、描いた直後に欄の字をその会話の下書きにする（欄は制御しない）
+    const cardForms = new Map(lives === null ? [] : lives.cards.filter((c) => c.form !== null).map((c) => [c.id, c.form]));
+    for (const id of cardForms.keys()) if (!shownCards.has(id) && typeof page.liveDraft === "function") page.liveDraft(id, drafts.get(id) || "");
+    shownCards = cardForms;
     if (talk === null) {
       shownTalk = null;
       return;
@@ -806,6 +851,23 @@ export function createApp(env) {
       page.refocus("title");
     }
     maybeRead();
+  }
+
+  /**
+   * 右の柱の札の形（§4.6 の N6b）。center は真ん中に入力欄が出ている会話の id（その札には入力欄を出さない）。
+   * 入力欄の形は会話の入力欄と同じ composeView（下書き・送っている最中・入力欄の上の 1 行は会話ごとに同じ物）。読めていない会話は入力欄なし
+   */
+  function livesOf(st, center) {
+    const view = livesView({ running: st.running, topics: st.topics, turns: st.turns, sends: st.sends, at: runAt, now: clock.now(), stopping: S.stopping });
+    const hand = handChannel(st.topics);
+    const cards = view.cards.map((c) => {
+      const t = st.turns[c.id];
+      const ready = !!t && t.loaded === true && t.missing !== true;
+      const chan = ready && t.channel && typeof t.channel.kind === "string" ? t.channel.kind : null;
+      const form = c.id === center || !ready ? null : composeView({ view: { state: "ready", id: c.id, chan, title: c.title, hand: c.id === hand }, draft: drafts.get(c.id) || "", sending: S.sending.has(c.id), note: S.notes.get(c.id) || null, touch: page.touch() });
+      return { ...c, form: form !== null && form.kind === "input" ? form : null };
+    });
+    return { ...view, cards };
   }
 
   // ===== タスク =====
@@ -1448,37 +1510,7 @@ export function createApp(env) {
      */
     send(id) {
       if (id === null || id !== shownCompose || talkSub === null || id !== talkSub.id) return;
-      const text = (drafts.get(id) || "").trim();
-      if (sendGate({ text, sending: S.sending.has(id) }) !== "ok") return;
-      S.sending.add(id);
-      drafts.delete(id);
-      saveDraft(id);
-      S.notes.delete(id);
-      page.draft("");
-      const p = store.send(id, text);
-      // データ層は同期で送っている行を足す（鍵は送るたびに違う。失敗の時にこの行を消す）
-      const list = store.get().sends[id];
-      const key = Array.isArray(list) && list.length > 0 ? list[list.length - 1].key : null;
-      // 手は下端へ送る前に付ける（その描きが投げても、送っている最中が外れて文が戻る）
-      p.then(
-        () => {
-          S.sending.delete(id);
-          draw();
-        },
-        (err) => {
-          const was = nearBefore();
-          S.sending.delete(id);
-          if (key !== null) store.dropSend(id, key);
-          // 送っている間に打った字は、戻した文の後ろに残す。開いていない会話へは欄に書かない（戻ると draw が書く）
-          drafts.set(id, restoreDraft(text, drafts.get(id) || ""));
-          saveDraft(id);
-          const note = sendNote(err);
-          if (note !== null) S.notes.set(id, note);
-          if (id === shownCompose) page.draft(drafts.get(id));
-          draw();
-          settle(was);
-        },
-      );
+      if (!sendTo(id)) return;
       toEnd();
       if (!page.touch()) page.refocus("input");
     },
@@ -1518,23 +1550,31 @@ export function createApp(env) {
      * 押した時から、そのターンが消えるまで「止めています」で押せない。通らなかったら押せる形に戻し、その会話の入力欄の上に理由を 1 行
      */
     stop(id) {
-      const run = typeof id === "string" ? runOf(store.get().running, id) : null;
-      if (run === null || run.abortable !== true || S.stopping.has(id)) return;
-      const seq = run.turnSeq;
-      S.stopping.set(id, seq);
+      stopRun(id, false);
+    },
+    /** 右の柱の札の［止める］（§4.6 の N6b）: 会話の［止める］と同じ。通らなかった理由は、その会話の入力欄の上（札か、真ん中に出ていれば真ん中）に 1 行 */
+    liveStop(id) {
+      stopRun(id, true);
+    },
+    /** 右の柱の札の入力欄に打った（§4.6 の N6b）: その札に入力欄が出ている会話の分だけ、会話の入力欄と同じく下書きを覚え、知らせを消す。描くのは入力欄の形が替わった時だけ */
+    liveInput(id, text) {
+      if (typeof id !== "string" || !shownCards.has(id) || typeof text !== "string") return;
+      if (text === "") drafts.delete(id);
+      else drafts.set(id, text);
+      saveDraft(id);
       S.notes.delete(id);
-      draw();
-      store.abort(id, seq).then(
-        () => draw(),
-        (err) => {
-          if (S.stopping.get(id) === seq) S.stopping.delete(id);
-          // 理由は今見ている会話の入力欄の上に出す（一覧からほかの会話を止めた時は、その会話の題を付ける）
-          const note = stopNote(err);
-          const here = talkSub ? talkSub.id : null;
-          if (note !== null && here !== null) S.notes.set(here, here === id ? note : "「" + liveTitle(store.get().topics, id) + "」: " + note);
-          drawSettled();
-        },
-      );
+      if (!sameForm(shownCards.get(id), cardForm(id))) draw();
+    },
+    /** 右の柱の札の入力欄で鍵を押した: 会話の入力欄と同じ決まりで、Enter で送る鍵なら送りに行って true */
+    liveKey(id, k) {
+      if (!sendKey({ ...(k && typeof k === "object" ? k : {}), touch: page.touch() })) return false;
+      on.liveSend(id);
+      return true;
+    },
+    /** 右の柱の札から送る（§4.6 の N6b）: その札に入力欄が出ている時だけ、会話の［送る］と同じ口で送る（真ん中の会話・既読・箱の位置は替えない） */
+    liveSend(id) {
+      if (typeof id !== "string" || !shownCards.has(id)) return;
+      sendTo(id);
     },
     /**
      * ［続ける］: 手順の上限で止まった最後の返事の続きを頼む（今の会話で、出せる時だけ。送っている最中は押せない）。
@@ -1715,6 +1755,8 @@ export function createApp(env) {
     // 実行中のターンが替わった: 受け取った時刻を覚え、尾の行が出た・消えた分を下端へ付け直す
     store.subscribe("running", () => {
       runAt = clock.now();
+      // 右の柱の札の会話が替わったら、読む会話を合わせる（§4.6 の N6b）
+      if (cardsMoved()) sync();
       drawSettled();
     });
     // タスク（下のタブの数・タスクの面）
@@ -1731,6 +1773,82 @@ export function createApp(env) {
       drawSettled();
     });
     return true;
+  }
+
+  /** 入力欄の字を、今その会話の欄が出ている所（真ん中か右の柱の札）に書く（どこにも出ていなければ書かない。戻ると draw が書く） */
+  function writeField(id) {
+    if (id === shownCompose) page.draft(drafts.get(id) || "");
+    else if (shownCards.has(id) && typeof page.liveDraft === "function") page.liveDraft(id, drafts.get(id) || "");
+  }
+
+  /** 右の柱の札のその会話の入力欄の形（今の状態から。札に欄が出ていなければ null） */
+  function cardForm(id) {
+    if (!S.wide) return null;
+    const card = livesOf(store.get(), shownCompose).cards.find((c) => c.id === id);
+    return card ? card.form : null;
+  }
+
+  /**
+   * 会話へ送る（真ん中の入力欄と右の柱の札で共通）。送れる下書きが在り、その会話へ送っている最中でない時だけ送って true。
+   * 押した瞬間に欄を空にし、返ったら描き直し、送れなかったら文を欄に戻して（送っている間に打った字はその後ろ）その会話の入力欄の上に理由を 1 行（欄が伸びるので、近ければ下端へ付け直す）
+   */
+  function sendTo(id) {
+    const text = (drafts.get(id) || "").trim();
+    if (sendGate({ text, sending: S.sending.has(id) }) !== "ok") return false;
+    S.sending.add(id);
+    drafts.delete(id);
+    saveDraft(id);
+    S.notes.delete(id);
+    writeField(id);
+    const p = store.send(id, text);
+    // データ層は同期で送っている行を足す（鍵は送るたびに違う。失敗の時にこの行を消す）
+    const list = store.get().sends[id];
+    const key = Array.isArray(list) && list.length > 0 ? list[list.length - 1].key : null;
+    // 手は下端へ送る前に付ける（その描きが投げても、送っている最中が外れて文が戻る）
+    p.then(
+      () => {
+        S.sending.delete(id);
+        draw();
+      },
+      (err) => {
+        const was = nearBefore();
+        S.sending.delete(id);
+        if (key !== null) store.dropSend(id, key);
+        drafts.set(id, restoreDraft(text, drafts.get(id) || ""));
+        saveDraft(id);
+        const note = sendNote(err);
+        if (note !== null) S.notes.set(id, note);
+        writeField(id);
+        draw();
+        settle(was);
+      },
+    );
+    // 描くのは、データ層が送っている行を足した知らせ（sends:<id>）を受けた購読（真ん中の会話か札）
+    return true;
+  }
+
+  /**
+   * ［止める］（会話の尾・一覧の行・右の柱の札）: その会話の実行中のターンを止める。止められるターンで、止めている最中でない時だけ。
+   * 押した時から、そのターンが消えるまで「止めています」で押せない。通らなかったら押せる形に戻し、理由を 1 行:
+   * own（札から）はその会話の入力欄の上、ほかは今見ている会話の入力欄の上（一覧からほかの会話を止めた時は、その会話の題を付ける）
+   */
+  function stopRun(id, own) {
+    const run = typeof id === "string" ? runOf(store.get().running, id) : null;
+    if (run === null || run.abortable !== true || S.stopping.has(id)) return;
+    const seq = run.turnSeq;
+    S.stopping.set(id, seq);
+    S.notes.delete(id);
+    draw();
+    store.abort(id, seq).then(
+      () => draw(),
+      (err) => {
+        if (S.stopping.get(id) === seq) S.stopping.delete(id);
+        const note = stopNote(err);
+        const here = own ? id : talkSub ? talkSub.id : null;
+        if (note !== null && here !== null) S.notes.set(here, here === id ? note : "「" + liveTitle(store.get().topics, id) + "」: " + note);
+        drawSettled();
+      },
+    );
   }
 
   /** 1024px 以上で、真ん中がタスク・通知で、押して入る画面もその出も無いか（「‹ 会話」で戻れる時） */
@@ -1777,11 +1895,13 @@ export function createApp(env) {
    */
   function kept(key) {
     if (key === null || key === DRAFTS_KEY) {
-      const mine = shownCompose === null ? undefined : drafts.get(shownCompose);
+      // 右の柱の札の欄（§4.6 の N6b）も、開いている欄なので替えない
+      const open = [...(shownCompose === null ? [] : [shownCompose]), ...shownCards.keys()];
+      const mine = new Map(open.map((id) => [id, drafts.get(id)]));
       drafts = readDrafts(keep.get(DRAFTS_KEY));
-      if (shownCompose !== null) {
-        if (mine === undefined) drafts.delete(shownCompose);
-        else drafts.set(shownCompose, mine);
+      for (const [id, text] of mine) {
+        if (text === undefined) drafts.delete(id);
+        else drafts.set(id, text);
       }
     }
     if (key === null || key === NOTICES_SEEN_KEY) {

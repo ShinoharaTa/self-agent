@@ -1,0 +1,246 @@
+/* 新しい入口の右の柱の「動いている」の札（n-lives.js。docs/plan/web-ui-home.md §4.6 の N6b。1024px 以上の右の柱だけに出る）。
+   形は案 D の PC の右の柱（面の地の札・題・直近 3 行・いま · 経過・小さい入力欄）。印（.n-live-mk）と［止める］（.n-live-stop）は会話の物（n-conv.css）。数と色は n-tokens.css のトークンだけ */
+.n-lv {
+  margin-top: var(--s5);
+}
+
+.n-lv-h {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s2);
+  margin: 0 0 var(--s3);
+  font-size: var(--t-s);
+  font-weight: 700;
+}
+
+.n-lv-n {
+  color: var(--mute);
+  font-weight: 400;
+}
+
+.n-lv-empty {
+  margin: 0;
+  padding: var(--s2) 0;
+  font-size: var(--t-s);
+  color: var(--mute);
+}
+
+.n-lv-list,
+.n-lv-waits {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.n-lv-waits {
+  gap: 0;
+  margin-top: var(--s2);
+}
+
+/* 札: 面の地。上から 題の行・直近の行・いま · 経過・入力欄 */
+.n-lv-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  min-width: 0;
+  padding: var(--s2) var(--s3) var(--s3) var(--s4);
+  border-radius: var(--r3);
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.n-lv-top {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-width: 0;
+}
+
+/* 題（押すとその会話。1 行で省く） */
+.n-lv-t {
+  flex: 1;
+  min-width: 0;
+  min-height: var(--hit);
+  text-align: left;
+  font-size: var(--t-m);
+  font-weight: 700;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.n-lv-log {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  font-size: var(--t-s);
+  line-height: 1.6;
+}
+
+/* 直近の行は 2 行で省く */
+.n-lv-l {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.n-lv-me {
+  color: var(--mute);
+}
+
+/* いま · 経過（いま だけ省き、経過は残す） */
+.n-lv-now {
+  display: flex;
+  gap: var(--s1);
+  min-width: 0;
+  margin: 0;
+  font-size: var(--t-s);
+  color: var(--mute);
+}
+
+.n-lv-nt {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.n-lv-el {
+  flex: none;
+  white-space: nowrap;
+}
+
+/* 入力欄の上の 1 行（送れなかった・止められなかった） */
+.n-lv-note {
+  margin: 0;
+  font-size: var(--t-s);
+  color: var(--ink);
+}
+
+/* 小さい入力欄: 地の色の箱に 1 行の欄と［送る］。焦点の輪は欄に焦点が在る時だけ箱が出す */
+.n-lv-f {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  padding: 0 0 0 var(--s3);
+  border-radius: var(--r1);
+  background: var(--ground);
+}
+
+.n-lv-f:has(.n-lv-ta:focus) {
+  box-shadow: 0 0 0 var(--ol-off) var(--accent);
+}
+
+/* 16px（--t-b）で iOS の拡大を防ぐ。1 行の高さで、長い字は欄の中で送る */
+.n-lv-ta {
+  flex: 1;
+  min-width: 0;
+  height: var(--hit);
+  margin: 0;
+  padding: var(--py-in) 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  caret-color: var(--accent);
+  resize: none;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--f-jp);
+  font-size: var(--t-b);
+  line-height: 1.5;
+}
+
+.n-lv-ta:focus-visible {
+  outline: none;
+}
+
+.n-lv-ta::placeholder {
+  color: var(--mute);
+}
+
+/* ［送る］は控えめの地（accent の塗りは真ん中の入力欄だけ） */
+.n-lv-send {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: var(--hit);
+  height: var(--hit);
+  border-radius: var(--r1);
+  background: var(--surface-2);
+  color: var(--ink);
+  transition: transform var(--d-fast) var(--eo);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .n-lv-send[aria-disabled="false"]:active {
+    transform: scale(.97);
+  }
+}
+
+.n-lv-send[aria-disabled="true"] {
+  color: var(--mute);
+}
+
+.n-lv-count {
+  margin: 0;
+  text-align: right;
+  font-size: var(--t-xs);
+  color: var(--mute);
+}
+
+.n-lv-over {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+/* 順番待ちの行（押すとその会話） */
+.n-lv-wait {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  width: 100%;
+  min-height: var(--hit);
+  padding: 0 var(--s2);
+  border-radius: var(--r1);
+  font-size: var(--t-m);
+  color: var(--ink);
+  text-align: left;
+  transition: background-color var(--d-fast), transform var(--d-fast) var(--eo);
+}
+
+.n-lv-wt {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.n-lv-wq {
+  flex: none;
+  font-size: var(--t-s);
+  color: var(--mute);
+}
+
+.n-lv-wait:active {
+  transform: scale(.97);
+  background: var(--surface-2);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .n-lv-t:hover {
+    text-decoration: underline;
+  }
+
+  .n-lv-wait:hover {
+    background: var(--surface-2);
+  }
+}
