@@ -5,6 +5,9 @@ import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
  * place は `general` か `p:<名前>`（プロジェクトは SELF_AGENT_WORKSPACE_DIR の直下の名前）。model は agent/models.ts の key（完全な ID ではない）。
  * 形の検証は呼び出し側
  */
+/** 担当の表示名の長さ（コードポイント。人格の名前の上限（config.ts の PERSONA_NAME_MAX_LENGTH）と同じ値。PUT /api/places/<place>/settings が見る） */
+export const PLACE_LABEL_MAX_LENGTH = 20;
+
 export type PlaceSetting = {
   place: string;
   /** 担当の表示名。無ければ null */

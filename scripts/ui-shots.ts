@@ -243,6 +243,8 @@ const NEXT_SHOTS: readonly string[] = [
   "phone-dark-next-topics", "phone-dark-next-topics-find", "phone-dark-next-topics-done", "phone-light-next-topics",
   // 話題を始める（§4.6 の N2b）
   "phone-dark-next-new", "phone-dark-next-new-typing", "phone-dark-next-new-model", "phone-dark-next-new-error", "phone-light-next-new",
+  // 設定の「場所の担当」（#451 の PR-4）: 読んだ General・保存した後・400 の理由・明るい。会話の頭の担当の表示名
+  "phone-dark-next-look-places", "phone-dark-next-look-places-saved", "phone-dark-next-look-places-fail", "phone-light-next-look-places", "phone-dark-next-talk-assignee",
   // 取り込み（§4.6 の N2d）: 一覧の行・下見・確かめ・失敗・明るい断り
   "phone-dark-next-take-list", "phone-dark-next-take", "phone-dark-next-take-confirm", "phone-dark-next-take-fail", "phone-light-next-take",
   // `⋯` の小さい一覧と「この話題」（§4.6 の N2c）
@@ -9891,6 +9893,203 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
           } finally {
             await off();
             await offTopics();
+          }
+          finish(label, from, problems);
+        });
+      } finally {
+        await ctx.close();
+      }
+    }
+
+    // ===== 設定の「場所の担当」（#451 の PR-4）: GET・PUT /api/places/<place>/settings と GET /api/models は作り物（サーバーの place_settings に書かない） =====
+    /** 場所の担当の口を作り物にする（GET は rows の今の値、PUT は reply が在ればそれ、無ければ rows に書いて返す）。PUT の本文は puts に積む。返す関数で外す */
+    async function fakePlaceSet(page: Page, rows: Record<string, { label: string | null; model: string | null }>, puts: unknown[], reply: { now: { status: number; json: unknown } | null }): Promise<() => Promise<void>> {
+      const match = (url: URL): boolean => url.pathname.startsWith("/api/places/");
+      const handler = async (route: Route): Promise<void> => {
+        const place = decodeURIComponent(new URL(route.request().url()).pathname.split("/")[3] ?? "");
+        if (route.request().method() === "PUT") {
+          const body = route.request().postDataJSON() as { label: string | null; model: string | null };
+          puts.push(body);
+          if (reply.now !== null) {
+            await route.fulfill({ status: reply.now.status, json: reply.now.json });
+            return;
+          }
+          rows[place] = body;
+        }
+        const row = rows[place] ?? { label: null, model: null };
+        await route.fulfill({ status: 200, json: { place, label: row.label, model: row.model, updatedAt: null } });
+      };
+      const models = async (route: Route): Promise<void> => {
+        await route.fulfill({ status: 200, json: { ...NEW_MODELS, defaultLabel: "Opus 5.5", places: {} } });
+      };
+      await page.route(match, handler);
+      await page.route("**/api/models", models);
+      return async () => {
+        await page.unroute(match, handler);
+        await page.unroute("**/api/models", models);
+      };
+    }
+    /** 場所の担当の節の今（選んだ札・欄の字・結果の 1 行・［保存］・当たり・箱の幅） */
+    const placeSetNow = (page: Page) =>
+      page.evaluate(() => {
+        const push = document.querySelector(".n-push");
+        const sec = push?.querySelector(".n-look-places") ?? null;
+        const body = push?.querySelector(".n-view-body") ?? null;
+        const checked = (name: string) => (sec?.querySelector(`input[name="${name}"]:checked`) as HTMLInputElement | null)?.value ?? null;
+        const save = sec?.querySelector(".n-look-save") as HTMLButtonElement | null;
+        const hits = [...(sec?.querySelectorAll(".n-pick, .n-look-save, .n-look-in") ?? [])].map((e) => {
+          const r = e.getBoundingClientRect();
+          return { what: (e.textContent ?? "").trim().slice(0, 12) || e.className, width: r.width, height: r.height };
+        });
+        return {
+          shown: sec !== null,
+          place: checked("n-look-place"),
+          model: checked("n-look-model"),
+          label: (sec?.querySelector(".n-look-in") as HTMLInputElement | null)?.value ?? null,
+          msg: sec?.querySelector(".n-look-msg")?.textContent ?? null,
+          err: sec?.querySelector(".n-look-err") !== null && sec?.querySelector(".n-look-err") !== undefined,
+          save: save ? { text: save.textContent ?? "", disabled: save.disabled } : null,
+          hits,
+          body: body ? { scrollWidth: body.scrollWidth, clientWidth: body.clientWidth } : null,
+        };
+      });
+    type PlaceSetNow = Awaited<ReturnType<typeof placeSetNow>>;
+    const placeSetProblems = (n: PlaceSetNow, where: string): string[] => [
+      ...(n.shown ? [] : [`${where}: 場所の担当の節が無い`]),
+      ...(n.body === null || n.body.scrollWidth > n.body.clientWidth ? [`d ${where}: 設定の箱が横にはみ出す（${JSON.stringify(n.body)}）`] : []),
+      ...n.hits.filter((r) => r.height < HIT_MIN.phone || r.width < HIT_MIN.phone).map((r) => `${where}: ${r.what} の当たりが ${Math.round(r.width)}×${Math.round(r.height)}`),
+    ];
+    /** 押して入る画面を場所の担当の節の頭まで送る */
+    const toPlaceSet = (page: Page) =>
+      page.evaluate(() => {
+        const sec = document.querySelector(".n-push .n-look-places");
+        const body = document.querySelector(".n-push .n-view-body");
+        if (sec && body) body.scrollTop += sec.getBoundingClientRect().top - body.getBoundingClientRect().top;
+      });
+    const placeSetNames = ["phone-dark-next-look-places", "phone-dark-next-look-places-saved", "phone-dark-next-look-places-fail"];
+    if (placeSetNames.some(wanted)) {
+      const label = "next-phone-dark-look-places";
+      const { ctx, page } = await contextFor("phone", "dark", label);
+      try {
+        await step("next-look-places", placeSetNames, async () => {
+          const from = logLines.length;
+          const problems: string[] = [];
+          const puts: unknown[] = [];
+          const reply: { now: { status: number; json: unknown } | null } = { now: null };
+          const offTopics = await fakeTopics(page, []);
+          const off = await fakePlaceSet(page, { general: { label: "雑談係", model: "haiku" } }, puts, reply);
+          try {
+            await open(page, "#/look");
+            await toPlaceSet(page);
+            await settled(page);
+            const first = await placeSetNow(page);
+            problems.push(...placeSetProblems(first, "General"));
+            if (first.place !== "general" || first.label !== "雑談係" || first.model !== "haiku" || first.msg !== null) problems.push(`General: ${JSON.stringify([first.place, first.label, first.model, first.msg])}`);
+            if (first.save === null || first.save.text !== "保存" || first.save.disabled) problems.push(`General: ［保存］が ${JSON.stringify(first.save)}`);
+            await blurAll(page);
+            if (problems.length === 0) await shot(page, "phone-dark-next-look-places");
+            // プロジェクトを選ぶと読み直し（空）。表示名を打ってモデルを選び、保存すると 1 行
+            await page.locator(".n-look-places .n-pick", { hasText: "kakeibo-app" }).click();
+            await settled(page);
+            const kakeibo = await placeSetNow(page);
+            if (kakeibo.place !== "p:kakeibo-app" || kakeibo.label !== "" || kakeibo.model !== "") problems.push(`kakeibo-app: ${JSON.stringify([kakeibo.place, kakeibo.label, kakeibo.model])}`);
+            await page.locator(".n-look-in").fill("家計係");
+            await page.locator('.n-look-places .n-pick:has(input[name="n-look-model"][value="sonnet"])').click();
+            await page.locator(".n-look-save").click();
+            await settled(page);
+            const saved = await placeSetNow(page);
+            problems.push(...placeSetProblems(saved, "保存した後"));
+            if (JSON.stringify(puts) !== JSON.stringify([{ label: "家計係", model: "sonnet" }])) problems.push(`保存: 送った本文が ${JSON.stringify(puts)}`);
+            if (saved.msg !== "保存しました。次に始める話題から使います" || saved.err || saved.label !== "家計係" || saved.model !== "sonnet") problems.push(`保存した後: ${JSON.stringify([saved.msg, saved.err, saved.label, saved.model])}`);
+            await page.locator(".n-look-msg").scrollIntoViewIfNeeded();
+            await blurAll(page);
+            if (problems.length === 0) await shot(page, "phone-dark-next-look-places-saved");
+            // 400（一覧に無い key）: 理由の 1 行。欄と札は残る
+            reply.now = { status: 400, json: { error: "invalid_model" } };
+            await page.locator('.n-look-places .n-pick:has(input[name="n-look-model"][value="opus"])').click();
+            await page.locator(".n-look-save").click();
+            await settled(page);
+            const bad = await placeSetNow(page);
+            if (bad.msg !== "そのモデルは使えません" || !bad.err || bad.model !== "opus" || bad.label !== "家計係" || bad.save?.disabled !== false) problems.push(`400: ${JSON.stringify([bad.msg, bad.err, bad.model, bad.label, bad.save])}`);
+            await page.locator(".n-look-msg").scrollIntoViewIfNeeded();
+            await blurAll(page);
+            if (problems.length === 0) await shot(page, "phone-dark-next-look-places-fail");
+          } finally {
+            await off();
+            await offTopics();
+          }
+          // 作り物の 400 の、要求の記録と console に出る物だけを外す
+          const expected = [`[${label}] HTTP 400 PUT /api/places/p:kakeibo-app/settings`, `[${label}] console.error: Failed to load resource: the server responded with a status of 400 (Bad Request)`];
+          const rest = logLines.slice(from).filter((line) => !expected.includes(line));
+          if (logLines.length - from - rest.length !== 2) problems.push(`400 の記録が ${logLines.length - from - rest.length} 行（2 行のはず）`);
+          logLines.splice(from, logLines.length - from, ...rest);
+          finish(label, from, problems);
+        });
+      } finally {
+        await ctx.close();
+      }
+    }
+    if (wanted("phone-light-next-look-places")) {
+      const label = "next-phone-light-look-places";
+      const { ctx, page } = await contextFor("phone", "light", label);
+      try {
+        await step("next-look-places-light", ["phone-light-next-look-places"], async () => {
+          const from = logLines.length;
+          const problems: string[] = [];
+          const offTopics = await fakeTopics(page, []);
+          const off = await fakePlaceSet(page, { general: { label: "雑談係", model: null } }, [], { now: null });
+          try {
+            await open(page, "#/look");
+            await toPlaceSet(page);
+            await settled(page);
+            const now = await placeSetNow(page);
+            problems.push(...metaProblems(await lookOf(page), "light"), ...placeSetProblems(now, "明るい場所の担当"));
+            if (now.label !== "雑談係" || now.model !== "") problems.push(`明るい場所の担当: ${JSON.stringify([now.label, now.model])}`);
+            await blurAll(page);
+            if (problems.length === 0) await shot(page, "phone-light-next-look-places");
+          } finally {
+            await off();
+            await offTopics();
+          }
+          finish(label, from, problems);
+        });
+      } finally {
+        await ctx.close();
+      }
+    }
+    // 会話の頭の担当の表示名: 一覧の本物の応答の、短い会話の行に assignee を足す
+    if (wanted("phone-dark-next-talk-assignee")) {
+      const label = "next-phone-dark-talk-assignee";
+      const { ctx, page } = await contextFor("phone", "dark", label);
+      try {
+        await step("next-talk-assignee", ["phone-dark-next-talk-assignee"], async () => {
+          const from = logLines.length;
+          const problems: string[] = [];
+          const match = (url: URL): boolean => url.pathname === "/api/topics";
+          const handler = async (route: Route): Promise<void> => {
+            if (route.request().method() !== "GET") {
+              await route.fallback();
+              return;
+            }
+            const response = await route.fetch();
+            const json = (await response.json()) as { topics?: Array<Record<string, unknown>> };
+            const topics = (json.topics ?? []).map((t) => (t.id === `ch:${T.talk}` ? { ...t, assignee: "家計係" } : t));
+            await route.fulfill({ response, json: { ...json, topics } });
+          };
+          await page.route(match, handler);
+          try {
+            await open(page, `#/ch/${T.talk}`);
+            await page.evaluate(() => {
+              const body = document.querySelector(".n-main .n-view-body");
+              if (body) body.scrollTop = 0;
+            });
+            await settled(page);
+            const meta = await page.evaluate(() => document.querySelector(".n-main .n-conv-meta")?.textContent ?? null);
+            if (meta === null || !meta.startsWith("家計係 · ")) problems.push(`頭: ${String(meta)}（家計係 · から始まるはず）`);
+            await blurAll(page);
+            if (problems.length === 0) await shot(page, "phone-dark-next-talk-assignee");
+          } finally {
+            await page.unroute(match, handler);
           }
           finish(label, from, problems);
         });

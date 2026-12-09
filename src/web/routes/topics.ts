@@ -57,6 +57,7 @@ import type { LimitRetryStore } from "../../store/limit-retries.ts";
 import type { SdkSessionStore } from "../../store/sdk-sessions.ts";
 import { TOPIC_PIN_MAX, type TopicPinStore } from "../../store/topic-pins.ts";
 import type { TopicReadStore } from "../../store/topic-reads.ts";
+import type { PlaceSettingStore } from "../../store/place-settings.ts";
 import type { TopicSession, TopicSessionStore } from "../../store/topic-sessions.ts";
 import type { Route, RouteResult } from "../server.ts";
 import { CC_PERMISSION_RECENT_MS, type HoldSeconds, permissionJson, questionJson } from "./cc.ts";
@@ -116,6 +117,8 @@ export type TopicRouteDeps = {
   pins?: { store: Pick<TopicPinStore, "all" | "has" | "add" | "remove">; lookup: ReturnType<typeof webChannelLookup> };
   /** 利用枠待ちの予約（#483 の PR-3a）。渡したときだけ、行の在る話題・右腕に limited（until = due_at）を付ける */
   limitRetries?: Pick<LimitRetryStore, "all">;
+  /** 場所の担当の表示名（#451 の PR-4）。渡したときだけ、表示名の在る場所の話題に assignee を付ける */
+  placeSettings?: Pick<PlaceSettingStore, "list">;
   now?: () => Date;
 };
 
@@ -511,10 +514,13 @@ export function createTopicCollector(deps: TopicRouteDeps): (at: number, done: s
 
     // 時間切れの待ちは数えない（expiresAt が今より前のもの）
     const live = (turns: TopicTurn[]): TopicTurn[] => turns.filter((turn) => turn.expiresAt === null || Date.parse(turn.expiresAt) >= at);
+    const assignees: Record<string, string> = {};
+    for (const setting of deps.placeSettings?.list() ?? []) if (setting.label !== null) assignees[setting.place] = setting.label;
     return {
       seeds: seeds.map((seed) => ({ ...seed, turns: live(seed.turns) })),
       projects,
       generalDir: places.generalDir ?? null,
+      assignees,
       rightHands: rightHands.map((hand) => ({ ...hand, turns: live(hand.turns) })),
       done,
       cc: snapshot === undefined ? { enabled: false, stale: false, unreadable: false } : { enabled: true, stale: snapshot.stale, unreadable: snapshot.unreadable },

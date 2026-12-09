@@ -145,7 +145,9 @@ export function talkView({ id, turns, topics, zone, now, olderBusy, sends }) {
   const topic = found && found.topic ? found.entry : null;
   // 頭の行では、場所の無い話題（場所の字が「なし」）は場所を出さない（札の下の字は今の画面と同じ「なし」のまま）
   const place = topic ? placeText(topic) : "";
-  const parts = [topic && typeof topic.persona === "string" ? topic.persona : "", place === "なし" ? "" : place, first ? dayText(first.at, zone) : ""].filter((s) => s !== "");
+  // 人格の名前が無ければ、場所の担当の表示名（#451 の PR-4。無ければ今のまま）
+  const who = topic && typeof topic.persona === "string" ? topic.persona : topic && typeof topic.assignee === "string" ? topic.assignee : "";
+  const parts = [who, place === "なし" ? "" : place, first ? dayText(first.at, zone) : ""].filter((s) => s !== "");
   view.intro = { kind: "topic", meta: parts.length > 0 ? parts.join(SEP) : null, title };
   return view;
 }

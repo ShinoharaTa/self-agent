@@ -300,3 +300,49 @@ test("見張り: main.ts は placeSettings を topicStart・コマンドの deps
     /placeModel: \(project\) => resolveTopicModel\(\{ persona: false, projectDir: project, generalDir: config\.generalDir, placeSettings \}\)\?\.model,/,
   );
 });
+
+// ---- 場所の担当の表示名（#451 の PR-4） ----
+
+test("welcomeText・rightHandWelcomeText: 担当の表示名があれば「担当: <表示名>（<label>）」、モデルが無ければ「担当: <表示名>」。表示名の Markdown は無効にする", () => {
+  const head = "セッション「X」を始めました。ここで話しかけてください。";
+  assert.equal(welcomeText("X", undefined, "claude-sonnet-5-5", "家計係"), `${head}\n担当: 家計係（Sonnet 5.5）`);
+  assert.equal(welcomeText("X", undefined, undefined, "家計係"), `${head}\n担当: 家計係`);
+  assert.equal(welcomeText("X", undefined, "claude-haiku-4-5", "a_b"), `${head}\n担当: a\\_b（Haiku 4.5）`);
+  assert.equal(
+    rightHandWelcomeText("X", "inbox", "alpha", "claude-sonnet-5-5", "係"),
+    `${welcomeText("X", "alpha")}\n担当: 係（Sonnet 5.5）\n#inbox の話の続きです。`,
+  );
+});
+
+test("/new: 場所に表示名があれば最初の投稿は担当の行。人格の話題には付けない", async (t) => {
+  const s = await setupNew(t);
+  s.placeSettings.set("general", { label: "雑談係", model: "haiku" });
+  const placed = await s.runNew({ title: "雑談" });
+  assert.equal(s.welcome(placed.channelId!), welcomeText("雑談", undefined, "claude-haiku-4-5", "雑談係"));
+  assert.ok(s.welcome(placed.channelId!)!.endsWith("\n担当: 雑談係（Haiku 4.5）"));
+  const persona = await s.runNew({ title: "相談", persona: "mika" });
+  assert.equal(s.welcome(persona.channelId!), welcomeText("相談"));
+});
+
+test("場所の既定を変えても、進行中の話題の sessions.model は変わらず、次に始めた話題だけが新しい既定", async (t) => {
+  const s = await setupNew(t, { general: "haiku" });
+  const before = await s.runNew({ title: "前" });
+  s.placeSettings.set("general", { label: null, model: "sonnet" });
+  const after = await s.runNew({ title: "後" });
+  assert.equal(s.topicSessions.modelOf(before.channelId!), "claude-haiku-4-5");
+  assert.equal(s.topicSessions.modelOf(after.channelId!), "claude-sonnet-5-5");
+  // 既定を消しても進行中は変わらない（NULL に戻さない）
+  s.placeSettings.set("general", { label: null, model: null });
+  assert.equal(s.topicSessions.modelOf(after.channelId!), "claude-sonnet-5-5");
+});
+
+test("見張り: main.ts は取り込みに placeAssignee を、GET /api/topics の deps に placeSettings を渡し、placeSettingRoutes を足す", () => {
+  const source = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8");
+  const takeover = source.match(/new CcTakeover\(\{[\s\S]*?\n {2}\}\);/)?.[0];
+  assert.ok(takeover !== undefined);
+  assert.match(takeover, /placeAssignee: \(project\) => placeAssigneeOf\(\{ persona: false, projectDir: project, generalDir: config\.generalDir, placeSettings \}\),/);
+  const topicDeps = source.match(/const webTopicDeps: [\s\S]*?\n {2}\};/)?.[0];
+  assert.ok(topicDeps !== undefined);
+  assert.match(topicDeps, /\n {6}placeSettings,\n/);
+  assert.match(source, /\.\.\.placeSettingRoutes\(\{ placeSettings, generalDir: config\.generalDir \}\),/);
+});

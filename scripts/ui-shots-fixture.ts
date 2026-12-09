@@ -35,6 +35,7 @@ import { KnowledgeStore } from "../src/store/knowledge.ts";
 import { LocalIdStore } from "../src/store/local-places.ts";
 import { MemoryStore } from "../src/store/memories.ts";
 import { NoticeStore } from "../src/store/notices.ts";
+import { PlaceSettingStore } from "../src/store/place-settings.ts";
 import { ProjectStore } from "../src/store/projects.ts";
 import { ReminderStore } from "../src/store/reminders.ts";
 import { SdkSessionStore } from "../src/store/sdk-sessions.ts";
@@ -48,7 +49,9 @@ import { ccTakeoverRoutes } from "../src/web/routes/cc-takeover.ts";
 import { channelRoutes, webChannelLookup } from "../src/web/routes/channels.ts";
 import { knowledgeRoutes } from "../src/web/routes/knowledge.ts";
 import { memoryRoutes } from "../src/web/routes/memories.ts";
+import { modelRoutes } from "../src/web/routes/models.ts";
 import { noticeRoutes } from "../src/web/routes/notices.ts";
+import { placeSettingRoutes } from "../src/web/routes/place-settings.ts";
 import { projectRoutes } from "../src/web/routes/projects.ts";
 import { reminderRoutes } from "../src/web/routes/reminders.ts";
 import { statusRoutes } from "../src/web/routes/status.ts";
@@ -497,6 +500,9 @@ export async function startFixtureServer(options: { log?: (line: string) => void
       ...noticeRoutes({ notices, guildSettings, now }),
       ...knowledgeRoutes({ knowledge }),
       ...projectRoutes({ cfg, projects, projectsDir: join(tmp, "projects"), channelName, workspace: places }),
+      // 設定の「場所の担当」が開くたびに読む（#451 の PR-4。行は空 = 全体の既定）
+      ...modelRoutes({ cfg: { model: "claude-opus-5-5" }, placeSettings: new PlaceSettingStore(db, now) }),
+      ...placeSettingRoutes({ placeSettings: new PlaceSettingStore(db, now), generalDir: places.generalDir }),
     ];
     const server = createWebServer({
       host: "127.0.0.1",

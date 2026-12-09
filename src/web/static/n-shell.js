@@ -43,9 +43,9 @@ const FOOT = [
  * on = { tab(id), look(), back(), gone(), theme(id), color(id), reopen(), open(id), hand(), older(), end(), scroll(box), input(id, text), send(id), key(id, k) → boolean,
  * live(), goLive(id), stop(id), cont(id)（§4.6 の N1c）, card(name, ...args)（§4.6 の N1d）, taskDone(id), taskReopen(id), remSkip(id), remAsk(id), remKeep(), remStop(id), taskMore()（§4.6 の N4a）, noteAct(id)（§4.6 の N4b）,
  * topicFind(text), topicDone(key), topicOthers()（§4.6 の N2a。行は open(id)・右腕は hand()・［設定］は look()）, start(place?), startPlace(id), startModel(id), startInput(text), startSubmit()（§4.6 の N2b）,
- * takeGo(), takeOk(), takeNo(), takeRecheck()（§4.6 の N2d）, more(), moreOff(), moreGo(key), opAct(key), opKeep(), opYes(key), opMode(id), placePick(id), placeKeep(), placeYes(id)（§4.6 の N2c） }
+ * takeGo(), takeOk(), takeNo(), takeRecheck()（§4.6 の N2d）, more(), moreOff(), moreGo(key), opAct(key), opKeep(), opYes(key), opMode(id), placePick(id), placeKeep(), placeYes(id)（§4.6 の N2c）, lookPlace(id), lookModel(id), lookLabel(text), lookSave()（設定の場所の担当。#451 の PR-4） }
  */
-export function Shell({ route, base, leaving, band, gate, pref, badges, talk, tasks, notices, topics, turn, start, take, ops, place, typing, wide, lives, on }) {
+export function Shell({ route, base, leaving, band, gate, pref, badges, talk, tasks, notices, topics, turn, start, take, ops, place, placeSet, typing, wide, lives, on }) {
   const h = on || {};
   const call = (name, ...args) => {
     if (typeof h[name] === "function") h[name](...args);
@@ -116,11 +116,13 @@ export function Shell({ route, base, leaving, band, gate, pref, badges, talk, ta
   };
   // 「場所を替える」の口
   const placeOn = { pick: (id) => call("placePick", id), keep: () => call("placeKeep"), yes: (id) => call("placeYes", id) };
+  // 設定の「場所の担当」の口
+  const placeSetOn = { place: (id) => call("lookPlace", id), model: (id) => call("lookModel", id), label: (text) => call("lookLabel", text), save: () => call("lookSave") };
   const isNew = pushed && route.name === "new";
   const isTake = pushed && route.name === "take" && !!take;
   const hide = typing === true;
   const body = pushed && route.name === "look"
-    ? html`<${Look} theme=${p.theme} color=${p.color} onTheme=${(id) => call("theme", id)} onColor=${(id) => call("color", id)} />`
+    ? html`<${Look} theme=${p.theme} color=${p.color} onTheme=${(id) => call("theme", id)} onColor=${(id) => call("color", id)} places=${placeSet} placeOn=${placeSetOn} />`
     : isNew && start
     ? html`<${Start} view=${start} on=${startOn} />`
     : isTake
