@@ -201,7 +201,7 @@
 8. プロジェクトのセッションで、サブエージェント由来の `rejected` の知らせがメインの stream に混ざるか（混ざるなら、メインが通ったのに上限と読む・その逆が起きうる）。
 9. 追加の利用（overage）を使っているときの `status`（`overageStatus` との関係。`rejected` にならずに止まるか）。
 
-1・8・9 は、allowed 以外の知らせごとに console に出る 1 行で確かめる（`journalctl --user -u self-agent | grep 利用枠の知らせ`。生の status・rateLimitType・resetsAt と秒・ms の両方の読み、ターンで何回目か、parent_tool_use_id の有無、overage の項目）。
+1・8・9 は、allowed 以外の知らせごとに console に出る 1 行で確かめる（`journalctl --user -u self-agent | grep 利用枠の知らせ`。生の status・rateLimitType・resetsAt と秒・ms の両方の読み、ターンで何回目か、parent_tool_use_id の有無、overage の項目）。SDK の型に parent_tool_use_id が無いので「なし」はメイン由来の証拠にならない。「値あり」が出た時だけ判定に使える。
 
 ## 8. 他の文書の呼び名との対応
 

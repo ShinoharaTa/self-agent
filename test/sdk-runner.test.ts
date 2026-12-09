@@ -481,6 +481,8 @@ test("SdkAgentRunner: allowed 以外の rate_limit_event は生の値を 1 行 l
           overageStatus: "rejected",
           overageDisabledReason: "out_of_credits",
           isUsingOverage: false,
+          utilization: 1,
+          surpassedThreshold: 0.95,
         },
         parent_tool_use_id: "toolu_secret-1",
         uuid: "uuid-rl",
@@ -495,11 +497,11 @@ test("SdkAgentRunner: allowed 以外の rate_limit_event は生の値を 1 行 l
   assert.deepEqual(lines, [
     "利用枠の知らせ（rate_limit_event）: status=allowed_warning・rateLimitType=five_hour" +
       "・resetsAt=1795446000（秒なら 2026-11-23T15:00:00.000Z・ms なら 1970-01-21T18:44:06.000Z）" +
-      "・このターンの 2 回目・parent_tool_use_id なし",
+      "・このターンの 2 回目・parent_tool_use_id なし・utilization=0.9",
     "利用枠の知らせ（rate_limit_event）: status=rejected・rateLimitType=seven_day" +
       "・resetsAt=1795446000000（秒なら +058865-06-02T00:00:00.000Z・ms なら 2026-11-23T15:00:00.000Z）" +
       "・このターンの 3 回目・parent_tool_use_id 値あり" +
-      "・overageStatus=rejected isUsingOverage=false overageDisabledReason=out_of_credits",
+      "・overageStatus=rejected isUsingOverage=false overageDisabledReason=out_of_credits utilization=1 surpassedThreshold=0.95",
     "利用枠の知らせ（rate_limit_event）: status=rejected・rateLimitType=（string）・resetsAt=なし・このターンの 4 回目・parent_tool_use_id なし",
   ]);
   for (const text of ["秘密の本文", "channel-123", "toolu_secret-1", "上限の本文"]) {
