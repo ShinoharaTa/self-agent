@@ -1,5 +1,6 @@
 // 新しい入口の「この話題」の 1 枚の中身（docs/plan/web-ui-home.md §2.4 の 5〜7・§4.6 の N2c）: n-op.js の opsView が作った表を描く。props だけで描く（状態を持たない）。
-// 上に話題の題。操作の行（待ちにする・閉じる・会話を新しくする）は押すと on.act(key)。閉じる・新しくするは配線がその行に確かめを出し、確かめの［やめる］で on.keep()・確かめの押す字で on.yes(key)。
+// 上に話題の題。操作の行（待ちにする・閉じる・会話を新しくする・モデルを変える）は押すと on.act(key)。閉じる・新しくする・モデルを変えるは配線がその行に確かめを出し、
+// 確かめの［やめる］で on.keep()・確かめの押す字で on.yes(key)（モデルを変えるはモデルの行を押して on.yes("model", モデルの key)）。
 // 押せない行は disabled で、理由をその下に 1 行。押した行の結果と失敗はその下に 1 行（結果は role=status、失敗は role=alert）。
 // 「場所を替える」（Place。§4.6 の N2c）も同じ形と部品で描く。
 // 許可のモード（プロジェクトのセッションだけ）は選ぶ札で、選ぶと on.mode(id)。リンク（ページを開く・Discord で開く）は新しいタブで、Claude Code のチャンネルの「今までの画面で開く」は同じタブで開く
@@ -18,15 +19,26 @@ function msgLine(m) {
   return html`<p class=${err ? MSG.err.class : MSG.ok.class} role=${err ? "alert" : "status"}>${m.text}</p>`;
 }
 
-/** 確かめ（題・対象・本文・［やめる］と押す字） */
+/** 確かめ（題・対象・本文・［やめる］と押す字）。choices があれば押す字の代わりにその行を並べ、押すと on.yes(key, 行の key)。今の行は押せず「今のモデル」 */
 function askBlock(ask, call) {
+  const choices = Array.isArray(ask.choices) ? ask.choices : null;
   return html`<div class="n-ops-ask" role="group" aria-label=${ask.title}>
     <p class="n-ops-q">${ask.title}</p>
     ${ask.target ? html`<p class="n-ops-target">${ask.target}</p>` : null}
     <p class="n-ops-body">${ask.body}</p>
+    ${choices
+      ? html`<ul class="n-ops-choices" aria-label="モデル">
+          ${choices.map(
+            (c) => html`<li key=${c.key} data-k=${"model-" + c.key}>
+              <button type="button" class=${BTN.plain.class} disabled=${c.now === true} onClick=${() => call("yes", ask.key, c.key)}>${c.label}</button>
+              ${c.now === true ? html`<p class="n-ops-why">今のモデル</p>` : null}
+            </li>`,
+          )}
+        </ul>`
+      : null}
     <div class="n-ops-acts">
       <button type="button" class=${BTN.plain.class} onClick=${() => call("keep")}>やめる</button>
-      <button type="button" class=${BTN.yes.class} onClick=${() => call("yes", ask.key)}>${ask.ok}</button>
+      ${choices ? null : html`<button type="button" class=${BTN.yes.class} onClick=${() => call("yes", ask.key)}>${ask.ok}</button>`}
     </div>
   </div>`;
 }
@@ -42,7 +54,7 @@ function actRow(a, ask, call) {
   </li>`;
 }
 
-/** 中身。view は opsView の結果（無ければ読み込み中）、on = { act(key), keep(), yes(key), mode(id) } */
+/** 中身。view は opsView の結果（無ければ読み込み中）、on = { act(key), keep(), yes(key, choice?), mode(id) } */
 export function Ops({ view, on }) {
   const v = view && typeof view === "object" ? view : { state: "wait" };
   const h = on || {};

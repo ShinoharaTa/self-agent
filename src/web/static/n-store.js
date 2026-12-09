@@ -881,6 +881,11 @@ export function createStore(env) {
     },
     place: (channelId, place) => onChannel(channelId, (id) => "place:" + id, (id) => "/api/topics/ch:" + id + "/place", { place }, (id) => ["topics", "turns:" + id]),
     mode: (channelId, mode) => onChannel(channelId, (id) => "mode:" + id, (id) => "/api/topics/ch:" + id + "/mode", { mode }, (id) => ["topics", "turns:" + id]),
+    // モデルを変える（/renew model: と同じ。docs/plan/models.md §5）。受け付けたら 202、要約の後に区切りの行が来る
+    model(channelId, model) {
+      if (typeof model !== "string" || model === "") return bad("bad_arg");
+      return onChannel(channelId, (id) => "model:" + id, (id) => "/api/topics/ch:" + id + "/model", { model }, (id) => ["turns:" + id, "topics"]);
+    },
     start: (body) => act("start", "/api/topics", body, ["topics"], null, null),
     // 場所の担当の表示名と既定のモデル（#451 の PR-4）。読むのは開いた時だけ（予約しない）。保存の後は場所の既定（models）と見出しの表示名（topics）を読み直す
     placeSetGet(place) {

@@ -79,6 +79,7 @@ CC9 は済（Web の会話のサイドバーの群「Claude Code」。アクテ�
 - 話題を始めるときにモデルを選ぶ設計: `docs/plan/models.md`（#451。段 PR-0〜PR-5。今は PR-2 まで: 一覧 `src/agent/models.ts`・DB v47（sessions.model・place_settings・usage_log.model）・配線と入口（`/new` の `model`・右腕 `session_open` の `model`・`POST /api/topics` の `model`。［対応］・取り込み・ホームパネルは場所の既定だけ）。場所の既定を書く口は PR-4 まで無い）
 - 2026-12-02: PR-3 のサーバー側（#528 の V4）: `GET /api/models`（一覧・全体の既定の字・場所の既定。`web/routes/models.ts`）。画面はまだ。ツールの定義・システムプロンプト・DB は変えていない（キャッシュは外れない）。再起動で効く
 - 2026-12-09: PR-4: `GET・PUT /api/places/<place>/settings`（場所の担当の表示名と既定のモデル）・新しい入口の設定の「場所の担当」・会話の頭と最初の投稿（取り込みの完了の文も）の「担当: <表示名>（<label>）」・`/api/topics` の行の `assignee`。ツールの定義・システムプロンプト・DB は変えていない（キャッシュは外れない）。再起動で効く
+- 2026-12-09: PR-5: `/renew model:`（セッションのチャンネルだけ）と `POST /api/topics/ch:<id>/model`、新しい入口の「この話題」の［モデルを変える］。Discord のコマンドの登録（/renew の引数）が変わる。ツールの定義・システムプロンプト・DB は変えていない（キャッシュは外れない。モデルを変えた話題は次のターンが新しい会話）。再起動で効く
 
 ## 右腕の統括（#457）
 

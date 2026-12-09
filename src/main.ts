@@ -698,6 +698,8 @@ const commands = createCommands({
   localPlaces,
   // /wait・/close・/renew で利用枠待ちの自動のやり直しを取り消す
   limitRetries,
+  // /renew model: は実行中のターンが在れば断る
+  runningTurns: () => handler.runningTurns(),
   log,
 });
 // GitHub の通知の [対応]（下の Claude Code の配線の後で作る。ボタンは押されたときに読む）
@@ -1635,6 +1637,8 @@ if (config.web && config.webPort !== undefined && config.webAllowedLogin !== und
         inboxRotator,
         // Web の /wait・/close・/renew でも利用枠待ちの自動のやり直しを取り消す
         limitRetries,
+        // ［モデルを変える］は実行中のターンが在れば断る
+        runningTurns: () => handler.runningTurns(),
         history: historyStore,
         ...(projectSessions === undefined ? {} : { projectSessions }),
         placeSettings,
