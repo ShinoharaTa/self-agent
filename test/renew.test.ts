@@ -12,7 +12,9 @@ import {
   renewedText,
 } from "../src/app/commands/renew.ts";
 import { ROTATED_NOTICE, ROTATED_NOTICE_FRESH, type RotateNowResult } from "../src/app/inbox-rotate.ts";
-import { RENEW_PROMPT, renewedSeed } from "../src/app/session-renew.ts";
+import { RENEW_MODEL_BUSY_REPLY, RENEW_MODEL_ENTRY_REPLY, RENEW_MODEL_PERSONA_REPLY } from "../src/app/session-ops.ts";
+import { MODEL_INVALID_REPLY } from "../src/app/commands/new.ts";
+import { modelOnlyText, RENEW_PROMPT, renewedFreshModelText, renewedSeed } from "../src/app/session-renew.ts";
 import { EMPTY_SUMMARY } from "../src/app/summary.ts";
 import { MEMORY_BLOCK_HEADER, RESUME_SEED_HEADER, resumeSeed, runChannelTurn, type TurnDeps } from "../src/app/turn.ts";
 import type { Interaction } from "../src/discord/gateway.ts";
@@ -96,7 +98,10 @@ function setup(t: TestContext, results: RunResult[] = []) {
     usage,
     log,
   };
-  const command = createRenewCommand({ guildSettings, topicSessions, turnQueue, turn, inboxRotator, history, log });
+  /** 実行中のターンのチャンネル（/renew model: の断り） */
+  const running: string[] = [];
+  const runningTurns = () => running.map((channelId) => ({ channelId }));
+  const command = createRenewCommand({ guildSettings, topicSessions, turnQueue, turn, inboxRotator, history, runningTurns, log });
   // guild-1 は /setup 済み（#inbox は inbox-1、#tasks は tasks-1）
   guildSettings.setChannel("guild-1", "inboxChannelId", "inbox-1");
   guildSettings.setChannel("guild-1", "tasksChannelId", "tasks-1");
@@ -118,7 +123,7 @@ function setup(t: TestContext, results: RunResult[] = []) {
       renewedAt: session?.renewedAt ?? null,
     };
   };
-  return { db, clock, runner, topicSessions, guildSettings, sessions, seeds, memories, usage, turnQueue, inboxRotator, logs, tokenLogs, turn, runRenew, state, history };
+  return { db, clock, runner, topicSessions, guildSettings, sessions, seeds, memories, usage, turnQueue, inboxRotator, logs, tokenLogs, turn, runRenew, state, history, running };
 }
 
 test("/renew: セッションでも #inbox・#tasks でもないチャンネルと、閉じたセッション（done・deleted）では ephemeral で断り、何もしない", async (t) => {
@@ -490,4 +495,94 @@ test("/renew（セッション）: 会話の記録が無くて捨てるときは
     await env.runRenew();
     assert.equal(calls, 0);
   }
+});
+
+// ---- /renew model:（docs/plan/models.md §5 の PR-5） ----
+
+const RENEW_SONNET: Extract<Interaction, { kind: "command" }> = { ...RENEW, options: { model: "sonnet" } };
+
+test("/renew model: 定義は任意の model（選択肢は一覧の key と字）だけを持つ", (t) => {
+  const env = setup(t);
+  const command = createRenewCommand({ ...env, log: () => undefined });
+  assert.deepEqual(command.def.options, [
+    {
+      type: "string",
+      name: "model",
+      description: "モデルを変える（セッションのチャンネルだけ。要約は今のモデルで作ります）",
+      choices: [
+        { name: "Opus 5.5", value: "opus" },
+        { name: "Sonnet 5.5", value: "sonnet" },
+        { name: "Haiku 4.5", value: "haiku" },
+      ],
+    },
+  ]);
+});
+
+test("/renew model:（セッション）: 要約は今のモデルで走り、成功の後に sessions.model を変える。返信と区切りの行の 1 行目にモデル。次のターンは新しいモデルで新しい SDK セッション", async (t) => {
+  const env = setup(t, [ok(SUMMARY), ok("続けます", "session-2")]);
+  env.topicSessions.setModel("topic-1", "claude-haiku-4-5");
+
+  const calls = await env.runRenew(RENEW_SONNET);
+
+  assert.equal(env.runner.inputs[0]!.model, "claude-haiku-4-5");
+  assert.equal(env.topicSessions.modelOf("topic-1"), "claude-sonnet-5-5");
+  assert.deepEqual(calls, [
+    { method: "defer", ephemeral: false },
+    { method: "reply", message: { text: renewedText(SUMMARY, "claude-sonnet-5-5") } },
+  ]);
+  assert.match(renewedText(SUMMARY, "claude-sonnet-5-5"), /^モデルを Sonnet 5\.5 に変えて、会話を新しくしました。/);
+  assert.deepEqual(env.history.list("topic-1", { limit: 10 }).map((row) => row.text), [`${renewedText(SUMMARY, "claude-sonnet-5-5").split("\n")[0]}\n${SUMMARY}`]);
+  assert.equal(env.state().sdkSession, undefined);
+
+  await runChannelTurn(env.turn, { guildId: "guild-1", channelId: "topic-1", kind: "session", prompt: PROMPT, allowedUrls: [] });
+  assert.equal(env.runner.inputs[1]!.sessionId, undefined);
+  assert.equal(env.runner.inputs[1]!.context?.model, "claude-sonnet-5-5");
+});
+
+test("/renew model:（セッション）: 要約が失敗したらモデルも会話も変えない。記録切れ（要約なしで新しくする）ならモデルを変える", async (t) => {
+  const failed = setup(t, [FAILED]);
+  failed.topicSessions.setModel("topic-1", "claude-haiku-4-5");
+  const calls = await failed.runRenew(RENEW_SONNET);
+  assert.deepEqual(calls.at(-1), { method: "reply", message: { text: RENEW_FAILURE_REPLY } });
+  assert.equal(failed.topicSessions.modelOf("topic-1"), "claude-haiku-4-5");
+  assert.equal(failed.state().sdkSession, "session-1");
+
+  const fresh = setup(t, [RESUME_FAILURE]);
+  const freshCalls = await fresh.runRenew(RENEW_SONNET);
+  assert.deepEqual(freshCalls.at(-1), { method: "reply", message: { text: renewedFreshModelText("claude-sonnet-5-5") } });
+  assert.equal(fresh.topicSessions.modelOf("topic-1"), "claude-sonnet-5-5");
+});
+
+test("/renew model:（セッション）: SDK セッションがまだ無ければ要約せずにモデルだけ変え、区切りの行を書く", async (t) => {
+  const env = setup(t);
+  env.sessions.delete("topic-1");
+  const calls = await env.runRenew(RENEW_SONNET);
+  assert.equal(env.runner.inputs.length, 0);
+  assert.deepEqual(calls.at(-1), { method: "reply", message: { text: modelOnlyText("claude-sonnet-5-5") } });
+  assert.equal(env.topicSessions.modelOf("topic-1"), "claude-sonnet-5-5");
+  assert.deepEqual(env.history.list("topic-1", { limit: 10 }).map((row) => row.text), ["モデルを Sonnet 5.5 に変えました。次の発言から新しい会話で始まります"]);
+});
+
+test("/renew model: 一覧に無い値・#inbox・#tasks・足した人格の話題・実行中や順番待ちのターンが在る時は本人にだけ断り、何も変えない", async (t) => {
+  const env = setup(t);
+  const deny = (text: string) => [{ method: "reply", message: { text, ephemeral: true } }];
+  assert.deepEqual(await env.runRenew({ ...RENEW, options: { model: "gpt" } }), deny(MODEL_INVALID_REPLY));
+  assert.deepEqual(await env.runRenew({ ...RENEW_SONNET, channelId: "inbox-1" }), deny(RENEW_MODEL_ENTRY_REPLY));
+  assert.deepEqual(await env.runRenew({ ...RENEW_SONNET, channelId: "tasks-1" }), deny(RENEW_MODEL_ENTRY_REPLY));
+  env.running.push("topic-1");
+  assert.deepEqual(await env.runRenew(RENEW_SONNET), deny(RENEW_MODEL_BUSY_REPLY));
+  env.running.length = 0;
+  let release = (): void => {};
+  const queued = env.turnQueue.run("topic-1", () => new Promise<void>((resolve) => (release = resolve)));
+  assert.deepEqual(await env.runRenew(RENEW_SONNET), deny(RENEW_MODEL_BUSY_REPLY));
+  release();
+  await queued;
+  // 人格の話題（runner が人格のもの）
+  env.turn.personas = { turnPersona: () => ({ id: "mika", engine: "claude", runner: env.runner }) } as unknown as TurnDeps["personas"];
+  assert.deepEqual(await env.runRenew(RENEW_SONNET), deny(RENEW_MODEL_PERSONA_REPLY));
+
+  assert.equal(env.runner.inputs.length, 0);
+  assert.deepEqual(env.inboxRotator.calls, []);
+  assert.equal(env.topicSessions.modelOf("topic-1"), undefined);
+  assert.equal(env.state().sdkSession, "session-1");
 });

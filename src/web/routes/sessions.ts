@@ -1,9 +1,10 @@
-// セッションの操作（docs/plan/web-ui.md §6.2）: 新しいセッション・待ちにする・進行中に戻す・閉じる（と確認の確定）・会話を新しくする。
+// セッションの操作（docs/plan/web-ui.md §6.2）: 新しいセッション・待ちにする・進行中に戻す・閉じる（と確認の確定）・会話を新しくする・話題のモデルを変える（POST /api/topics/ch:<id>/model。/renew model: と同じ。#451 の PR-5）。
 // Discord のコマンド・ボタンと同じ session-ops.ts の関数を通す。長い処理（/close の要約のターン・/renew の要約）は 202 ですぐ返し、
 // 結果は会話の履歴（divider・notice）と状態で見せる。/close の確認（候補あり）は Discord にも同じ確認のメッセージ（ボタン付き）を持ち主の Bot で投稿し、
 // 先に確定した方が勝つ（後の方は Discord なら NO_DRAFT_REPLY、Web なら 409）。Web で閉じたら（候補なし・確認の確定）結果の文を Discord にも出す
 // （Web から投稿した確認があればそれをボタン無しに書き換える）。/renew の結果の文も Discord に投稿する。
 // log に題名・本文・チャンネル ID は出さない
+import { type ModelChoice, resolveModelKey } from "../../agent/models.ts";
 import { DEFAULT_PERSONA_ID } from "../../config.ts";
 import {
   ALREADY_CLOSED_REPLY,
@@ -53,7 +54,7 @@ const RENEW_NOTICE_TEXTS: ReadonlySet<string> = new Set([
 
 export type SessionRouteDeps = Pick<ChannelRouteDeps, "cfg" | "resolveChannel"> &
   Pick<CloseDeps, "topicSessions" | "tasks" | "channelOps" | "turnQueue" | "turn" | "projects" | "projectsDir" | "limitRetries"> &
-  Pick<RenewDeps, "inboxRotator"> & {
+  Pick<RenewDeps, "inboxRotator" | "runningTurns"> & {
     /** 既定の人格の Bot（チャンネルを作る） */
     gateway: NewSessionDeps["gateway"];
     /** 既定の人格の Bot が Discord に接続しているか。していなければセッションを作らない（503） */
@@ -282,39 +283,65 @@ export function sessionRoutes(deps: SessionRouteDeps): Route[] {
     {
       method: "POST",
       pattern: /^\/api\/channels\/(\d{1,25})\/renew$/,
-      handle: async ({ params }) => {
-        const channelId = params[0] ?? "";
-        const found = lookup(channelId);
-        if (found === undefined) return NOT_FOUND;
-        const { guildId } = found;
-        // 受け付けるか（not_renewable・closed でないか）は renewChannel が onAccepted の前に同期で決める。
-        // onAccepted が呼ばれなかったら、その結果（すぐに返る）で断る
-        let accepted = false;
-        const running = renewChannel(guildId, channelId, deps, async () => {
-          accepted = true;
-        });
-        if (!accepted) {
-          const result = await running;
-          if (result.result === "closed") return CLOSED;
-          if (result.result === "not_renewable") return NOT_FOUND;
-          // done は onAccepted の後にしか返らない
-          throw new Error("/renew が受け付けずに終わりました");
-        }
-        log(`Web から /renew を始めました（guild=${guildId}）`);
-        void running
-          .then(async (result) => {
-            if (result.result !== "done") return;
-            // 区切りの行を書かない結果（会話が無い・失敗など）は、知らせの行にして Web の会話に出す
-            if (RENEW_NOTICE_TEXTS.has(result.text)) notice(guildId, channelId, result.text);
-            try {
-              await ownerPosts.send(channelId, result.text);
-            } catch (error) {
-              log(`/renew の結果を Discord に投稿できませんでした: ${describeError(error)}`);
-            }
-          })
-          .catch((error: unknown) => log(`Web からの /renew に失敗しました: ${describeError(error)}`));
-        return { status: 202, json: { accepted: true } };
+      handle: async ({ params }) => startRenew(params[0] ?? "", undefined),
+    },
+    {
+      // ［モデルを変える］（docs/plan/models.md §5 の PR-5）: /renew model: と同じ。body の model は一覧の key だけ
+      method: "POST",
+      pattern: /^\/api\/topics\/ch:(\d{1,25})\/model$/,
+      handle: async ({ params, body }) => {
+        const raw: unknown = body?.model;
+        if (typeof raw !== "string") return BAD_REQUEST;
+        const picked = resolveModelKey(raw);
+        if (picked === undefined) return { status: 400, json: { error: "invalid_model" } };
+        return startRenew(params[0] ?? "", picked);
       },
     },
   ];
+
+  /**
+   * /renew を始める（model はモデルを変えるときの一覧の行）。断る結果は 404・409、受け付けたら 202 ですぐ返し、
+   * 結果の文は Discord に投稿し、区切りの行を書かない結果は知らせの行にする
+   */
+  async function startRenew(channelId: string, model: ModelChoice | undefined): Promise<RouteResult> {
+    const found = lookup(channelId);
+    if (found === undefined) return NOT_FOUND;
+    const { guildId } = found;
+    // 受け付けるか（not_renewable・closed・モデルの断りでないか）は renewChannel が onAccepted の前に同期で決める。
+    // onAccepted が呼ばれなかったら、その結果（すぐに返る）で断る
+    let accepted = false;
+    const running = renewChannel(
+      guildId,
+      channelId,
+      deps,
+      async () => {
+        accepted = true;
+      },
+      model?.model,
+    );
+    if (!accepted) {
+      const result = await running;
+      if (result.result === "closed") return CLOSED;
+      if (result.result === "not_renewable") return NOT_FOUND;
+      if (result.result === "model_entry") return { status: 409, json: { error: "not_session" } };
+      if (result.result === "model_persona") return { status: 409, json: { error: "persona" } };
+      if (result.result === "busy") return { status: 409, json: { error: "busy" } };
+      // done は onAccepted の後にしか返らない
+      throw new Error("/renew が受け付けずに終わりました");
+    }
+    log(model === undefined ? `Web から /renew を始めました（guild=${guildId}）` : `Web からモデルを変える /renew を始めました（guild=${guildId}）`);
+    void running
+      .then(async (result) => {
+        if (result.result !== "done") return;
+        // 区切りの行を書かない結果（会話が無い・失敗など）は、知らせの行にして Web の会話に出す
+        if (RENEW_NOTICE_TEXTS.has(result.text)) notice(guildId, channelId, result.text);
+        try {
+          await ownerPosts.send(channelId, result.text);
+        } catch (error) {
+          log(`/renew の結果を Discord に投稿できませんでした: ${describeError(error)}`);
+        }
+      })
+      .catch((error: unknown) => log(`Web からの /renew に失敗しました: ${describeError(error)}`));
+    return { status: 202, json: model === undefined ? { accepted: true } : { accepted: true, model: model.key } };
+  }
 }

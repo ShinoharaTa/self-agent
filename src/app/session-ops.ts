@@ -20,10 +20,10 @@ import { layoutQueueKey } from "./commands/setup.ts";
 import type { WaitDeps } from "./commands/wait.ts";
 import type { Handler } from "./handler.ts";
 import { ROTATED_NOTICE, ROTATED_NOTICE_FRESH, type RotateNowResult } from "./inbox-rotate.ts";
-import { RENEWED_FRESH_REPLY, type RenewOutcome, renewedText, renewSession } from "./session-renew.ts";
+import { modelOnlyText, RENEWED_FRESH_REPLY, type RenewOutcome, renewedFreshModelText, renewedText, renewSession } from "./session-renew.ts";
 import { applySessionEvent } from "./session-state.ts";
 import { fallbackSummary } from "./summary.ts";
-import { runChannelTurn } from "./turn.ts";
+import { runChannelTurn, turnPersonaOf } from "./turn.ts";
 
 export const WAITED_REPLY = "待ちに移しました";
 /** [続ける] を押した後の、待ちに移した知らせの本文 */
@@ -33,6 +33,12 @@ export const NOT_RENEWABLE_REPLY = "セッションのチャンネルか #inbox�
 export const NO_CONVERSATION_REPLY = "新しい会話はまだ始まっていません。次の発言から新しい会話で始まります";
 export const RENEW_NOT_SET_UP_REPLY = "/setup を実行してください";
 export const RENEW_FAILURE_REPLY = "失敗しました。もう一度 /renew を実行してください";
+/** `/renew model:` を #inbox・#tasks・#<NAME> で使った（docs/plan/models.md §3。長く続く会話なので対象外） */
+export const RENEW_MODEL_ENTRY_REPLY = "モデルを変えられるのはセッションのチャンネルだけです（#inbox・#tasks は全体の既定のまま）";
+/** `/renew model:` を足した人格の話題で使った（人格のモデルが決める。/new の model と同じ扱い） */
+export const RENEW_MODEL_PERSONA_REPLY = "モデルを変えられるのは既定の人格の話題だけです";
+/** `/renew model:` を実行中のターンがある間に使った */
+export const RENEW_MODEL_BUSY_REPLY = "担当が作業中です。終わってから変えてください";
 
 function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -720,11 +726,11 @@ export function confirmClose(
 export function sessionReply(outcome: RenewOutcome): string {
   switch (outcome.result) {
     case "renewed":
-      return renewedText(outcome.summary);
+      return renewedText(outcome.summary, outcome.model);
     case "renewed_fresh":
-      return RENEWED_FRESH_REPLY;
+      return outcome.model === undefined ? RENEWED_FRESH_REPLY : renewedFreshModelText(outcome.model);
     case "no_conversation":
-      return NO_CONVERSATION_REPLY;
+      return outcome.model === undefined ? NO_CONVERSATION_REPLY : modelOnlyText(outcome.model);
     case "not_session":
       return NOT_RENEWABLE_REPLY;
     case "closed":
@@ -754,14 +760,27 @@ export function rotateReply(result: RotateNowResult): string {
  * 会話を要約して新しい SDK セッションに切り替える。#inbox・#tasks と足した人格の #<NAME>（/setup 済みのサーバーの DB のもの。#<NAME> は設定にある人格のものだけ）
  * では日次の切り替えと同じ処理（rotateNow）、セッションのチャンネルでは session-renew.ts。
  * どれでもない・セッションが閉じていれば onAccepted を呼ばずに not_renewable・closed を返す。それ以外は onAccepted の後に行い、結果の文を done で返す
- * （区切りの history の行は rotateNow・renewSession が書く）
+ * （区切りの history の行は rotateNow・renewSession が書く）。
+ * model（完全な ID。`/renew model:`・Web の［モデルを変える］。docs/plan/models.md §5）を渡すと、#inbox・#tasks・#<NAME> は model_entry、
+ * 足した人格の話題は model_persona、実行中・順番待ちのターンが在れば busy で、onAccepted を呼ばずに断る（どれも何も変えない）
  */
 export async function renewChannel(
   guildId: string,
   channelId: string,
-  deps: Pick<RenewDeps, "guildSettings" | "inboxRotator" | "personas" | "topicSessions" | "turnQueue" | "turn" | "history" | "limitRetries" | "log">,
+  deps: Pick<
+    RenewDeps,
+    "guildSettings" | "inboxRotator" | "personas" | "topicSessions" | "turnQueue" | "turn" | "history" | "limitRetries" | "runningTurns" | "log"
+  >,
   onAccepted?: () => Promise<void>,
-): Promise<{ result: "not_renewable" } | { result: "closed" } | { result: "done"; text: string }> {
+  model?: string,
+): Promise<
+  | { result: "not_renewable" }
+  | { result: "closed" }
+  | { result: "model_entry" }
+  | { result: "model_persona" }
+  | { result: "busy" }
+  | { result: "done"; text: string }
+> {
   const { guildSettings, topicSessions, inboxRotator } = deps;
   // #inbox・#tasks は /setup 済みのサーバーの DB のものだけ（/setup 前の env の #inbox は対象外）
   const settings = guildSettings.get(guildId);
@@ -788,6 +807,7 @@ export async function renewChannel(
     if (deps.limitRetries?.remove(channelId) === true) deps.log(`/renew で利用枠待ちの依頼の自動のやり直しを取り消しました（guild=${guildId}）`);
   };
   if (channelKind !== undefined) {
+    if (model !== undefined) return { result: "model_entry" };
     cancelLimitRetry();
     await onAccepted?.();
     const result = await inboxRotator.rotateNow(guildId, channelKind, persona);
@@ -797,9 +817,16 @@ export async function renewChannel(
   const session = topicSessions.get(channelId);
   if (session === undefined || session.guildId !== guildId) return { result: "not_renewable" };
   if (session.state === "done" || session.state === "deleted") return { result: "closed" };
+  if (model !== undefined) {
+    // 人格の話題は runner が context.model を人格のモデルより先に使うので、モデルを付けない（docs/plan/models.md の PR-2 の (c)）
+    if (turnPersonaOf(deps.turn, channelId).id !== DEFAULT_PERSONA_ID) return { result: "model_persona" };
+    if (deps.runningTurns?.().some((running) => running.channelId === channelId) === true || deps.turnQueue.has?.(channelId) === true) {
+      return { result: "busy" };
+    }
+  }
   cancelLimitRetry();
   // 要約のターンは 3 秒を超えるので、呼び出し側はここで保留する
   await onAccepted?.();
-  const outcome = await renewSession(deps, guildId, channelId);
+  const outcome = await renewSession(deps, guildId, channelId, model);
   return { result: "done", text: sessionReply(outcome) };
 }

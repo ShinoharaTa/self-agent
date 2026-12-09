@@ -249,6 +249,8 @@ const NEXT_SHOTS: readonly string[] = [
   "phone-dark-next-take-list", "phone-dark-next-take", "phone-dark-next-take-confirm", "phone-dark-next-take-fail", "phone-light-next-take",
   // `⋯` の小さい一覧と「この話題」（§4.6 の N2c）
   "phone-dark-next-more", "phone-dark-next-topic", "phone-dark-next-topic-ask", "phone-dark-next-topic-done", "phone-light-next-more", "phone-light-next-topic",
+  // 「この話題」の［モデルを変える］（#451 の PR-5）: 確かめ（モデルの行）・受け付けた後・通らなかった 1 行・明るい確かめ
+  "phone-dark-next-topic-model", "phone-dark-next-topic-model-done", "phone-dark-next-topic-model-fail", "phone-light-next-topic-model",
   // 留める・場所を替える（§4.6 の N2c）
   "phone-dark-next-pin-full", "phone-dark-next-place", "phone-dark-next-place-ask", "phone-dark-next-place-done", "phone-light-next-place",
   // 会話の上の 1 段（§4.6 の N5）: 留めていない（右腕だけ）・4 つ留めた（印あり）・留めていない話題を開いて横に送った・明るい
@@ -10274,8 +10276,12 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
     }
 
     // ===== `⋯` と「この話題」（§4.6 の N2c）: 話題 T.open をプロジェクトのセッションに見立て（モード・ページの URL を足す）、書く操作は作り物で返す =====
-    /** 会話 T.open の channel にモードとページを足し、待ち・閉じる・新しくする・モードを作り物で受ける（posts に道を積む）。返す関数で外す */
-    async function fakeOps(page: Page, posts: string[]): Promise<() => Promise<void>> {
+    /**
+     * 会話 T.open の channel にモードとページを足し、待ち・閉じる・新しくする・モードを作り物で受ける（posts に道を積む）。返す関数で外す。
+     * GET /api/models もいつも作り物（NEW_MODELS。fixture のサーバーには無い）。model を渡すと、channel に今のモデル（Sonnet 5.5）を足し、
+     * POST /api/topics/ch:<id>/model（model.reply の今の値で返し、本文も posts に積む）も作り物にする
+     */
+    async function fakeOps(page: Page, posts: string[], model?: { reply: { status: number; json: unknown } }): Promise<() => Promise<void>> {
       const state = { value: "active", mode: "default" };
       const turns = async (route: Route): Promise<void> => {
         const response = await route.fetch();
@@ -10285,7 +10291,8 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
           await route.fulfill({ response, json });
           return;
         }
-        await route.fulfill({ response, json: { ...json, channel: { ...ch, state: state.value, project: { slug: "kakeibo-app", url: "https://example.test/kakeibo-app" }, projectDir: { dir: "kakeibo-app", permissionMode: state.mode } } } });
+        const now = model === undefined ? {} : { model: { key: "sonnet", label: "Sonnet 5.5" } };
+        await route.fulfill({ response, json: { ...json, channel: { ...ch, ...now, state: state.value, project: { slug: "kakeibo-app", url: "https://example.test/kakeibo-app" }, projectDir: { dir: "kakeibo-app", permissionMode: state.mode } } } });
       };
       const ops = async (route: Route): Promise<void> => {
         const url = new URL(route.request().url());
@@ -10301,16 +10308,26 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
           await route.fulfill({ status: 200, json: { mode: state.mode } });
           return;
         }
+        if (url.pathname.endsWith("/model") && model !== undefined) {
+          posts.push(JSON.stringify(route.request().postDataJSON()));
+          await route.fulfill({ status: model.reply.status, json: model.reply.json });
+          return;
+        }
         await route.fulfill({ status: 202, json: { accepted: true } });
       };
       const turnsUrl = (url: URL): boolean => url.pathname === `/api/channels/${T.open}/turns`;
       const opsUrl = (url: URL): boolean =>
-        [`/api/sessions/${T.open}/wait`, `/api/sessions/${T.open}/close`, `/api/channels/${T.open}/renew`, `/api/topics/ch:${T.open}/mode`].includes(url.pathname);
+        [`/api/sessions/${T.open}/wait`, `/api/sessions/${T.open}/close`, `/api/channels/${T.open}/renew`, `/api/topics/ch:${T.open}/mode`, `/api/topics/ch:${T.open}/model`].includes(url.pathname);
+      const models = async (route: Route): Promise<void> => {
+        await route.fulfill({ status: 200, json: NEW_MODELS });
+      };
       await page.route(turnsUrl, turns);
       await page.route(opsUrl, ops);
+      await page.route("**/api/models", models);
       return async () => {
         await page.unroute(turnsUrl, turns);
         await page.unroute(opsUrl, ops);
+        await page.unroute("**/api/models", models);
       };
     }
     /** `⋯` と「この話題」の今（一覧の行・押して入る画面の題・行・理由・1 行・確かめ・モード・リンク・当たり・はみ出し） */
@@ -10332,6 +10349,7 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
           whys: [...(push?.querySelectorAll(".n-ops-why") ?? [])].map((e) => (e.textContent ?? "").trim()),
           msgs: [...(push?.querySelectorAll(".n-ops-msg") ?? [])].map((e) => (e.textContent ?? "").trim()),
           ask: push?.querySelector(".n-ops-q")?.textContent ?? null,
+          choices: [...(push?.querySelectorAll(".n-ops-choices .n-ops-btn") ?? [])].map((e) => `${(e.textContent ?? "").trim()}${(e as HTMLButtonElement).disabled ? " off" : ""}`),
           mode: (push?.querySelector('input[name="n-ops-mode"]:checked') as HTMLInputElement | null)?.value ?? null,
           links: [...(push?.querySelectorAll(".n-ops-link") ?? [])].map((e) => `${(e.textContent ?? "").trim()} ${e.getAttribute("href") ?? ""}`),
           hits: [...document.querySelectorAll(".n-more-btn, .n-more-row, .n-push .n-ops-btn, .n-push .n-ops-link, .n-push .n-pick")].map((e) => {
@@ -10400,7 +10418,7 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
             if (opened.hash !== `#/ch/${T.open}/topic` || opened.history !== before.history + 1 || opened.dialogs !== 1) problems.push(`この話題: ${opened.hash}・履歴 ${before.history} → ${opened.history}・dialog ${opened.dialogs}`);
             const sheet = await opsNow(page);
             problems.push(...opsProblems(sheet, "この話題"));
-            if (sheet.title !== "この話題" || sheet.acts.join(",") !== "待ちにする,閉じる,会話を新しくする" || sheet.mode !== "default") problems.push(`この話題: ${JSON.stringify([sheet.title, sheet.acts, sheet.mode])}`);
+            if (sheet.title !== "この話題" || sheet.acts.join(",") !== "待ちにする,閉じる,会話を新しくする,モデルを変える" || sheet.mode !== "default") problems.push(`この話題: ${JSON.stringify([sheet.title, sheet.acts, sheet.mode])}`);
             const discord = new RegExp(`^Discord で開く https://discord\\.com/channels/\\d+/${T.open}$`);
             if (sheet.links.length !== 2 || sheet.links[0] !== "ページを開く https://example.test/kakeibo-app" || !discord.test(sheet.links[1] ?? "")) problems.push(`リンク: ${sheet.links.join(",")}`);
             await blurAll(page);
@@ -10462,6 +10480,97 @@ async function shoot(browser: Browser, fixture: FixtureServer, out: string, only
             problems.push(...opsProblems(await opsNow(page), "明るいこの話題"));
             await blurAll(page);
             if (problems.length === 0) await shot(page, "phone-light-next-topic");
+          } finally {
+            await off();
+          }
+          finish(label, from, problems);
+        });
+      } finally {
+        await ctx.close();
+      }
+    }
+
+    // ===== 「この話題」の［モデルを変える］（#451 の PR-5）: 今のモデルは Sonnet 5.5。確かめ（モデルの行）→ 通らない（409 busy）→ 受け付けた後 =====
+    const modelNames = ["phone-dark-next-topic-model", "phone-dark-next-topic-model-fail", "phone-dark-next-topic-model-done"];
+    if (modelNames.some(wanted)) {
+      const label = "next-phone-dark-topic-model";
+      const { ctx, page } = await contextFor("phone", "dark", label);
+      try {
+        await step("next-topic-model", modelNames, async () => {
+          const from = logLines.length;
+          const problems: string[] = [];
+          const posts: string[] = [];
+          const reply = { status: 409, json: { error: "busy" } as unknown };
+          const off = await fakeOps(page, posts, { reply });
+          try {
+            await open(page, `#/ch/${T.open}/topic`);
+            const sheet = await opsNow(page);
+            if (sheet.acts.join(",") !== "待ちにする,閉じる,会話を新しくする,モデルを変える") problems.push(`行: ${sheet.acts.join(",")}`);
+            // 押すと確かめ（送らない）。モデルの行と［やめる］、今のモデルは押せない
+            await page.locator(".n-ops-btn", { hasText: "モデルを変える" }).click();
+            await settled(page);
+            const ask = await opsNow(page);
+            problems.push(...opsProblems(ask, "モデルの確かめ"));
+            if (ask.ask !== "モデルを変えますか" || ask.choices.join(",") !== "Opus 5.5,Sonnet 5.5 off,Haiku 4.5" || !ask.whys.includes("今のモデル") || posts.length !== 0) {
+              problems.push(`確かめ: ${String(ask.ask)}・${ask.choices.join(",")}・${ask.whys.join(",")}・送り ${posts.join(",")}`);
+            }
+            await blurAll(page);
+            if (problems.length === 0) await shot(page, "phone-dark-next-topic-model");
+            // 通らない（作業中）: 押せる形のまま理由を 1 行
+            await page.locator(".n-ops-choices .n-ops-btn", { hasText: "Haiku 4.5" }).click();
+            await settled(page);
+            const fail = await opsNow(page);
+            problems.push(...opsProblems(fail, "通らない"));
+            if (posts.join(",") !== `/api/topics/ch:${T.open}/model,{"model":"haiku"}` || !fail.msgs.includes("担当が作業中です。終わってから変えてください") || !fail.acts.includes("モデルを変える")) {
+              problems.push(`通らない: 送り ${posts.join(",")}・${fail.msgs.join(",")}・${fail.acts.join(",")}`);
+            }
+            await blurAll(page);
+            if (problems.length === 0) await shot(page, "phone-dark-next-topic-model-fail");
+            // 受け付けた後: 1 行と、要約を待つ間は押せない
+            reply.status = 202;
+            reply.json = { accepted: true, model: "haiku" };
+            await page.locator(".n-ops-btn", { hasText: "モデルを変える" }).click();
+            await settled(page);
+            await page.locator(".n-ops-choices .n-ops-btn", { hasText: "Haiku 4.5" }).click();
+            await settled(page);
+            const done = await opsNow(page);
+            problems.push(...opsProblems(done, "受け付けた後"));
+            if (!done.msgs.includes("受け付けました。要約してから Haiku 4.5 に変えます") || !done.acts.includes("モデルを変える off") || !done.whys.includes("要約しています。終わると使えます")) {
+              problems.push(`受け付けた後: ${done.msgs.join(",")}・${done.acts.join(",")}・${done.whys.join(",")}`);
+            }
+            await blurAll(page);
+            if (problems.length === 0) await shot(page, "phone-dark-next-topic-model-done");
+          } finally {
+            await off();
+          }
+          // 作り物の 409 の、要求の記録と console に出る物だけを外す
+          const expected = [`[${label}] HTTP 409 POST /api/topics/ch:${T.open}/model`, `[${label}] console.error: Failed to load resource: the server responded with a status of 409 (Conflict)`];
+          const rest = logLines.slice(from).filter((line) => !expected.includes(line));
+          if (logLines.length - from - rest.length !== 2) problems.push(`409 の記録が ${logLines.length - from - rest.length} 行（2 行のはず）`);
+          logLines.splice(from, logLines.length - from, ...rest);
+          finish(label, from, problems);
+        });
+      } finally {
+        await ctx.close();
+      }
+    }
+    if (wanted("phone-light-next-topic-model")) {
+      const label = "next-phone-light-topic-model";
+      const { ctx, page } = await contextFor("phone", "light", label);
+      try {
+        await step("next-topic-model-light", ["phone-light-next-topic-model"], async () => {
+          const from = logLines.length;
+          const problems: string[] = [];
+          const off = await fakeOps(page, [], { reply: { status: 202, json: { accepted: true } } });
+          try {
+            await open(page, `#/ch/${T.open}/topic`);
+            await page.locator(".n-ops-btn", { hasText: "モデルを変える" }).click();
+            await settled(page);
+            const ask = await opsNow(page);
+            problems.push(...metaProblems(await lookOf(page), "light"), ...opsProblems(ask, "明るいモデルの確かめ"));
+            if (ask.choices.join(",") !== "Opus 5.5,Sonnet 5.5 off,Haiku 4.5") problems.push(`明るい確かめ: ${ask.choices.join(",")}`);
+            await blurAll(page);
+            if (problems.length === 0) await shot(page, "phone-light-next-topic-model");
           } finally {
             await off();
           }

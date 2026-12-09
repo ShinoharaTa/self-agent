@@ -690,3 +690,40 @@ test("POST /api/sessions: モデルは選ばせず場所の既定（general）�
   assert.equal(mika.status, 201);
   assert.equal(env.topicSessions.modelOf((mika.json as { channelId: string }).channelId), undefined);
 });
+
+test("POST /api/topics/ch:<id>/model（#451 の PR-5）: 202 の後に今のモデルで要約し、sessions.model を変え、区切りの行と結果の文。GET /turns の channel.model に出る", async (t) => {
+  const env = await setup(t, () => [ok("- 京都に 2 泊")]);
+  env.topicSessions.setModel("200", "claude-haiku-4-5");
+  assert.deepEqual(await call(env.server, "POST", "/api/topics/ch:200/model", { model: "sonnet" }), { status: 202, json: { accepted: true, model: "sonnet" } });
+  await until(() => env.gateway.sent.length === 1);
+  assert.equal(env.runner.inputs[0]!.model, "claude-haiku-4-5");
+  assert.equal(env.topicSessions.modelOf("200"), "claude-sonnet-5-5");
+  assert.deepEqual(env.gateway.sent, [{ channelId: "200", text: renewedText("- 京都に 2 泊", "claude-sonnet-5-5"), replyToId: undefined }]);
+  assert.equal(env.rows("200")[0]?.kind, "divider");
+  const turns = await call(env.server, "GET", "/api/channels/200/turns");
+  assert.deepEqual((turns.json as { channel: { model: unknown } }).channel.model, { key: "sonnet", label: "Sonnet 5.5" });
+});
+
+test("POST /api/topics/ch:<id>/model: model が文字列でなければ 400 bad_request、一覧に無い key は 400 invalid_model、#inbox は 409 not_session、人格の話題は 409 persona、実行中は 409 busy、閉じていれば 409、無ければ 404。どれも変えない", async (t) => {
+  const env = await setup(t);
+  const post = (id: string, body: unknown) => call(env.server, "POST", `/api/topics/ch:${id}/model`, body);
+  assert.deepEqual(await post("200", {}), { status: 400, json: { error: "bad_request" } });
+  assert.deepEqual(await post("200", { model: null }), { status: 400, json: { error: "bad_request" } });
+  assert.deepEqual(await post("200", { model: "claude-sonnet-5-5" }), { status: 400, json: { error: "invalid_model" } });
+  assert.deepEqual(await post("100", { model: "sonnet" }), { status: 409, json: { error: "not_session" } });
+  assert.deepEqual(await post("201", { model: "sonnet" }), { status: 409, json: { error: "closed" } });
+  assert.deepEqual(await post("999", { model: "sonnet" }), { status: 404, json: { error: "not_found" } });
+  let release = (): void => {};
+  const queued = env.turnQueue.run("200", () => new Promise<void>((resolve) => (release = resolve)));
+  assert.deepEqual(await post("200", { model: "sonnet" }), { status: 409, json: { error: "busy" } });
+  release();
+  await queued;
+  (env.turn as { personas?: unknown }).personas = {
+    turnPersona: (id: string) => ({ id: id === "204" ? "mika" : "default", engine: "claude", runner: env.runner }),
+  };
+  assert.deepEqual(await post("204", { model: "sonnet" }), { status: 409, json: { error: "persona" } });
+  assert.equal(env.runner.inputs.length, 0);
+  assert.deepEqual(env.rotations, []);
+  assert.equal(env.topicSessions.modelOf("200"), undefined);
+  assert.equal(env.topicSessions.modelOf("204"), undefined);
+});
