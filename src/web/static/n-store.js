@@ -345,7 +345,7 @@ export function createStore(env) {
 
   async function request(method, path, body) {
     const init = { method, headers: { "X-Self-Agent": "1" }, credentials: "same-origin", cache: "no-store" };
-    if (method === "POST") {
+    if (method === "POST" || method === "PUT") {
       init.headers["Content-Type"] = "application/json";
       init.body = JSON.stringify(body ?? {});
     }
@@ -414,9 +414,10 @@ export function createStore(env) {
     }
   }
 
-  async function post(path, body) {
+  /** method は POST か PUT（場所の担当だけ PUT） */
+  async function post(path, body, method = "POST") {
     try {
-      const data = await request("POST", path, body);
+      const data = await request(method, path, body);
       reached(null);
       return data;
     } catch (err) {
@@ -608,7 +609,7 @@ export function createStore(env) {
     );
   }
 
-  // ===== 書く操作（全部 POST） =====
+  // ===== 書く操作（POST。場所の担当だけ PUT） =====
 
   const bad = (code) => Promise.reject({ status: 0, code, data: null });
 
@@ -616,12 +617,12 @@ export function createStore(env) {
    * 押した印（pending[key]）を付けて送る。同じ鍵を押している間は送らずに同じ Promise を返す。
    * before は先に手元を変え、だめだった時に戻す関数（err を受ける）を返す。after は通った応答を取り込む。終わった後に（通っても、だめでも）kinds を読む（need に無い種類は読まない）
    */
-  function act(key, path, body, kinds, before, after) {
+  function act(key, path, body, kinds, before, after, method = "POST") {
     if (acts.has(key)) return acts.get(key);
     setPending(key, true);
     const undo = before ? before() : null;
     // 鍵と印を先に消す（after・undo が投げても、同じ鍵をまた送れるように）。だめだった時も kinds を読み直す（サーバーでは済んでいる事が在る）
-    const p = post(path, body).then(
+    const p = post(path, body, method).then(
       (data) => {
         acts.delete(key);
         setPending(key, false);
@@ -718,6 +719,9 @@ export function createStore(env) {
     if (id === null) return bad("bad_id");
     return act(key(id), path(id), body, kinds(id), before ? before(id) : null, after);
   }
+
+  /** 場所の担当の道（place は群の key の形。: は % にしない） */
+  const placeSetPath = (place) => (typeof place === "string" && /^(general|p:[A-Za-z0-9_-]{1,64})$/.test(place) ? "/api/places/" + place + "/settings" : null);
 
   const takePath = (sessionId) => "/api/cc/sessions/" + encodeURIComponent(String(sessionId)) + "/takeover";
 
@@ -878,6 +882,15 @@ export function createStore(env) {
     place: (channelId, place) => onChannel(channelId, (id) => "place:" + id, (id) => "/api/topics/ch:" + id + "/place", { place }, (id) => ["topics", "turns:" + id]),
     mode: (channelId, mode) => onChannel(channelId, (id) => "mode:" + id, (id) => "/api/topics/ch:" + id + "/mode", { mode }, (id) => ["topics", "turns:" + id]),
     start: (body) => act("start", "/api/topics", body, ["topics"], null, null),
+    // 場所の担当の表示名と既定のモデル（#451 の PR-4）。読むのは開いた時だけ（予約しない）。保存の後は場所の既定（models）と見出しの表示名（topics）を読み直す
+    placeSetGet(place) {
+      const path = placeSetPath(place);
+      return path === null ? bad("bad_place") : get(path, null);
+    },
+    placeSetSave(place, body) {
+      const path = placeSetPath(place);
+      return path === null ? bad("bad_place") : act("placeSet", path, body, ["models", "topics"], null, null, "PUT");
+    },
     taskDone: (id) => onId(id, "task:", (tid) => "/api/tasks/" + tid + "/complete", ["tasks", "reminders", "tasks:done"], (tid) => dropRow("tasks", tid, "tasks")),
     taskReopen: (id) => onId(id, "task:", (tid) => "/api/tasks/" + tid + "/reopen", ["tasks", "tasks:done"], (tid) => dropRow("doneTasks", tid, "tasks:done")),
     reminderSkip: (id) => onId(id, "rem:", (rid) => "/api/reminders/" + rid + "/skip", ["reminders"], null),

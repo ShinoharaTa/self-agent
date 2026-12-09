@@ -2018,6 +2018,29 @@ test("takeoverDoneText: モデルの行は本文の後・中断の行の前。mo
   assert.equal(takeoverDoneText("alpha", "default", false, false, "x-unknown"), `${takeoverDoneText("alpha", "default", false, false)}\nモデル: x-unknown`);
 });
 
+test("取り込み: placeAssignee が表示名を返すと完了の文は担当の行（Discord はエスケープ）。投げても成功し、担当の行は無い（#451 の PR-4）", async (t) => {
+  const s = setup(t);
+  const { result } = await s.proposeAndConfirm(s.make({ placeModel: () => "claude-sonnet-5-5", placeAssignee: () => "a_係" }));
+  assert.ok(result.ok);
+  assert.equal(result.plainText, takeoverDoneText("alpha", "plan", false, false, "claude-sonnet-5-5", "a_係"));
+  assert.ok(result.plainText.endsWith("\n担当: a_係（Sonnet 5.5）"));
+  assert.ok(s.gateway.posts.find((post) => post.channelId === DEST)?.message.text.endsWith("\n担当: a\\_係（Sonnet 5.5）"));
+
+  const other = setup(t);
+  const done = await other.proposeAndConfirm(
+    other.make({
+      placeModel: () => "claude-sonnet-5-5",
+      placeAssignee: () => {
+        throw new Error("/secret/path");
+      },
+    }),
+  );
+  assert.ok(done.result.ok);
+  assert.equal(done.result.plainText, takeoverDoneText("alpha", "plan", false, false, "claude-sonnet-5-5"));
+  assert.ok(other.logs.some((line) => line.includes("担当の表示名を読")));
+  assertQuietLogs(other);
+});
+
 test("取り込み: placeModel が投げても取り込みは成功し、モデルは付かず完了の文にモデルの行が無い", async (t) => {
   const s = setup(t);
   const { result } = await s.proposeAndConfirm(

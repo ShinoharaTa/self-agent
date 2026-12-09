@@ -25,7 +25,7 @@ import {
 } from "./agent/permission-bridge.ts";
 import { createProjectProfile } from "./agent/project-profile.ts";
 import { checkSharedLinks } from "./agent/unify-setup-check.ts";
-import { checkSessionProject, createTopicChannel, type ProjectSessionGate, resolveTopicModel, startTopic } from "./app/session-ops.ts";
+import { checkSessionProject, createTopicChannel, placeAssigneeOf, type ProjectSessionGate, resolveTopicModel, startTopic } from "./app/session-ops.ts";
 import { personaSystemPrompts, TAKEOVER_NOTE } from "./agent/system-prompt.ts";
 import { createTaskMcpServer } from "./agent/tools.ts";
 import { createChannelResolver, logUnconfiguredGuilds } from "./app/access.ts";
@@ -148,6 +148,7 @@ import { knowledgeRoutes } from "./web/routes/knowledge.ts";
 import { memoryRoutes } from "./web/routes/memories.ts";
 import { noticeRoutes } from "./web/routes/notices.ts";
 import { modelRoutes } from "./web/routes/models.ts";
+import { placeSettingRoutes } from "./web/routes/place-settings.ts";
 import { projectRoutes } from "./web/routes/projects.ts";
 import { reminderRoutes } from "./web/routes/reminders.ts";
 import { sessionRoutes } from "./web/routes/sessions.ts";
@@ -1196,6 +1197,7 @@ if (
     ccPermissions: ccPermissionStore,
     topicSessions,
     placeModel: (project) => resolveTopicModel({ persona: false, projectDir: project, generalDir: config.generalDir, placeSettings })?.model,
+    placeAssignee: (project) => placeAssigneeOf({ persona: false, projectDir: project, generalDir: config.generalDir, placeSettings }),
     sdkSessions: sessions,
     ready: () => projectSessions?.ready() === true,
     checkSessionProject: (name) =>
@@ -1469,6 +1471,8 @@ if (config.web && config.webPort !== undefined && config.webAllowedLogin !== und
       pins: { store: topicPins, lookup: webChannelOf },
       // 利用枠待ちの話題を あなたの番 から外し、limited（until = due_at）を付ける（#483 の PR-3a）
       limitRetries,
+      // 場所の担当の表示名を話題の行の assignee に（#451 の PR-4）
+      placeSettings,
       now,
   };
   const webTopicCollect = createTopicCollector(webTopicDeps);
@@ -1604,6 +1608,8 @@ if (config.web && config.webPort !== undefined && config.webAllowedLogin !== und
       }),
       // 話題を始めるときに選べるモデルの一覧と場所の既定（読むだけ。#451 の PR-3）
       ...modelRoutes({ cfg: config, placeSettings }),
+      // 場所の担当の表示名と既定のモデルを読み書きする（Web の設定の「場所」。#451 の PR-4）
+      ...placeSettingRoutes({ placeSettings, generalDir: config.generalDir }),
       // セッションの操作は Discord のコマンドと同じ session-ops.ts を通す。チャンネルを作るのは既定の人格の Bot（/new と同じキュー）、
       // /close の確認と /renew の結果は持ち主の Bot で Discord にも投稿する
       ...sessionRoutes({

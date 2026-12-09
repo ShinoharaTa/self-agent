@@ -10,7 +10,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { modelLine } from "../agent/models.ts";
+import { assigneeLine } from "../agent/models.ts";
 import type { ChannelOpsQueue } from "../app/channel-ops.ts";
 import { layoutQueueKey } from "../app/commands/setup.ts";
 import type { KeyedSerialQueue } from "../app/queue.ts";
@@ -90,14 +90,15 @@ export function takeoverConfirmText(
 
 /**
  * 完了の文（§4。新しいチャンネルの最初の投稿と Web の履歴の知らせ。純関数）。escape が false なら Web 向け（エスケープ前）。
- * model（完全な ID）があれば本文の後・中断の行の前にモデルの 1 行を足す
+ * 本文の後・中断の行の前に担当の 1 行（assigneeLine。model は完全な ID、assignee は場所の担当の表示名。どちらも無ければ足さない）
  */
-export function takeoverDoneText(project: string, mode: CcTakeoverMode, interrupted: boolean, escape = true, model?: string): string {
+export function takeoverDoneText(project: string, mode: CcTakeoverMode, interrupted: boolean, escape = true, model?: string, assignee?: string): string {
   const text =
     `端末の Claude Code から取り込みました。ここから先は self-agent がこの会話を続けます（${label(project, escape)}・許可のモード ${mode}）。` +
     "これより前の会話はここには出ませんが、self-agent は覚えています。" +
     "端末で claude --resume すると取り込む前までの会話が別に開きます（ここでの続きは入りません）。";
-  const withModel = model === undefined ? text : `${text}\n${modelLine(model)}`;
+  const line = assigneeLine(model, assignee === undefined ? undefined : label(assignee, escape));
+  const withModel = line === undefined ? text : `${text}\n${line}`;
   return interrupted ? `${withModel}\n${TAKEOVER_INTERRUPTED_TEXT}` : withModel;
 }
 
@@ -190,6 +191,8 @@ export type CcTakeoverDeps = {
   topicSessions: Pick<TopicSessionStore, "create" | "get" | "modelOf">;
   /** その場所の既定のモデル（完全な ID。無ければ undefined）。main が resolveTopicModel を束ねて渡す。無ければ付けない */
   placeModel?: (project: string) => string | undefined;
+  /** その場所の担当の表示名（無ければ undefined）。main が placeAssigneeOf を束ねて渡す。無ければ付けない */
+  placeAssignee?: (project: string) => string | undefined;
   sdkSessions: Pick<SdkSessionStore, "hasSessionId" | "set">;
   /** ProjectSessionGate.ready（SELF_AGENT_CC=1 とプロジェクトのセッションの準備） */
   ready: () => boolean;
@@ -749,8 +752,14 @@ export class CcTakeover {
     } catch (error) {
       failed("モデルを読み直")(error);
     }
-    const text = takeoverDoneText(row.project, row.permissionMode, row.interrupted, true, model);
-    const plainText = takeoverDoneText(row.project, row.permissionMode, row.interrupted, false, model);
+    let assignee: string | undefined;
+    try {
+      assignee = this.deps.placeAssignee?.(row.project);
+    } catch (error) {
+      failed("担当の表示名を読")(error);
+    }
+    const text = takeoverDoneText(row.project, row.permissionMode, row.interrupted, true, model, assignee);
+    const plainText = takeoverDoneText(row.project, row.permissionMode, row.interrupted, false, model, assignee);
     await gateway.sendMessage(target, { text }).then(() => undefined, failed("完了の文を出"));
     this.record(row.guildId, target, "divider", takeoverDivider(row.project));
     // 完了の文（注意を含む）も Web の会話に残す（history は文字のまま出すのでエスケープ前）

@@ -4,3 +4,111 @@
   flex-direction: column;
   gap: var(--s5);
 }
+
+/* 場所の担当の節（docs/plan/models.md の PR-4）。上の 2 つの組と線で分ける。数と色は n-tokens.css のトークンだけ */
+.n-look-places {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
+  padding-top: var(--s5);
+  box-shadow: var(--rule-top);
+}
+
+.n-look-h {
+  margin: 0;
+  font-size: var(--t-m);
+  font-weight: 700;
+}
+
+.n-look-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
+}
+
+.n-look-field {
+  display: flex;
+  flex-direction: column;
+}
+
+/* 見出しは札の組の legend（.n-picks-legend）と同じ形 */
+.n-look-lb {
+  margin-bottom: var(--s2);
+  font-size: var(--t-s);
+  font-weight: 700;
+}
+
+/* 16px（--t-b）で iOS の拡大を防ぐ。形は「話題を始める」の一言の欄と同じ */
+.n-look-in {
+  width: 100%;
+  min-height: var(--hit);
+  margin: 0;
+  padding: var(--s2) var(--s4);
+  border: 0;
+  border-radius: var(--r1);
+  background: var(--surface);
+  color: var(--ink);
+  caret-color: var(--accent);
+  font-family: var(--f-jp);
+  font-size: var(--t-b);
+}
+
+.n-look-in::placeholder {
+  color: var(--mute);
+}
+
+.n-look-in:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 var(--ol-off) var(--accent);
+}
+
+.n-look-in:disabled {
+  color: var(--mute);
+}
+
+/* ［保存］は面の地の上の札（accent の塗りは使わない。色の札の選んだ印と競わない） */
+.n-look-save {
+  align-self: flex-start;
+  min-width: calc(var(--hit) * 2.5);
+  min-height: var(--hit);
+  padding: 0 var(--s5);
+  border-radius: var(--r1);
+  background: var(--surface-2);
+  color: var(--ink);
+  font-size: var(--t-b);
+  font-weight: 700;
+  transition: transform var(--d-fast) var(--eo);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .n-look-save:enabled:active {
+    transform: scale(.97);
+  }
+}
+
+.n-look-save:disabled {
+  color: var(--mute);
+  cursor: default;
+}
+
+.n-look-wait,
+.n-look-msg {
+  margin: 0;
+  font-size: var(--t-s);
+  overflow-wrap: anywhere;
+}
+
+.n-look-wait {
+  color: var(--mute);
+}
+
+/* 失敗は前に --stop の丸（字は --ink。「この話題」の失敗の 1 行と同じ） */
+.n-look-err::before {
+  content: "";
+  display: inline-block;
+  width: var(--s2);
+  height: var(--s2);
+  margin-right: var(--s2);
+  border-radius: 50%;
+  background: var(--stop);
+}

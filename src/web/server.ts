@@ -31,14 +31,14 @@ export type RouteContext = {
   /** pattern の捕獲（デコードしていない） */
   params: string[];
   query: URLSearchParams;
-  /** POST の本文（JSON オブジェクト）。GET は undefined */
+  /** POST・PUT の本文（JSON オブジェクト）。GET は undefined */
   body: Record<string, unknown> | undefined;
 };
 
 export type RouteResult = { status: number; json?: unknown; text?: string; headers?: Record<string, string> };
 
 export type Route = {
-  method: "GET" | "POST";
+  method: "GET" | "POST" | "PUT";
   /** パスだけ（クエリを含まない・デコードしていない）に当てる */
   pattern: RegExp;
   handle: (ctx: RouteContext) => Promise<RouteResult>;
@@ -57,7 +57,7 @@ export type WebServerOptions = {
   /** `templates/web/site`（base.css・icons.svg） */
   templateSiteDir: string;
   routes: readonly Route[];
-  /** 停止を始めたか。true の間の POST は 503 */
+  /** 停止を始めたか。true の間の POST・PUT は 503 */
   stopping: () => boolean;
   now: () => Date;
   log: (message: string) => void;
@@ -222,7 +222,7 @@ export function createWebServer(options: WebServerOptions): WebServer {
     }
 
     let body: Record<string, unknown> | undefined;
-    if (req.method === "POST") {
+    if (req.method === "POST" || req.method === "PUT") {
       if (!csrfOk(req.headers, req.headers.host)) {
         req.resume();
         sendError(res, api, 403, "csrf", { Connection: "close" });

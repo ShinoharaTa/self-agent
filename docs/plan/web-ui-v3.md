@@ -202,6 +202,7 @@ K3 から一覧は部品が描く（`topics.js` は状態を持って入口 `c-a
 - 場所の書き方は群の key と同じ（`"general"` か `"p:<名前>"`）。`general` という名前のプロジェクトと取り違えないため。`"p:<General の名前>"` は `"general"` と同じに読む
 - General を作るのは、起動時（`SELF_AGENT_CC=1` で共有の link が済んでいるときだけ。§5.1 は link を条件にしていないが、使えないうちはワークスペースに物を作らない）と、`startTopic` が General で始めるたび。ターンのたびには確かめない
 - 選べるモデルの一覧は `GET /api/models`（#451 の PR-3 のサーバー側。`web/routes/models.ts`）: `{ models: [{ key, label, engine: "claude" }], defaultLabel, places: { [place]: key } }`。`models` は `agent/models.ts` の一覧の順、`key` を `POST /api/topics` の `model` に渡す。`defaultLabel` は全体の既定（`SELF_AGENT_MODEL`）の画面の字（一覧に無い ID は ID のまま）。`places` は場所（群の key と同じ形）→ place_settings の既定の key で、一覧の key が置かれた場所だけ（無い場所は全体の既定）。`engine` は #530 の AG7 で `antigravity` の行が増える
+- 場所の担当（#451 の PR-4。`web/routes/place-settings.ts`）: `GET /api/places/<place>/settings` → `{ place, label, model, updatedAt }`（`label` は担当の表示名・`model` は一覧の key。無ければどちらも `null`、行が無ければ `updatedAt` も `null`）。`PUT` は body `{ label: string | null, model: string | null }`（両方要る）で place_settings を置き換え、同じ形で返す。`place` は群の key と同じ形（`other` は 404、`p:<General の名前>` は `general`）。表示名は制御文字を空白にして前後を除き、空なら `null`、20 字（コードポイント）を超えたら 400 `label_too_long`。`model` は一覧の key だけ（知らない key・空文字は 400 `invalid_model`、`null` は全体の既定）。形が違えば 400 `bad_request`。PUT は POST と同じ CSRF の 3 条件と停止中の 503。既定は次に始めた話題から効く（進行中の `sessions.model` は変えない）。表示名は `GET /api/topics` の行の `assignee`（既定の人格の話題で、その群に表示名が在る時だけ。ほかは `null`）
 - 群の [+] は General とプロジェクトの群の見出しに常に出す（`SELF_AGENT_CC` が無効でも隠さない）。使えないことはダイアログの 1 行で知らせ、判定はサーバーがする
 
 ### 5.4 費用

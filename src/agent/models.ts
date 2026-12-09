@@ -52,3 +52,12 @@ export function modelKeys(): string[] {
 export function modelLine(id: string): string {
   return `モデル: ${labelOf(id)}`;
 }
+
+/**
+ * 最初の投稿・取り込みの完了の文の担当の 1 行（docs/plan/models.md の PR-4）。場所の担当の表示名（呼ぶ側でエスケープ済み）が在れば
+ * 「担当: <表示名>（<label>）」（モデルが無ければ「担当: <表示名>」）、無ければ modelLine。どちらも無ければ undefined（句点なし）
+ */
+export function assigneeLine(id: string | undefined, assignee: string | undefined): string | undefined {
+  if (assignee === undefined) return id === undefined ? undefined : modelLine(id);
+  return id === undefined ? `担当: ${assignee}` : `担当: ${assignee}（${labelOf(id)}）`;
+}

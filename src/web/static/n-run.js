@@ -45,6 +45,7 @@ import { contNote, liveTitle, liveView, livesView, noretryNote, pruneStopping, r
 import { NOTICES_SEEN_KEY, actNote, actResult, nextSeen, noticesView } from "./n-notice.js";
 import { MODE_ROWS, SUMMARY_MAX_MS, lastRealId, modeNote, modeText, opNote, opsView, summaryLive, waitText } from "./n-op.js";
 import { moreItems, pinMax, pinNote, placeAccepted, placeNote, placeView } from "./n-place.js";
+import { PLACE_LOAD_FAILED, PLACE_MODEL_NONE, PLACE_SAVED, placeSetBody, placeSetFailure, placeSetOf, placeSetView } from "./n-place-set.js";
 import { COLOR_KEY, THEME_KEY, colorOf, rootAttrs, themeOf } from "./n-pref.js";
 import { baseOf, hashOf, oldHref, parseRoute } from "./n-route.js";
 import { DRAFTS_KEY, composeView, draftCount, readDrafts, restoreDraft, sendGate, sendKey, sendNote, writeDrafts } from "./n-send.js";
@@ -154,6 +155,13 @@ export function createApp(env) {
     startBack: null,
     /** 閉じた後に失敗した時の、話題のタブの 1 行（次に #/new を開くまで。無ければ null） */
     topicMsg: null,
+    /**
+     * 設定の「場所の担当」の形（{ seq, place, state, initial, ver, label, model, msg }。#/look が出ている間だけ。閉じたら null。#451 の PR-4）。
+     * state は読み（wait・ready・fail）、initial は読んだ表示名（ver が替わるたびに欄を作り直す）、label は今の欄の字
+     */
+    look: null,
+    /** 場所の担当を読み直すたびに 1 増える番号（場所を替えた・開き直した） */
+    lookSeq: 0,
     /** `⋯` の小さい一覧を開いている会話の id（閉じていれば null） */
     menu: null,
     /** 「この話題」で確かめを出している操作（"close" | "renew" | null） */
@@ -331,7 +339,7 @@ export function createApp(env) {
     }
     const tasks = centerBase().tab === "tasks" ? TASKS_OPEN : TASKS_ALWAYS;
     const topicsTab = topicsShown();
-    const models = startOpen() ? ["models"] : [];
+    const models = startOpen() || lookOpen() ? ["models"] : [];
     const cards = syncCards(id);
     store.need(id === null ? ["status", "topics", ...(topicsTab ? ["running"] : []), ...cards, ...tasks, ...NOTICES, ...models] : ["status", "topics", "running", "turns:" + id, ...cards, ...tasks, ...NOTICES, ...models]);
     return base !== null && prev !== null && prev !== id && S.route.kind === "tab" && S.next === null;
@@ -790,6 +798,13 @@ export function createApp(env) {
       S.placeAsk = null;
       S.placeMsg = null;
     }
+    // 設定の「場所の担当」の形は #/look に入った時に作って General を読み、出たら捨てる
+    const onLook = S.route.kind === "push" && S.route.name === "look";
+    if (!onLook) S.look = null;
+    else if (S.look === null) {
+      S.look = { seq: ++S.lookSeq, place: START_GENERAL, state: "wait", initial: "", ver: 0, label: "", model: PLACE_MODEL_NONE, msg: null };
+      loadLook();
+    }
     const onNew = S.route.kind === "push" && S.route.name === "new";
     if (!onNew) S.start = null;
     else if (S.start === null) {
@@ -813,6 +828,7 @@ export function createApp(env) {
       topics: topicsBase ? topicsOf(st) : null,
       turn: turnBase ? turn : null,
       start: S.start === null ? null : startView({ topics: st.topics, status: st.status, models: modelsOf(st.models), form: S.start, busy: !!st.pending.start }),
+      placeSet: S.look === null ? null : placeSetView({ topics: st.topics, models: modelsOf(st.models), form: S.look, busy: !!st.pending.placeSet }),
       take: takeOf(st),
       ops: onOps ? opsOf(st, talk) : null,
       place: onPlace ? placeShape(st) : null,
@@ -1047,6 +1063,60 @@ export function createApp(env) {
           return;
         }
         editStart(fail === null ? {} : { error: fail.text, field: fail.field });
+      },
+    );
+    draw();
+  }
+
+  // ===== 設定の「場所の担当」（#451 の PR-4） =====
+
+  /** #/look が出ていて、出の最中でない */
+  function lookOpen() {
+    return S.route.kind === "push" && S.route.name === "look" && S.next === null;
+  }
+
+  /** 読んだ・保存した時の番号の形のまま #/look が出ているか */
+  function lookCurrent(seq) {
+    return S.look !== null && S.look.seq === seq && lookOpen();
+  }
+
+  /** 今の場所の担当を読む（応答は、読んだ時の番号のまま出ている時だけ取り込む。401 はつなぎ直しの面が出るので 1 行を出さない） */
+  function loadLook() {
+    if (S.look === null) return;
+    const { seq, place } = S.look;
+    store.placeSetGet(place).then(
+      (data) => {
+        if (!lookCurrent(seq)) return;
+        const v = placeSetOf(data);
+        S.look = { ...S.look, state: "ready", initial: v.label, ver: S.look.ver + 1, label: v.label, model: v.model, msg: null };
+        draw();
+      },
+      (err) => {
+        if (!lookCurrent(seq)) return;
+        S.look = { ...S.look, state: "fail", msg: err && err.status === 401 ? null : { kind: "err", text: PLACE_LOAD_FAILED } };
+        draw();
+      },
+    );
+  }
+
+  /** 保存する（保存している間は送らない）。通ったら応答の値に直して保存した 1 行、だめなら理由の 1 行 */
+  function saveLook() {
+    const form = S.look;
+    if (!lookOpen() || form === null || form.state !== "ready" || store.get().pending.placeSet) return;
+    const seq = form.seq;
+    S.look = { ...form, msg: null };
+    store.placeSetSave(form.place, placeSetBody(form)).then(
+      (data) => {
+        if (!lookCurrent(seq)) return;
+        const v = placeSetOf(data);
+        S.look = { ...S.look, initial: v.label, ver: S.look.ver + 1, label: v.label, model: v.model, msg: { kind: "ok", text: PLACE_SAVED } };
+        draw();
+      },
+      (err) => {
+        if (!lookCurrent(seq)) return;
+        const fail = placeSetFailure(err);
+        S.look = { ...S.look, msg: fail === null ? null : { kind: "err", text: fail } };
+        draw();
       },
     );
     draw();
@@ -1314,6 +1384,25 @@ export function createApp(env) {
       if (was.field === "text" || JSON.stringify(draftCount(was.text)) !== JSON.stringify(draftCount(text))) draw();
     },
     startSubmit: submitStart,
+    /** 設定の「場所の担当」: 場所を選んだ（読み直す）・モデルを選んだ・表示名を打った（打った時は描かない。1 行が出ていれば消して描く）・保存 */
+    lookPlace(id) {
+      if (!lookOpen() || S.look === null || typeof id !== "string" || id === S.look.place || store.get().pending.placeSet) return;
+      S.look = { seq: ++S.lookSeq, place: id, state: "wait", initial: "", ver: S.look.ver, label: "", model: PLACE_MODEL_NONE, msg: null };
+      loadLook();
+      draw();
+    },
+    lookModel(id) {
+      if (!lookOpen() || S.look === null || typeof id !== "string") return;
+      S.look = { ...S.look, model: id, msg: null };
+      draw();
+    },
+    lookLabel(text) {
+      if (!lookOpen() || S.look === null || typeof text !== "string") return;
+      const had = S.look.msg !== null;
+      S.look = { ...S.look, label: text, msg: null };
+      if (had) draw();
+    },
+    lookSave: saveLook,
     /** 取り込み: 下の［取り込む］（確かめを作る）・確かめの［取り込む］［やめる］・［確かめ直す］ */
     takeGo() {
       if (takeOpen()) take.take(S.route.id);

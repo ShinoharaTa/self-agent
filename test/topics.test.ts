@@ -81,6 +81,7 @@ function topic(id: string, overrides: Partial<Topic> = {}): Topic {
     tookMs: null,
     byRightHand: false,
     limited: null,
+    assignee: null,
     ...overrides,
   };
 }
@@ -861,4 +862,29 @@ test("topicListRows: 利用枠待ちの話題は limit_wait の行（止まっ�
   );
   assert.equal(rows.topics[1]!.ended, "failed");
   assert.deepEqual(rows.counts, { your_turn: 0, running: 2, queued: 1, stopped: 1, total: 5 });
+});
+
+test("buildTopics: assignee は群の key の表示名。既定の人格の話題だけ（人格・入口・端末・ほかの場所・表示名の無い場所は null。#451 の PR-4）", () => {
+  const assignees = { general: "雑談係", "p:alpha": "開発係" };
+  const result = buildTopics(
+    input(
+      [
+        seed("ch:1"),
+        seed("ch:2", { dir: "alpha", origin: "project" }),
+        seed("ch:3", { dir: "beta", origin: "project" }),
+        seed("ch:4", { persona: "ミカ" }),
+        seed("ch:5", { pinned: true }),
+        seed("cc:6", { origin: "cc", dir: "alpha" }),
+        seed("cc:7", { origin: "cc", outside: true }),
+        seed("ch:8", { dir: "General", origin: "project" }),
+      ],
+      { projects: ["alpha", "beta"], generalDir: "General", assignees },
+    ),
+  );
+  const of = (id: string) => result.topics.find((topic) => topic.id === id)?.assignee;
+  assert.deepEqual(
+    ["ch:1", "ch:2", "ch:3", "ch:4", "ch:5", "cc:6", "cc:7", "ch:8"].map(of),
+    ["雑談係", "開発係", null, null, null, null, null, "雑談係"],
+  );
+  assert.equal(buildTopics(input([seed("ch:1")])).topics[0]!.assignee, null);
 });

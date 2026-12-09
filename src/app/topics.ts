@@ -89,6 +89,11 @@ export type Topic = {
    * 在る間は止まったにも失敗の番にもしない（許可などほかの番は今までどおり）。完了・行が無ければ null
    */
   limited: TopicLimited | null;
+  /**
+   * 場所の担当の表示名（place_settings.label。#451 の PR-4）。群の key の行に表示名が在る、既定の人格の話題だけ
+   * （人格・入口・端末のセッション・ほかの場所は null）
+   */
+  assignee: string | null;
 };
 
 /** 利用枠待ちの予約（until はやり直す予定の時刻 due_at の ISO） */
@@ -172,6 +177,8 @@ export type TopicsInput = {
   cc: TopicsResult["cc"];
   /** General のディレクトリの名前（その dir の話題は群 general。projects にあっても群にしない）。省略は null */
   generalDir?: string | null;
+  /** 場所（群の key と同じ形）→ 担当の表示名（place_settings で表示名の在る行だけ）。省略は無し */
+  assignees?: Readonly<Record<string, string>>;
 };
 
 /** 待っているものの要約の長さ */
@@ -298,7 +305,7 @@ function limitedOf(until: string | null | undefined, done: boolean): TopicLimite
   return done || until === null || until === undefined ? null : { until };
 }
 
-function topicOf(seed: TopicSeed, generalDir: string | null): Topic {
+function topicOf(seed: TopicSeed, generalDir: string | null, assignees: Readonly<Record<string, string>>): Topic {
   const done = seed.state === "done";
   const queued = seed.queued && !seed.running && !done;
   const limited = limitedOf(seed.limitedUntil, done);
@@ -308,10 +315,12 @@ function topicOf(seed: TopicSeed, generalDir: string | null): Topic {
   // 上限・失敗で止まった話題も番にする（ほかの番と重なれば、ほかの番が勝つ）
   const stoppedTurn = stoppedTurnOf(stopped, seed.state, seed.lastAgent);
   const turn = done ? null : pickTurn(stoppedTurn === null ? seed.turns : [...seed.turns, stoppedTurn]);
+  const group = groupKeyOf(seed, generalDir);
+  const own = seed.origin !== "cc" && seed.persona === null && !seed.pinned && group !== OTHER_GROUP;
   return {
     id: seed.id,
     title: seed.title,
-    group: groupKeyOf(seed, generalDir),
+    group,
     place: { dir: seed.outside ? null : seed.dir },
     origin: seed.origin,
     pinned: seed.pinned,
@@ -331,6 +340,7 @@ function topicOf(seed: TopicSeed, generalDir: string | null): Topic {
     tookMs: seed.lastAgent?.durationMs ?? null,
     byRightHand: seed.byRightHand,
     limited,
+    assignee: own && Object.hasOwn(assignees, group) ? (assignees[group] ?? null) : null,
   };
 }
 
@@ -341,7 +351,7 @@ function emptyGroup(key: string, kind: TopicGroup["kind"], name: string): TopicG
 /** 話題の一覧・群・あなたの番（入力は書き換えない） */
 export function buildTopics(input: TopicsInput): TopicsResult {
   const generalDir = input.generalDir ?? null;
-  const all = input.seeds.map((seed) => topicOf(seed, generalDir));
+  const all = input.seeds.map((seed) => topicOf(seed, generalDir, input.assignees ?? {}));
 
   // 群（プロジェクトは input.projects と話題の p: の名前の和。General のディレクトリは群にしない）
   const groups = new Map<string, TopicGroup>();

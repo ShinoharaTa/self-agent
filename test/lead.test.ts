@@ -111,6 +111,7 @@ function topic(over: Partial<Topic>): Topic {
     tookMs: null,
     byRightHand: false,
     limited: null,
+    assignee: null,
     ...over,
   };
 }
