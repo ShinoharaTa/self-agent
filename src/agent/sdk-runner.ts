@@ -143,6 +143,49 @@ export function resetsAtMs(value: unknown): number | undefined {
   return value < RESETS_AT_MS_FLOOR ? value * 1000 : value;
 }
 
+/** rate_limit_event の値を log に出す形にする。数・真偽はそのまま、英小文字と _ だけの字はそのまま、それ以外は型だけ（本文などを混ぜない） */
+function rateLimitValue(value: unknown): string {
+  if (value === undefined) return "なし";
+  if (value === null) return "null";
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  if (typeof value === "string" && /^[a-z_]{1,40}$/.test(value)) return value;
+  return `（${typeof value}）`;
+}
+
+/** epoch の値を、秒とみた時と ms とみた時の ISO の時刻にする（数でなければ空、時刻にならない読みは「-」） */
+function rateLimitTimes(value: unknown): string {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "";
+  const iso = (ms: number): string => {
+    const date = new Date(ms);
+    return Number.isFinite(date.getTime()) ? date.toISOString() : "-";
+  };
+  return `（秒なら ${iso(value * 1000)}・ms なら ${iso(value)}）`;
+}
+
+/**
+ * allowed 以外の rate_limit_event を確かめるための log の 1 行（#483 PR-4。docs/plan/rate-limit-retry.md §7）。
+ * 生の status・rateLimitType・resetsAt（秒・ms の両方の読み）、ターンで何回目か、parent_tool_use_id の有無、overage の項目（在れば）
+ */
+export function rateLimitLogLine(event: object, nth: number): string {
+  const raw = "rate_limit_info" in event ? event.rate_limit_info : undefined;
+  const info: Record<string, unknown> = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+  const parent = !("parent_tool_use_id" in event)
+    ? "なし"
+    : event.parent_tool_use_id === null
+      ? "null"
+      : "値あり";
+  const overage = ["overageStatus", "overageResetsAt", "isUsingOverage", "overageInUse", "overageDisabledReason"]
+    .filter((key) => key in info)
+    .map((key) => `${key}=${rateLimitValue(info[key])}${key === "overageResetsAt" ? rateLimitTimes(info[key]) : ""}`);
+  return (
+    `利用枠の知らせ（rate_limit_event）: status=${rateLimitValue(info.status)}` +
+    `・rateLimitType=${rateLimitValue(info.rateLimitType)}` +
+    `・resetsAt=${rateLimitValue(info.resetsAt)}${rateLimitTimes(info.resetsAt)}` +
+    `・このターンの ${nth} 回目・parent_tool_use_id ${parent}` +
+    (overage.length === 0 ? "" : `・${overage.join(" ")}`)
+  );
+}
+
 /**
  * API が画像（か大きすぎるリクエスト）を受け付けなかったことを示すエラー文か。エラーの経路（API エラーの assistant メッセージ・
  * is_error の result・result の errors・例外と stderr）の文だけに使う。狭く取る: request_too_large・413、
@@ -896,6 +939,8 @@ export class SdkAgentRunner implements AgentRunner {
     const rejected = (): { imageRejected?: true } => (imageRejected ? { imageRejected: true } : {});
     // そのターンで最後に見た rate_limit_event が rejected なら、その中身（後に allowed などが来れば消す）。result まで届いた失敗にだけ載せる
     let rateLimit: RateLimit | undefined;
+    // そのターンで受けた rate_limit_event の数（allowed も数える。log の「何回目」）
+    let rateLimitEvents = 0;
     let compacted: Compaction | undefined;
     // 途中経過は tool_use ごとに 1 回（同じ tool_use の id は 1 回だけ）
     const seenToolUseIds = new Set<string>();
@@ -978,6 +1023,8 @@ export class SdkAgentRunner implements AgentRunner {
         // 利用枠の状態の知らせ（#483）。最後の知らせで決める
         if (message.type === "rate_limit_event") {
           const info = message.rate_limit_info;
+          rateLimitEvents += 1;
+          if (info.status !== "allowed") this.log(rateLimitLogLine(message, rateLimitEvents));
           if (info.status === "rejected") {
             const resetsAt = resetsAtMs(info.resetsAt);
             rateLimit = {

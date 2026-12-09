@@ -466,6 +466,47 @@ test("SdkAgentRunner: rateLimit を載せないとき（rejected の後に allow
   assert.equal("rateLimit" in noResultResult, false);
 });
 
+test("SdkAgentRunner: allowed 以外の rate_limit_event は生の値を 1 行 log に出す（allowed は出さない・本文を混ぜない）", async () => {
+  const { runner, logs } = setupRunner(
+    messages(
+      init("session-1"),
+      rateLimitEvent({ status: "allowed", resetsAt: RESETS_AT_SECONDS, rateLimitType: "five_hour" }),
+      rateLimitEvent({ status: "allowed_warning", resetsAt: RESETS_AT_SECONDS, rateLimitType: "five_hour", utilization: 0.9 }),
+      sdkMessage({
+        type: "rate_limit_event",
+        rate_limit_info: {
+          status: "rejected",
+          resetsAt: RESETS_AT_MS,
+          rateLimitType: "seven_day",
+          overageStatus: "rejected",
+          overageDisabledReason: "out_of_credits",
+          isUsingOverage: false,
+        },
+        parent_tool_use_id: "toolu_secret-1",
+        uuid: "uuid-rl",
+        session_id: "session-1",
+      }),
+      rateLimitEvent({ status: "rejected", rateLimitType: "上限の本文 channel-123" }),
+      sdkMessage(IS_ERROR_RESULT),
+    ),
+  );
+  await runner.run({ prompt: "秘密の本文", context: { guildId: "guild-1", channelId: "channel-123", kind: "session" } });
+  const lines = logs.filter((line) => line.startsWith("利用枠の知らせ"));
+  assert.deepEqual(lines, [
+    "利用枠の知らせ（rate_limit_event）: status=allowed_warning・rateLimitType=five_hour" +
+      "・resetsAt=1795446000（秒なら 2026-11-23T15:00:00.000Z・ms なら 1970-01-21T18:44:06.000Z）" +
+      "・このターンの 2 回目・parent_tool_use_id なし",
+    "利用枠の知らせ（rate_limit_event）: status=rejected・rateLimitType=seven_day" +
+      "・resetsAt=1795446000000（秒なら +058865-06-02T00:00:00.000Z・ms なら 2026-11-23T15:00:00.000Z）" +
+      "・このターンの 3 回目・parent_tool_use_id 値あり" +
+      "・overageStatus=rejected isUsingOverage=false overageDisabledReason=out_of_credits",
+    "利用枠の知らせ（rate_limit_event）: status=rejected・rateLimitType=（string）・resetsAt=なし・このターンの 4 回目・parent_tool_use_id なし",
+  ]);
+  for (const text of ["秘密の本文", "channel-123", "toolu_secret-1", "上限の本文"]) {
+    assert.ok(logs.every((line) => !line.includes(text)), text);
+  }
+});
+
 test("SdkAgentRunner: result が届かずに終われば失敗。途中の session_id は返すが sessionRecorded は false", async () => {
   const { runner } = setupRunner(
     messages(init("session-1"), assistant("msg-1", { input: 10, cacheRead: 0, cacheCreation: 0 })),
