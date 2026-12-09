@@ -4,6 +4,7 @@
 // （種類は ChannelKind | "cc"。access.ts の ChannelKind は変えない。SDK のターンが無いので /renew・/continue・/abort は呼び出し側で 404）
 // /turns の channel.moveProposal（M6g）は、その話題の期限の中の右腕の場所を変える確認（app/topic-proposals.ts の pending。proposals を渡したときだけ。無ければ null）
 // GET /api/channels の reads（M7）は、一覧に出ている会話のうち既読の行のある物の { [channelId]: lastReadId }（reads を渡したときだけ。無ければ {}）
+import { labelOf, MODEL_CHOICES } from "../../agent/models.ts";
 import { type Config, DEFAULT_PERSONA_ID } from "../../config.ts";
 import type { ChannelKind, ResolveChannel } from "../../app/access.ts";
 import type { CcChannelRow, CcChannelStore } from "../../store/cc-channels.ts";
@@ -51,7 +52,7 @@ const LISTED_STATES = ["active", "waiting", "done"] as const;
 export type ChannelRouteDeps = {
   cfg: Pick<Config, "allowedGuildIds" | "personas" | "publicBaseUrl">;
   guildSettings: Pick<GuildSettingsStore, "get" | "entryChannel" | "personaInbox">;
-  topicSessions: Pick<TopicSessionStore, "get" | "listByState" | "getCloseDraft"> & Partial<Pick<TopicSessionStore, "projectDirOf">>;
+  topicSessions: Pick<TopicSessionStore, "get" | "listByState" | "getCloseDraft"> & Partial<Pick<TopicSessionStore, "projectDirOf" | "modelOf">>;
   projects: Pick<ProjectStore, "getByChannel">;
   history: Pick<HistoryStore, "list" | "latestByChannel">;
   /** PersonaRouter（all は設定の順で、最初が既定の人格） */
@@ -95,6 +96,8 @@ export type WebChannel = {
   projectDir?: { dir: string; permissionMode: string } | null;
   /** プロジェクトのセッションの最新の許可の要求（routes/cc.ts の permissionJson。kind session だけ。無ければ null） */
   permission?: ReturnType<typeof permissionJson> | null;
+  /** 話題のモデル（sessions.model。kind session だけ。key は一覧の key（一覧に無い ID は null）、label は画面の字。全体の既定に従うなら null） */
+  model?: { key: string | null; label: string } | null;
 };
 
 type Last = WebChannel["last"];
@@ -237,6 +240,11 @@ export function channelRoutes(deps: ChannelRouteDeps): Route[] {
     return found === undefined ? null : { dir: found.projectDir, permissionMode: found.permissionMode };
   };
 
+  const modelOf = (channelId: string): WebChannel["model"] => {
+    const id = topicSessions.modelOf?.(channelId);
+    return id === undefined ? null : { key: MODEL_CHOICES.find((choice) => choice.model === id)?.key ?? null, label: labelOf(id) };
+  };
+
   const session = (item: TopicSession, last: Last): WebChannel | undefined => {
     if (item.state === "deleted") return undefined;
     return {
@@ -252,6 +260,7 @@ export function channelRoutes(deps: ChannelRouteDeps): Route[] {
       link: channelLink(item.guildId, item.channelId),
       projectDir: projectDirOf(item.channelId),
       permission: sessionPermission(item.channelId),
+      model: modelOf(item.channelId),
     };
   };
 

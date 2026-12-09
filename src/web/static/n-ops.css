@@ -121,6 +121,21 @@
   color: var(--ground);
 }
 
+/* モデルを変えるの確かめのモデルの行（押したモデルで送る。今のモデルは押せない） */
+.n-ops-choices {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  margin: var(--s3) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.n-ops-choices .n-ops-btn {
+  min-height: var(--hit);
+  background: var(--surface-2);
+}
+
 /* リンク: 字と外へ出る印 */
 .n-ops-link {
   display: flex;
@@ -151,7 +166,8 @@
     background: var(--surface-2);
   }
 
-  .n-ops-acts .n-ops-btn:hover {
+  .n-ops-acts .n-ops-btn:hover,
+  .n-ops-choices .n-ops-btn:hover:not(:disabled) {
     background: var(--surface-3);
   }
 

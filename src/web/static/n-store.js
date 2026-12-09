@@ -877,6 +877,11 @@ export function createStore(env) {
     },
     place: (channelId, place) => onChannel(channelId, (id) => "place:" + id, (id) => "/api/topics/ch:" + id + "/place", { place }, (id) => ["topics", "turns:" + id]),
     mode: (channelId, mode) => onChannel(channelId, (id) => "mode:" + id, (id) => "/api/topics/ch:" + id + "/mode", { mode }, (id) => ["topics", "turns:" + id]),
+    // モデルを変える（/renew model: と同じ。docs/plan/models.md §5）。受け付けたら 202、要約の後に区切りの行が来る
+    model(channelId, model) {
+      if (typeof model !== "string" || model === "") return bad("bad_arg");
+      return onChannel(channelId, (id) => "model:" + id, (id) => "/api/topics/ch:" + id + "/model", { model }, (id) => ["turns:" + id, "topics"]);
+    },
     start: (body) => act("start", "/api/topics", body, ["topics"], null, null),
     taskDone: (id) => onId(id, "task:", (tid) => "/api/tasks/" + tid + "/complete", ["tasks", "reminders", "tasks:done"], (tid) => dropRow("tasks", tid, "tasks")),
     taskReopen: (id) => onId(id, "task:", (tid) => "/api/tasks/" + tid + "/reopen", ["tasks", "tasks:done"], (tid) => dropRow("doneTasks", tid, "tasks:done")),

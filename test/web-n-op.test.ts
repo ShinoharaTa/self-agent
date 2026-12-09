@@ -332,7 +332,7 @@ test("n-run: 閉じるは確かめを出し（［やめる］へ焦点）、［�
   t.last().on.opAct("close");
   assert.deepEqual(t.posts(), []);
   assert.equal(t.last().ops.ask.key, "close");
-  assert.equal(t.log.at(-1), "focusPushSel .n-ops-ask .n-ops-btn");
+  assert.equal(t.log.at(-1), "focusPushSel .n-ops-ask .n-ops-acts .n-ops-btn");
   t.last().on.opKeep();
   assert.equal(t.last().ops.ask, null);
   assert.equal(t.log.at(-1), 'focusPushSel [data-k="close"] .n-ops-btn');
@@ -411,4 +411,85 @@ test("n-shell: #/ch/<id>/topic は「この話題」の題と中身。形が無�
   assert.equal(textOf(find(t, "n-view-title").at(-1) as El), "この話題");
   assert.equal(find(t, "n-ops").length, 1);
   assert.equal(textOf(find(shellOf({ route, base, ops: null }), "n-soon-text")), "この画面は準備中です。");
+});
+
+// ===== モデルを変える（docs/plan/models.md §5 の PR-5） =====
+
+const MODELS = { models: [{ key: "opus", label: "Opus 5.5" }, { key: "sonnet", label: "Sonnet 5.5" }, { key: "haiku", label: "Haiku 4.5" }], defaultLabel: "Opus 5.5", places: {} };
+
+test("n-op: モデルを変える は既定の人格のセッションで一覧が読めている時だけ。閉じた話題・要約中・送っている最中は押せない。確かめはモデルの行で、今のモデル（無ければ全体の既定）は押せない", () => {
+  assert.deepEqual(actsOf(view({ models: MODELS })), ["wait on", "close on", "renew on", "model on"]);
+  assert.deepEqual(actsOf(view({ models: null })), ["wait on", "close on", "renew on"]);
+  assert.deepEqual(actsOf(view({ models: MODELS, turns: turnsOf(session({ persona: "mika" })) })), ["wait on", "close on", "renew on"]);
+  for (const kind of ["inbox", "tasks"]) assert.deepEqual(actsOf(view({ models: MODELS, turns: turnsOf({ id: "5", kind, name: kind, link: "x", project: null, persona: "default" }) })), ["renew on"], kind);
+  assert.equal(actsOf(view({ models: MODELS, turns: turnsOf(session({ state: "done" })) })).at(-1), "model off 閉じています");
+  assert.equal(actsOf(view({ models: MODELS, pending: { "model:5": true } })).at(-1), "model off");
+  assert.equal(actsOf(view({ models: MODELS, summing: { kind: "model", afterId: 10, at: T0 } })).at(-1), `model off ${O.BUSY_TEXT}`);
+  const ask = view({ models: MODELS, ask: "model", turns: turnsOf(session({ model: { key: "sonnet", label: "Sonnet 5.5" } })) }).ask;
+  assert.deepEqual([ask.key, ask.title, ask.body, ask.target], ["model", "モデルを変えますか", "会話は新しくなり、要点を引き継ぎます。要約は今のモデルで作ります。", "「月ごとの集計」"]);
+  assert.deepEqual(ask.choices, [{ key: "opus", label: "Opus 5.5", now: false }, { key: "sonnet", label: "Sonnet 5.5", now: true }, { key: "haiku", label: "Haiku 4.5", now: false }]);
+  // 付いていなければ全体の既定（字が同じ行）
+  assert.deepEqual(view({ models: MODELS, ask: "model", turns: turnsOf(session({ model: null })) }).ask.choices.map((c: Obj) => c.now), [true, false, false]);
+});
+
+test("n-op: モデルを変えるの失敗の字（409 busy・persona・not_session・closed、400 invalid_model、ほかは opNote）。401 は null", () => {
+  const note = (status: number, code?: string) => O.modelNote({ status, code });
+  assert.equal(note(409, "busy"), "担当が作業中です。終わってから変えてください");
+  assert.equal(note(409, "persona"), "モデルを変えられるのは既定の人格の話題だけです");
+  assert.equal(note(409, "not_session"), "モデルを変えられるのはセッションだけです");
+  assert.equal(note(409, "closed"), "このセッションは閉じています");
+  assert.equal(note(400, "invalid_model"), "そのモデルは使えません");
+  assert.equal(note(404), "この操作は古くなっています");
+  assert.equal(note(0), "サーバーにつながりません");
+  assert.equal(note(401), null);
+  assert.equal(O.modelText("Sonnet 5.5"), "受け付けました。要約してから Sonnet 5.5 に変えます");
+});
+
+test("n-ops: モデルを変えるの確かめはモデルの行と［やめる］だけ。今のモデルは押せず「今のモデル」、押すと yes(model, key)", () => {
+  const calls: string[] = [];
+  const on = { act: () => undefined, keep: () => calls.push("keep"), yes: (k: string, c?: string) => calls.push(`yes ${k} ${String(c)}`), mode: () => undefined };
+  const t = expand(Ops({ view: view({ models: MODELS, ask: "model", turns: turnsOf(session({ model: { key: "sonnet", label: "Sonnet 5.5" } })) }), on }));
+  const askEl = find(t, "n-ops-ask")[0] as El;
+  assert.equal(textOf(find(askEl, "n-ops-q")), "モデルを変えますか");
+  const choiceBtns = find(find(askEl, "n-ops-choices")[0] as El, "n-ops-btn");
+  assert.deepEqual(choiceBtns.map((b) => [textOf(b), b.props.disabled]), [["Opus 5.5", false], ["Sonnet 5.5", true], ["Haiku 4.5", false]]);
+  assert.deepEqual(find(askEl, "n-ops-why").map((x) => textOf(x)), ["今のモデル"]);
+  const acts = find(find(askEl, "n-ops-acts")[0] as El, "n-ops-btn");
+  assert.deepEqual(acts.map((b) => textOf(b)), ["やめる"]);
+  (choiceBtns[2]?.props.onClick as () => void)();
+  (acts[0]?.props.onClick as () => void)();
+  assert.deepEqual(calls, ["yes model haiku", "keep"]);
+});
+
+test("n-run: モデルを変えるは /api/models を読み、確かめ（［やめる］へ焦点）の後にモデルを押すと POST /api/topics/ch:<id>/model。受け付けた 1 行と要約を待つ印。今のモデルは送らない。だめなら理由を 1 行", async () => {
+  const t = boot("#/ch/5/topic");
+  t.http.routes.set("/api/models", () => ({ status: 200, body: MODELS }));
+  t.world.channel = session({ model: { key: "opus", label: "Opus 5.5" } });
+  t.store.refresh("turns:5");
+  await flush();
+  t.store.refresh("models");
+  await flush();
+  assert.equal(t.last().ops.acts.at(-1).key, "model");
+  t.last().on.opAct("model");
+  assert.equal(t.last().ops.ask.key, "model");
+  assert.equal(t.log.at(-1), "focusPushSel .n-ops-ask .n-ops-acts .n-ops-btn");
+  // 今のモデル・知らないモデルは送らない
+  t.last().on.opYes("model", "opus");
+  t.last().on.opYes("model", "gpt");
+  assert.deepEqual(t.posts(), []);
+  t.http.routes.set("/api/topics/ch:5/model", { status: 409, body: { error: "busy" } });
+  t.last().on.opYes("model", "sonnet");
+  await flush();
+  assert.deepEqual(t.posts(), ["/api/topics/ch:5/model"]);
+  const bodies = t.http.calls.filter((c) => c.method === "POST").map((c) => c.body);
+  assert.deepEqual(bodies, [{ model: "sonnet" }]);
+  assert.deepEqual(t.last().ops.acts.at(-1).msg, { key: "model", kind: "err", text: "担当が作業中です。終わってから変えてください" });
+  assert.equal(t.last().ops.acts.at(-1).off, false);
+  // 通ったら受け付けた 1 行と、要約を待つ間は押せない
+  t.http.routes.set("/api/topics/ch:5/model", { status: 202, body: { accepted: true, model: "haiku" } });
+  t.last().on.opAct("model");
+  t.last().on.opYes("model", "haiku");
+  await flush();
+  const row = t.last().ops.acts.at(-1);
+  assert.deepEqual([row.off, row.why, row.msg], [true, "要約しています。終わると使えます", { key: "model", kind: "ok", text: "受け付けました。要約してから Haiku 4.5 に変えます" }]);
 });

@@ -43,7 +43,7 @@ import { BAND_HOLD_MS, bandOf } from "./n-band.js";
 import { OLDER_PX, PINCH_RECHECK_MS, PINCH_SLACK, canMarkRead, findMod, handChannel, keepTop, lastRowId, nearEnd, newBelow, viewFit } from "./n-calc.js";
 import { contNote, liveTitle, liveView, livesView, noretryNote, pruneStopping, resendNote, runIds, runOf, stopNote, tailView } from "./n-live.js";
 import { NOTICES_SEEN_KEY, actNote, actResult, nextSeen, noticesView } from "./n-notice.js";
-import { MODE_ROWS, SUMMARY_MAX_MS, lastRealId, modeNote, modeText, opNote, opsView, summaryLive, waitText } from "./n-op.js";
+import { MODE_ROWS, SUMMARY_MAX_MS, lastRealId, modeNote, modeText, modelNote, modelText, opNote, opsView, summaryLive, waitText } from "./n-op.js";
 import { moreItems, pinMax, pinNote, placeAccepted, placeNote, placeView } from "./n-place.js";
 import { COLOR_KEY, THEME_KEY, colorOf, rootAttrs, themeOf } from "./n-pref.js";
 import { baseOf, hashOf, oldHref, parseRoute } from "./n-route.js";
@@ -156,7 +156,7 @@ export function createApp(env) {
     topicMsg: null,
     /** `⋯` の小さい一覧を開いている会話の id（閉じていれば null） */
     menu: null,
-    /** 「この話題」で確かめを出している操作（"close" | "renew" | null） */
+    /** 「この話題」で確かめを出している操作（"close" | "renew" | "model" | null） */
     opAsk: null,
     /** 「この話題」の押した行の 1 行（{ key, kind, text } か null） */
     opMsg: null,
@@ -331,7 +331,8 @@ export function createApp(env) {
     }
     const tasks = centerBase().tab === "tasks" ? TASKS_OPEN : TASKS_ALWAYS;
     const topicsTab = topicsShown();
-    const models = startOpen() ? ["models"] : [];
+    // モデルの一覧は、話題を始める画面と「この話題」（モデルを変える）が出ている時だけ読む
+    const models = startOpen() || (S.route.kind === "push" && S.route.name === "topic") ? ["models"] : [];
     const cards = syncCards(id);
     store.need(id === null ? ["status", "topics", ...(topicsTab ? ["running"] : []), ...cards, ...tasks, ...NOTICES, ...models] : ["status", "topics", "running", "turns:" + id, ...cards, ...tasks, ...NOTICES, ...models]);
     return base !== null && prev !== null && prev !== id && S.route.kind === "tab" && S.next === null;
@@ -905,7 +906,7 @@ export function createApp(env) {
     const now = clock.now();
     const mark = id === null ? null : S.summing.get(id) || null;
     if (mark !== null && !summaryLive(mark, turns, now)) S.summing.delete(id);
-    const v = opsView({ id, turns, topics: st.topics, title: talk && talk.id === id ? talk.title : null, pending: st.pending, summing: S.summing.get(id) || null, ask: S.opAsk, msg: S.opMsg, now });
+    const v = opsView({ id, turns, topics: st.topics, title: talk && talk.id === id ? talk.title : null, pending: st.pending, summing: S.summing.get(id) || null, ask: S.opAsk, msg: S.opMsg, now, models: modelsOf(st.models) });
     const want = S.modeWant;
     if (want === null || want.id !== id || v.mode === null) return v;
     if (v.mode.value === want.value && !st.pending["mode:" + id]) {
@@ -954,21 +955,23 @@ export function createApp(env) {
   }
 
   /**
-   * 待ちにする・閉じる・会話を新しくするを送る。待ちは通ったら「待ちにしました」の 1 行、閉じる・新しくするは通ったら要約を待つ印を付け（その間は押せない）、
+   * 待ちにする・閉じる・会話を新しくする・モデルを変える（choice はモデルの { key, label }）を送る。待ちは通ったら「待ちにしました」の 1 行、
+   * 閉じる・新しくする・モデルを変えるは通ったら要約を待つ印を付け（その間は押せない。モデルを変えるは受け付けた 1 行も）、
    * SUMMARY_MAX_MS 経っても終わらなければ外して会話を読み直す。だめなら理由を 1 行
    */
-  function runOp(id, key) {
+  function runOp(id, key, choice) {
     const st = store.get();
     const t = st.turns[id];
     const ch = t && t.channel && typeof t.channel === "object" ? t.channel : {};
     const afterId = lastRealId(t);
     S.opMsg = null;
-    const p = key === "wait" ? store.wait(id) : key === "close" ? store.close(id) : store.renew(id);
+    const p = key === "wait" ? store.wait(id) : key === "close" ? store.close(id) : key === "model" ? store.model(id, choice.key) : store.renew(id);
     draw();
     p.then(
       () => {
         if (key === "wait") opLine(id, key, "ok", waitText(ch.title));
         else {
+          if (key === "model") opLine(id, key, "ok", modelText(choice.label));
           const mark = { kind: key, afterId, at: clock.now() };
           S.summing.set(id, mark);
           clock.set(() => {
@@ -982,7 +985,7 @@ export function createApp(env) {
         opFocus(key);
       },
       (err) => {
-        opLine(id, key, "err", opNote(err));
+        opLine(id, key, "err", key === "model" ? modelNote(err) : opNote(err));
         draw();
         opFocus(key);
       },
@@ -1430,7 +1433,7 @@ export function createApp(env) {
       S.opAsk = key;
       S.opMsg = null;
       draw();
-      page.focusPushSel(".n-ops-ask .n-ops-btn");
+      page.focusPushSel(".n-ops-ask .n-ops-acts .n-ops-btn");
     },
     /** 確かめの［やめる］: 確かめを消し、その行のボタンへ焦点 */
     opKeep() {
@@ -1440,12 +1443,14 @@ export function createApp(env) {
       draw();
       page.focusPushSel('[data-k="' + key + '"] .n-ops-btn');
     },
-    /** 確かめの押す字（閉じる・新しくする）。確かめを出している行が押せる間だけ送る */
-    opYes(key) {
+    /** 確かめの押す字（閉じる・新しくする）とモデルの行（モデルを変える。choice はモデルの key）。確かめを出している行が押せる間だけ送る（今のモデル・知らないモデルは何もしない） */
+    opYes(key, choice) {
       const v = opsNow();
       if (!v || S.opAsk !== key || !v.ask || v.ask.key !== key) return;
+      const picked = key === "model" ? (Array.isArray(v.ask.choices) ? v.ask.choices.find((c) => c.key === choice && c.now !== true) : null) : null;
+      if (key === "model" && !picked) return;
       S.opAsk = null;
-      runOp(S.route.id, key);
+      runOp(S.route.id, key, picked);
     },
     /** 許可のモードを選んだ（今の値・押せない間・知らない値は何もしない）。返るまで札は選んだ値。結果と失敗はモードの下に 1 行 */
     opMode(value) {
