@@ -12,6 +12,7 @@ import {
   RENEW_MODEL_BUSY_REPLY,
   RENEW_MODEL_ENTRY_REPLY,
   RENEW_MODEL_PERSONA_REPLY,
+  RENEW_MODEL_SAME_REPLY,
   RENEW_NOT_SET_UP_REPLY as NOT_SET_UP_REPLY,
   renewChannel,
 } from "../session-ops.ts";
@@ -39,7 +40,7 @@ export type RenewDeps = SessionRenewDeps & {
  * セッションのチャンネルでは session-renew.ts、#inbox・#tasks と足した人格の #<NAME>（設定にある人格のものだけ）では日次の切り替えと同じ処理（rotateNow）を行う（session-ops.ts の renewChannel）。
  * 受け付けたら公開で保留し、結果をチャンネルに残す（既定の人格以外のチャンネルでは、持ち主の Bot がチャンネルに投稿する）。
  * 任意の model（選択肢は一覧の key。docs/plan/models.md §5）を付けると、要約の後にその話題のモデルを変える。
- * 一覧に無い値・#inbox・#tasks・#<NAME>・足した人格の話題・実行中のターンが在る時は、本人にだけ断る（何も変えない）
+ * 一覧に無い値・#inbox・#tasks・#<NAME>・足した人格の話題・今と同じモデル・実行中のターンが在る時は、本人にだけ断る（何も変えない）
  */
 export function createRenewCommand(deps: RenewDeps): CommandHandler {
   return {
@@ -90,6 +91,9 @@ export function createRenewCommand(deps: RenewDeps): CommandHandler {
           return;
         case "model_persona":
           await responder.reply({ text: RENEW_MODEL_PERSONA_REPLY, ephemeral: true });
+          return;
+        case "model_same":
+          await responder.reply({ text: RENEW_MODEL_SAME_REPLY, ephemeral: true });
           return;
         case "busy":
           await responder.reply({ text: RENEW_MODEL_BUSY_REPLY, ephemeral: true });

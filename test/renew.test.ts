@@ -12,7 +12,7 @@ import {
   renewedText,
 } from "../src/app/commands/renew.ts";
 import { ROTATED_NOTICE, ROTATED_NOTICE_FRESH, type RotateNowResult } from "../src/app/inbox-rotate.ts";
-import { RENEW_MODEL_BUSY_REPLY, RENEW_MODEL_ENTRY_REPLY, RENEW_MODEL_PERSONA_REPLY } from "../src/app/session-ops.ts";
+import { RENEW_MODEL_BUSY_REPLY, RENEW_MODEL_ENTRY_REPLY, RENEW_MODEL_PERSONA_REPLY, RENEW_MODEL_SAME_REPLY } from "../src/app/session-ops.ts";
 import { MODEL_INVALID_REPLY } from "../src/app/commands/new.ts";
 import { modelOnlyText, RENEW_PROMPT, renewedFreshModelText, renewedSeed } from "../src/app/session-renew.ts";
 import { EMPTY_SUMMARY } from "../src/app/summary.ts";
@@ -585,4 +585,14 @@ test("/renew model: 一覧に無い値・#inbox・#tasks・足した人格の話
   assert.deepEqual(env.inboxRotator.calls, []);
   assert.equal(env.topicSessions.modelOf("topic-1"), undefined);
   assert.equal(env.state().sdkSession, "session-1");
+});
+
+test("/renew model: 今と同じモデルなら本人にだけ「もうそのモデルです」と断り、要約も会話も変えない", async (t) => {
+  const env = setup(t, [ok(SUMMARY)]);
+  env.topicSessions.setModel("topic-1", "claude-sonnet-5-5");
+  assert.deepEqual(await env.runRenew(RENEW_SONNET), [{ method: "reply", message: { text: RENEW_MODEL_SAME_REPLY, ephemeral: true } }]);
+  assert.equal(RENEW_MODEL_SAME_REPLY, "もうそのモデルです");
+  assert.equal(env.runner.inputs.length, 0);
+  assert.equal(env.state().sdkSession, "session-1");
+  assert.equal(env.topicSessions.modelOf("topic-1"), "claude-sonnet-5-5");
 });

@@ -164,7 +164,7 @@ PR-2 で決めた細目:
 - 受け入れ: 既定を変えると**次に始めた話題だけ**が変わる（進行中は変わらない）／表示名が見出しと最初の投稿に出る／一覧に無い key は 400。
 
 ### PR-5: `/renew model:` と Web の［モデルを変える］
-- 済み（PR は #451 から辿る）。決めた細目: `/renew` の任意の引数 `model`（choices = 一覧の key と字）。断るのは 一覧に無い値・#inbox・#tasks・#<NAME>・足した人格の話題・実行中か順番待ちのターンが在る時（本人にだけ。何も変えない）。SDK セッションがまだ無い話題は、要約せずにモデルだけ変えて区切りの行（「モデルを <字> に変えました。次の発言から新しい会話で始まります」）。Web は `POST /api/topics/ch:<id>/model`（body `{ model: key }`。202 `{ accepted, model }`・400 `bad_request`／`invalid_model`・404・409 `closed`／`not_session`／`persona`／`busy`）と、新しい入口の「この話題」の［モデルを変える］（確かめの中にモデルの行。今のモデルは押せない）。今のモデルを出すため、`GET /api/channels/<id>/turns` の channel（セッションだけ）に `model: { key, label } | null` を足した
+- 済み（PR は #451 から辿る）。決めた細目: `/renew` の任意の引数 `model`（choices = 一覧の key と字）。断るのは 一覧に無い値・#inbox・#tasks・#<NAME>・足した人格の話題・今と同じモデル・実行中か順番待ちのターンが在る時（本人にだけ。何も変えない）。SDK セッションがまだ無い話題は、要約せずにモデルだけ変えて区切りの行（「モデルを <字> に変えました。次の発言から新しい会話で始まります」）。Web は `POST /api/topics/ch:<id>/model`（body `{ model: key }`。202 `{ accepted, model }`・400 `bad_request`／`invalid_model`・404・409 `closed`／`not_session`／`persona`／`same_model`／`busy`。要約の失敗は「要約に失敗しました。モデルは変えていません。もう一度押してください」）と、新しい入口の「この話題」の［モデルを変える］（確かめの中にモデルの行。今のモデルは押せない）。今のモデルを出すため、`GET /api/channels/<id>/turns` の channel（セッションだけ）に `model: { key, label } | null` を足した
 - 触る: `src/app/commands/renew.ts`（任意の `model`。セッションのチャンネルだけ。#inbox・#tasks では断る）、`src/app/session-renew.ts`（成功の後に `setModel`）、`POST /api/topics/ch:<id>/model`、「…」の板。
 - 受け入れ: 要約は古いモデルで走る／成功後の次のターンは新しいモデルで新しい SDK セッション／要約の失敗時は変わらない／実行中のターンが在れば断る。
 
