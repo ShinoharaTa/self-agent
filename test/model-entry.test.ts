@@ -344,5 +344,5 @@ test("見張り: main.ts は取り込みに placeAssignee を、GET /api/topics 
   const topicDeps = source.match(/const webTopicDeps: [\s\S]*?\n {2}\};/)?.[0];
   assert.ok(topicDeps !== undefined);
   assert.match(topicDeps, /\n {6}placeSettings,\n/);
-  assert.match(source, /\.\.\.placeSettingRoutes\(\{ placeSettings, generalDir: config\.generalDir \}\),/);
+  assert.match(source, /\.\.\.placeSettingRoutes\(\{\n {8}placeSettings,\n {8}generalDir: config\.generalDir,\n {8}projectExists: \(name\) => verifiedProjectDir\(name, ccPlacesOf\(config, homedir\(\)\)\) !== undefined,\n {6}\}\),/);
 });

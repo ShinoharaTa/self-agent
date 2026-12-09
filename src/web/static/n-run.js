@@ -1384,9 +1384,9 @@ export function createApp(env) {
       if (was.field === "text" || JSON.stringify(draftCount(was.text)) !== JSON.stringify(draftCount(text))) draw();
     },
     startSubmit: submitStart,
-    /** 設定の「場所の担当」: 場所を選んだ（読み直す）・モデルを選んだ・表示名を打った（打った時は描かない。1 行が出ていれば消して描く）・保存 */
+    /** 設定の「場所の担当」: 場所を選んだ（読み直す。読めなかった場所は同じ場所でも読み直す）・モデルを選んだ・表示名を打った（打った時は描かない。1 行が出ていれば消して描く）・保存 */
     lookPlace(id) {
-      if (!lookOpen() || S.look === null || typeof id !== "string" || id === S.look.place || store.get().pending.placeSet) return;
+      if (!lookOpen() || S.look === null || typeof id !== "string" || (id === S.look.place && S.look.state !== "fail") || store.get().pending.placeSet) return;
       S.look = { seq: ++S.lookSeq, place: id, state: "wait", initial: "", ver: S.look.ver, label: "", model: PLACE_MODEL_NONE, msg: null };
       loadLook();
       draw();
