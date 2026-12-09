@@ -539,6 +539,12 @@
   min-height: var(--hit);
 }
 
+/* 最後の返事が待つ文のときの［やり直さない］だけの段（#641）。文の段と同じ並び・高さにし、既読で文の段に替わっても尾が跳ねない */
+.n-live-nr {
+  align-items: center;
+  min-height: var(--hit);
+}
+
 .n-live-lt {
   flex: 1;
   min-width: 0;
