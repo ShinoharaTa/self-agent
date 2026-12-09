@@ -40,7 +40,7 @@ function call(server: WebServer, method: "GET" | "PUT", path: string, body?: unk
   });
 }
 
-async function setup(t: TestContext): Promise<{ server: WebServer; placeSettings: PlaceSettingStore }> {
+async function setup(t: TestContext, projectExists?: (name: string) => boolean): Promise<{ server: WebServer; placeSettings: PlaceSettingStore }> {
   const placeSettings = new PlaceSettingStore(tempDb(t), () => NOW);
   const server = createWebServer({
     host: "127.0.0.1",
@@ -48,7 +48,7 @@ async function setup(t: TestContext): Promise<{ server: WebServer; placeSettings
     allowedLogin: LOGIN,
     staticDir: tempDir(t),
     templateSiteDir: tempDir(t),
-    routes: placeSettingRoutes({ placeSettings, generalDir: "General" }),
+    routes: placeSettingRoutes({ placeSettings, generalDir: "General", ...(projectExists === undefined ? {} : { projectExists }) }),
     stopping: () => false,
     now: () => NOW,
     log: () => undefined,
@@ -117,4 +117,15 @@ test("鍵の形が違えば 404（other・空・知らない形）。PUT は CSR
   const noHeader = await call(server, "PUT", "/api/places/general/settings", { label: "x", model: null }, { "x-self-agent": "0" });
   assert.deepEqual(noHeader, { status: 403, json: { error: "csrf" } });
   assert.equal(placeSettings.get("general"), undefined);
+});
+
+test("PUT: 無いプロジェクトの p:<名前> は 404 で行を作らない。在るプロジェクトと general は書ける", async (t) => {
+  const asked: string[] = [];
+  const { server, placeSettings } = await setup(t, (name) => (asked.push(name), name === "alpha"));
+  assert.deepEqual(await call(server, "PUT", "/api/places/p:gone/settings", { label: "x", model: null }), { status: 404, json: { error: "not_found" } });
+  assert.equal(placeSettings.get("p:gone"), undefined);
+  assert.equal((await call(server, "PUT", "/api/places/p:alpha/settings", { label: "x", model: null })).status, 200);
+  assert.equal((await call(server, "PUT", "/api/places/general/settings", { label: "x", model: null })).status, 200);
+  assert.equal((await call(server, "PUT", "/api/places/p:General/settings", { label: "y", model: null })).status, 200);
+  assert.deepEqual(asked, ["gone", "alpha"]);
 });

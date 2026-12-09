@@ -1609,7 +1609,11 @@ if (config.web && config.webPort !== undefined && config.webAllowedLogin !== und
       // 話題を始めるときに選べるモデルの一覧と場所の既定（読むだけ。#451 の PR-3）
       ...modelRoutes({ cfg: config, placeSettings }),
       // 場所の担当の表示名と既定のモデルを読み書きする（Web の設定の「場所」。#451 の PR-4）
-      ...placeSettingRoutes({ placeSettings, generalDir: config.generalDir }),
+      ...placeSettingRoutes({
+        placeSettings,
+        generalDir: config.generalDir,
+        projectExists: (name) => verifiedProjectDir(name, ccPlacesOf(config, homedir())) !== undefined,
+      }),
       // セッションの操作は Discord のコマンドと同じ session-ops.ts を通す。チャンネルを作るのは既定の人格の Bot（/new と同じキュー）、
       // /close の確認と /renew の結果は持ち主の Bot で Discord にも投稿する
       ...sessionRoutes({

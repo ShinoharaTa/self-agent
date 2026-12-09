@@ -152,6 +152,23 @@ test("n-run: 保存は PUT（表示名の空白を除く・全体の既定は nu
   assert.equal(t.last().placeSet.msg, null);
 });
 
+test("n-run: 読めなかった場所は、同じ場所を押しても読み直す（読めた場所を押しても読まない）", async () => {
+  const t = boot("#/topics");
+  let fail = true;
+  t.http.routes.set("/api/places/general/settings", () => (fail ? { status: 500, body: { error: "internal" } } : { status: 200, body: { place: "general", label: "雑談係", model: null, updatedAt: null } }));
+  await flush();
+  t.last().on.look();
+  await flush();
+  assert.deepEqual([t.last().placeSet.state, t.last().placeSet.msg], ["fail", { kind: "err", text: P.PLACE_LOAD_FAILED }]);
+  fail = false;
+  t.last().on.lookPlace("general");
+  await flush();
+  assert.deepEqual([t.last().placeSet.state, t.last().placeSet.initial, t.http.gets("/api/places/general/settings")], ["ready", "雑談係", 2]);
+  t.last().on.lookPlace("general");
+  await flush();
+  assert.equal(t.http.gets("/api/places/general/settings"), 2);
+});
+
 // ===== 会話の頭 =====
 
 test("n-talk: 会話の頭の 1 行目は 人格 か 場所の担当の表示名 · 場所 · 始めた日（どちらも無ければ今のまま）", () => {

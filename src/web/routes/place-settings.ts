@@ -1,6 +1,6 @@
 // GET・PUT /api/places/<place>/settings（docs/plan/models.md の PR-4。#451）。場所の担当の表示名と既定のモデル（place_settings）を読み書きする。
 // place は群の key と同じ形（`general` か `p:<名前>`。URL ではエンコードしてもよい）。p:<General の名前> は general と同じ行。
-// 既定のモデルは次に始めた話題だけに効く（進行中のセッションの sessions.model は変えない。プロンプトキャッシュの規則）
+// PUT は無いプロジェクトの p:<名前> を 404 で断る（行を作らない）。既定のモデルは次に始めた話題だけに効く（進行中のセッションの sessions.model は変えない。プロンプトキャッシュの規則）
 import { resolveModelKey } from "../../agent/models.ts";
 import { normalizeTopicTitle } from "../../app/session-ops.ts";
 import { GENERAL_GROUP, OTHER_GROUP, TOPIC_GROUP_PATTERN } from "../../app/topics.ts";
@@ -11,6 +11,8 @@ export type PlaceSettingRouteDeps = {
   placeSettings: Pick<PlaceSettingStore, "get" | "set">;
   /** General のディレクトリの名前（p:<この名前> は general と同じ行）。無ければ undefined */
   generalDir: string | undefined;
+  /** プロジェクトが在るか（SELF_AGENT_WORKSPACE_DIR の直下。main は cc/starter.ts の projectDir を束ねて渡す）。無ければ見ない */
+  projectExists?: (name: string) => boolean;
 };
 
 /** 応答の形（GET と PUT で同じ） */
@@ -64,6 +66,7 @@ export function placeSettingRoutes(deps: PlaceSettingRouteDeps): Route[] {
       handle: async ({ params, body }) => {
         const place = placeOf(params[0], deps.generalDir);
         if (place === undefined) return NOT_FOUND;
+        if (place !== GENERAL_GROUP && deps.projectExists !== undefined && !deps.projectExists(place.slice("p:".length))) return NOT_FOUND;
         const rawLabel = body?.label;
         const rawModel = body?.model;
         if (rawLabel !== null && typeof rawLabel !== "string") return BAD_REQUEST;
