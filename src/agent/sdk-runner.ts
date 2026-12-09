@@ -164,7 +164,7 @@ function rateLimitTimes(value: unknown): string {
 
 /**
  * allowed 以外の rate_limit_event を確かめるための log の 1 行（#483 PR-4。docs/plan/rate-limit-retry.md §7）。
- * 生の status・rateLimitType・resetsAt（秒・ms の両方の読み）、ターンで何回目か、parent_tool_use_id の有無、overage の項目（在れば）
+ * 生の status・rateLimitType・resetsAt（秒・ms の両方の読み）、ターンで何回目か、parent_tool_use_id の有無、overage・utilization・surpassedThreshold の項目（在れば）
  */
 export function rateLimitLogLine(event: object, nth: number): string {
   const raw = "rate_limit_info" in event ? event.rate_limit_info : undefined;
@@ -174,7 +174,7 @@ export function rateLimitLogLine(event: object, nth: number): string {
     : event.parent_tool_use_id === null
       ? "null"
       : "値あり";
-  const overage = ["overageStatus", "overageResetsAt", "isUsingOverage", "overageInUse", "overageDisabledReason"]
+  const overage = ["overageStatus", "overageResetsAt", "isUsingOverage", "overageInUse", "overageDisabledReason", "utilization", "surpassedThreshold"]
     .filter((key) => key in info)
     .map((key) => `${key}=${rateLimitValue(info[key])}${key === "overageResetsAt" ? rateLimitTimes(info[key]) : ""}`);
   return (
