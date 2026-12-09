@@ -437,6 +437,7 @@ test("n-op: モデルを変えるの失敗の字（409 busy・persona・not_sess
   assert.equal(note(409, "busy"), "担当が作業中です。終わってから変えてください");
   assert.equal(note(409, "persona"), "モデルを変えられるのは既定の人格の話題だけです");
   assert.equal(note(409, "not_session"), "モデルを変えられるのはセッションだけです");
+  assert.equal(note(409, "same_model"), "もうそのモデルです");
   assert.equal(note(409, "closed"), "このセッションは閉じています");
   assert.equal(note(400, "invalid_model"), "そのモデルは使えません");
   assert.equal(note(404), "この操作は古くなっています");

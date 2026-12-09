@@ -30,6 +30,7 @@ import {
   openTopicSession,
   type ProjectSessionGate,
   RENEW_FAILURE_REPLY,
+  RENEW_MODEL_FAILURE_REPLY,
   RENEW_NOT_SET_UP_REPLY,
   removeClosedNodeModules,
   renewChannel,
@@ -325,6 +326,7 @@ export function sessionRoutes(deps: SessionRouteDeps): Route[] {
       if (result.result === "not_renewable") return NOT_FOUND;
       if (result.result === "model_entry") return { status: 409, json: { error: "not_session" } };
       if (result.result === "model_persona") return { status: 409, json: { error: "persona" } };
+      if (result.result === "model_same") return { status: 409, json: { error: "same_model" } };
       if (result.result === "busy") return { status: 409, json: { error: "busy" } };
       // done は onAccepted の後にしか返らない
       throw new Error("/renew が受け付けずに終わりました");
@@ -333,10 +335,12 @@ export function sessionRoutes(deps: SessionRouteDeps): Route[] {
     void running
       .then(async (result) => {
         if (result.result !== "done") return;
+        // ［モデルを変える］から押した要約の失敗は、モデルを変えていないことと押し直しを言う
+        const text = model !== undefined && result.text === RENEW_FAILURE_REPLY ? RENEW_MODEL_FAILURE_REPLY : result.text;
         // 区切りの行を書かない結果（会話が無い・失敗など）は、知らせの行にして Web の会話に出す
-        if (RENEW_NOTICE_TEXTS.has(result.text)) notice(guildId, channelId, result.text);
+        if (RENEW_NOTICE_TEXTS.has(result.text)) notice(guildId, channelId, text);
         try {
-          await ownerPosts.send(channelId, result.text);
+          await ownerPosts.send(channelId, text);
         } catch (error) {
           log(`/renew の結果を Discord に投稿できませんでした: ${describeError(error)}`);
         }

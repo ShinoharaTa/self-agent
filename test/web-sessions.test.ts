@@ -704,6 +704,20 @@ test("POST /api/topics/ch:<id>/model（#451 の PR-5）: 202 の後に今のモ�
   assert.deepEqual((turns.json as { channel: { model: unknown } }).channel.model, { key: "sonnet", label: "Sonnet 5.5" });
 });
 
+test("POST /api/topics/ch:<id>/model: 要約に失敗したらモデルを変えず、知らせの行と Discord への文は「要約に失敗しました。モデルは変えていません。もう一度押してください」。今と同じモデルは 409 same_model", async (t) => {
+  const failed: RunResult = { ok: false, errorMessage: "error_during_execution: boom", sessionId: "session-1", sessionRecorded: true, toolCalls: 0 };
+  const env = await setup(t, () => [failed]);
+  env.topicSessions.setModel("200", "claude-haiku-4-5");
+  assert.deepEqual(await call(env.server, "POST", "/api/topics/ch:200/model", { model: "haiku" }), { status: 409, json: { error: "same_model" } });
+  assert.equal(env.runner.inputs.length, 0);
+  assert.equal((await call(env.server, "POST", "/api/topics/ch:200/model", { model: "sonnet" })).status, 202);
+  await until(() => env.gateway.sent.length === 1);
+  const text = "要約に失敗しました。モデルは変えていません。もう一度押してください";
+  assert.deepEqual(env.gateway.sent, [{ channelId: "200", text, replyToId: undefined }]);
+  assert.deepEqual(env.rows("200"), [{ kind: "notice", text, persona: "default" }]);
+  assert.equal(env.topicSessions.modelOf("200"), "claude-haiku-4-5");
+});
+
 test("POST /api/topics/ch:<id>/model: model が文字列でなければ 400 bad_request、一覧に無い key は 400 invalid_model、#inbox は 409 not_session、人格の話題は 409 persona、実行中は 409 busy、閉じていれば 409、無ければ 404。どれも変えない", async (t) => {
   const env = await setup(t);
   const post = (id: string, body: unknown) => call(env.server, "POST", `/api/topics/ch:${id}/model`, body);

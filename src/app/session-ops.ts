@@ -39,6 +39,10 @@ export const RENEW_MODEL_ENTRY_REPLY = "モデルを変えられるのはセッ�
 export const RENEW_MODEL_PERSONA_REPLY = "モデルを変えられるのは既定の人格の話題だけです";
 /** `/renew model:` を実行中のターンがある間に使った */
 export const RENEW_MODEL_BUSY_REPLY = "担当が作業中です。終わってから変えてください";
+/** `/renew model:` で今と同じモデルを選んだ（会話も新しくしない） */
+export const RENEW_MODEL_SAME_REPLY = "もうそのモデルです";
+/** Web の［モデルを変える］から始めて要約に失敗した（Discord の /renew の文は RENEW_FAILURE_REPLY のまま） */
+export const RENEW_MODEL_FAILURE_REPLY = "要約に失敗しました。モデルは変えていません。もう一度押してください";
 
 function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -759,7 +763,7 @@ export function rotateReply(result: RotateNowResult): string {
  * どれでもない・セッションが閉じていれば onAccepted を呼ばずに not_renewable・closed を返す。それ以外は onAccepted の後に行い、結果の文を done で返す
  * （区切りの history の行は rotateNow・renewSession が書く）。
  * model（完全な ID。`/renew model:`・Web の［モデルを変える］。docs/plan/models.md §5）を渡すと、#inbox・#tasks・#<NAME> は model_entry、
- * 足した人格の話題は model_persona、実行中・順番待ちのターンが在れば busy で、onAccepted を呼ばずに断る（どれも何も変えない）
+ * 足した人格の話題は model_persona、今と同じモデルなら model_same、実行中・順番待ちのターンが在れば busy で、onAccepted を呼ばずに断る（どれも何も変えない）
  */
 export async function renewChannel(
   guildId: string,
@@ -775,6 +779,7 @@ export async function renewChannel(
   | { result: "closed" }
   | { result: "model_entry" }
   | { result: "model_persona" }
+  | { result: "model_same" }
   | { result: "busy" }
   | { result: "done"; text: string }
 > {
@@ -817,6 +822,7 @@ export async function renewChannel(
   if (model !== undefined) {
     // 人格の話題は runner が context.model を人格のモデルより先に使うので、モデルを付けない（docs/plan/models.md の PR-2 の (c)）
     if (turnPersonaOf(deps.turn, channelId).id !== DEFAULT_PERSONA_ID) return { result: "model_persona" };
+    if (topicSessions.modelOf?.(channelId) === model) return { result: "model_same" };
     if (deps.runningTurns?.().some((running) => running.channelId === channelId) === true || deps.turnQueue.has?.(channelId) === true) {
       return { result: "busy" };
     }

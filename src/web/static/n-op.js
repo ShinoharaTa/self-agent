@@ -83,6 +83,7 @@ export function modelNote(err) {
   if (e.status === 401) return null;
   if (e.status === 409 && e.code === "busy") return MODE_BUSY;
   if (e.status === 409 && e.code === "persona") return MODEL_PERSONA_TEXT;
+  if (e.status === 409 && e.code === "same_model") return "もうそのモデルです";
   if (e.status === 409 && e.code === "not_session") return "モデルを変えられるのはセッションだけです";
   if (e.status === 409) return CLOSED_TEXT;
   if (e.status === 400 && e.code === "invalid_model") return "そのモデルは使えません";
